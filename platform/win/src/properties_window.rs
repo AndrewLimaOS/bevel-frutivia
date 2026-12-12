@@ -106,7 +106,7 @@ impl<const OWN: bool> SheetHost<OWN> {
     fn frame_glass(&mut self, hwnd: windows_sys::Win32::Foundation::HWND) {
         let Some(old) = &self.form.seven else { return };
         let active = old.active;
-        let Some((monitor, color, aero, s)) = with_app(|app| (app.monitor, app.seven_color, app.seven_aero, app.scale)) else {
+        let Some((monitor, color, aero, s)) = with_app(|app| (app.monitor, app.seven_color, app.aero_glass(), app.scale)) else {
             return;
         };
         let rect = window_rect(hwnd);
@@ -332,10 +332,10 @@ fn open_sheet<const OWN: bool>() {
 /// Under the 7 style's Aero look the sheets wear Windows 7's look (`kit::sheet_look`) and its frame
 /// (`aero_controls::frame`): its glass, one colour, made at the window's size by `refresh_glass`.
 /// Windows 7 Basic keeps them as they were before Aero came: no frame, Windows' own animation.
+/// Aero is on as the bar has it (`App::aero_glass`: the bar at 100%).
 fn seven_frame() -> Option<Glass> {
     with_app(|app| {
-        (app.theme.bar_style == bevel_core::theme::BarStyle::Seven && app.seven_aero)
-            .then(|| Glass { glass: Framebuffer::new(1, 1, app.seven_color.opaque()), at: (0, 0), screen: (1, 1), basic: !app.seven_aero, active: true })
+        app.aero_glass().then(|| Glass { glass: Framebuffer::new(1, 1, app.seven_color.opaque()), at: (0, 0), screen: (1, 1), basic: false, active: true })
     })
     .flatten()
 }
@@ -366,7 +366,7 @@ fn refresh_glass<const OWN: bool>() {
 /// Whether the sheets' glass shows the screen behind them: Aero with Enable transparency. Never
 /// read otherwise.
 fn live_glass() -> bool {
-    with_app(|app| app.theme.bar_style == bevel_core::theme::BarStyle::Seven && app.seven_aero && app.seven_transparency).unwrap_or(false)
+    with_app(|app| app.aero_glass() && app.seven_transparency).unwrap_or(false)
 }
 
 /// Has the glass's thread read the screen behind the sheet `hwnd` (`glass::read_later`), never
@@ -598,7 +598,10 @@ fn follow_bar<const OWN: bool>() {
     let new_style = kit::with::<SheetHost<OWN>, _>(|h| h.form.props.follow_style(&in_effect)).unwrap_or(false);
     let new_look = new_style || drawn.theme.slug != bevel_core::theme::theme(era).slug;
     let (new_colors, new_size) = (drawn.theme.depth != in_effect.colors, drawn.scale != in_effect.scale);
-    if !new_look && !new_colors && !new_size {
+    // Aero came or went (ticked in Settings, or the bar's size left or reached 100%): Windows 7's
+    // frame and dialog look come or go with it.
+    let new_frame = kit::with::<SheetHost<OWN>, _>(|h| h.form.seven.is_some()).unwrap_or(false) != seven_frame().is_some();
+    if !new_look && !new_colors && !new_size && !new_frame {
         return;
     }
     kit::with::<SheetHost<OWN>, _>(|h| {

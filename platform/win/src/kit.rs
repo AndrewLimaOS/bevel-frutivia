@@ -19,10 +19,11 @@ fn bar_look() -> Option<Look> {
 
 /// What the property sheets paint with: the bar's look; under the 7 style's Aero look Windows 7's
 /// dialog colours and controls (`WIN7_DIALOGS`; the sheets put Windows 7's frame round
-/// themselves). Windows 7 Basic keeps the sheets as they were before Aero came (the bar's look).
+/// themselves). Windows 7 Basic keeps the sheets as they were before Aero came (the bar's look);
+/// Aero is on as the bar has it (`bar::aero_now`: at 100% only).
 fn sheet_look() -> Option<Look> {
     let look = bar_look()?;
-    if !with_app(|app| app.bar_style == bevel_core::theme::BarStyle::Seven && app.seven_aero).unwrap_or(false) {
+    if !crate::bar::aero_now() {
         return Some(look);
     }
     Some(seven_dialog_look(look))

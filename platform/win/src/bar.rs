@@ -4021,6 +4021,12 @@ pub fn apply_properties(values: bevel_core::properties::Values) {
         log(&format!("Windows 7: {}", if aero { "Aero" } else { "Basic" }));
         // SAFETY: our own window.
         unsafe { InvalidateRect(bar, null(), 0) };
+        if was_aero != aero {
+            // Out of Aero: its glass, hooks, peek and previews stop at once.
+            aero_check(true);
+            // The open sheets take Windows 7's frame and look, or leave them.
+            properties_window::look_changed();
+        }
     }
     if with_app(|app| app.clock_offset != values.clock_offset).unwrap_or(false) {
         set_clock_offset(values.clock_offset);
@@ -4951,6 +4957,8 @@ fn paint_bar(bar: HWND) {
         if let Some(placed) = moved {
             tray::place(placed, well);
         }
+        // Aero just turned off another way (the screen's DPI changed the size): everything of it stops.
+        aero_check(false);
         // An open box of hidden icons follows what is hidden now (brief 125).
         crate::tray_box::follow();
         // An open Aero flyout takes its glass once it is read.
@@ -5464,6 +5472,9 @@ fn set_scaling(bar: HWND, way: bevel_core::scale::Way) {
 fn size_changed(bar: HWND) {
     reposition_anew(bar);
     refresh(bar);
+    // Aero is drawn at 100% only: the new size may have turned it off (the sheets follow in
+    // `look_changed` below).
+    aero_check(true);
     // Bevel95's other programs take the new size too: they read settings.txt again.
     kit::tell_programs_look_changed();
     // So do Taskbar Properties and Bevel95 Settings, if they are open.
@@ -5484,6 +5495,26 @@ fn set_era(bar: HWND, era: Era, style: theme::BarStyle) {
 /// the bar at 100%). Not to be called inside `with_app`.
 pub(crate) fn aero_now() -> bool {
     with_app(|app| app.aero_glass()).unwrap_or(false)
+}
+
+/// Aero was on at the last `aero_check`.
+static AERO_WAS: AtomicBool = AtomicBool::new(false);
+
+/// After anything that can turn Aero off (Aero unticked, a change of size or style; each paint, for
+/// what else may change the size, such as the screen's DPI): when it is off, everything of it stops
+/// (`leave_aero`): after a paint only when it has just turned off, else (`always`) whenever it is
+/// off. Not to be called inside `with_app`.
+fn aero_check(always: bool) {
+    let Some(on) = with_app(|app| app.aero_glass()) else {
+        return;
+    };
+    let was = AERO_WAS.swap(on, Ordering::SeqCst);
+    if !on && (was || always) {
+        if was {
+            log("Aero is off now: its glass, peek and previews stop");
+        }
+        leave_aero();
+    }
 }
 
 /// Everything of Aero's stops: the glass's reads and window-event hooks (`glass::unwatch`), a
@@ -5530,9 +5561,7 @@ fn set_era_saving(bar: HWND, era: Era, style: theme::BarStyle, save: bool) {
     crate::failsafe::style_now(style);
     // Out of Aero (into any other look, 3.1's included, whose hidden bar is never painted): its
     // glass is no longer read nor its windows heard, and a peek or the previews end.
-    if !with_app(|app| app.aero_glass()).unwrap_or(false) {
-        leave_aero();
-    }
+    aero_check(true);
     // Back to a classic look: the picture store forgets everything and sleeps (brief 115).
     crate::seven_store::set_xp(style == theme::BarStyle::Xp);
     crate::seven_store::set_later(style.is_later());

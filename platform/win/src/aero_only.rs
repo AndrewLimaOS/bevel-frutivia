@@ -173,6 +173,32 @@ mod tests {
         assert!(!seven_speaker_and_network(false) && seven_speaker_and_network(true));
     }
 
+    /// One meaning of "Aero is on" everywhere: outside the bar's `App` (where `aero_glass` is made
+    /// and the setting kept), no code decides by `seven_aero` alone; only Taskbar Properties' copy of
+    /// the setting reads it.
+    #[test]
+    fn aero_is_decided_by_aero_glass_everywhere() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|e| e != "rs") || path.ends_with("aero_only.rs") {
+                continue;
+            }
+            let file = path.file_name().unwrap().to_string_lossy().into_owned();
+            let text = std::fs::read_to_string(&path).unwrap();
+            for line in text.lines().filter(|l| l.contains("app.seven_aero") && !l.trim_start().starts_with("//")) {
+                found.push(format!("{file}: {}", line.trim()));
+            }
+        }
+        let allowed = |l: &String| {
+            (l.starts_with("bar.rs:") && (l.contains("fn aero_glass") || l.contains("self.seven_aero") || l.contains("app.seven_aero, app.seven_color, app.seven_transparency")))
+                || l == "properties_window.rs: seven_aero: app.seven_aero,"
+        };
+        let other: Vec<&String> = found.iter().filter(|l| !allowed(l)).collect();
+        assert!(other.is_empty(), "decided by seven_aero alone: {other:?}");
+    }
+
     /// Under Basic no slot is dragged nor reordered, icons move only main's way, a press on another
     /// program's icon is heard at the press, no progress is drawn and the box's cells never light.
     #[test]
