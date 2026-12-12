@@ -2822,6 +2822,40 @@ Dialog templates of each Windows' own SHELL32.DLL: 1041 a file, 1042 several ite
   40-pixel device picture and the 28-pixel speakers (the shrinking filter is not known: from the captures, within
   a few units); faint remains of the pictures in the device's box at 120 DPI and the mute box at 168.
 
+## Windows 7's Aero Start menu (measured 2026-12-09 on Windows 7 Ultimate SP1, `core/src/seven/menu.rs`)
+
+- Sources: the Windows 7 VM's Start menu at 96 DPI (1920x1080) and 192 DPI (1920x1080 and 3024x1644), each over
+  a black and a white desktop; explorer's own windows read in the VM (DV2ControlHost, Desktop User Picture);
+  aero.msstyles' StartPanelComposited::StartPanelPriv pictures. Laid on the glass, the core's menu equals the
+  captures within 1 on 99.8% of the pixels outside the letters and the program pictures (96 DPI: 168,020 of
+  168,319; 192 DPI: 642,153 of 642,872); the rest are the user picture's edge rows (Basic's, GDI+'s shrinking).
+- The same layout and the same pictures as Basic's but these: parts 6, 9, 2, 18, 14, 8 and 11 from
+  StartPanelComposited (pictures 811 margins 13, 6, 11, 0; 808 0, 8, 8, 0; 806 9, 2, 30, 0; 813 24, 19, 23, 29; 804
+  0, 2, 10, 43; the line 816; the separator 810), the same sizes as Basic's 781, 777, 771, 783, 769, 766, 762.
+  The hover pictures, the Shut down button and the search box are Basic's.
+- On the glass: no DWM frame nor shadow. A pixel the pictures leave wholly see-through (the rounded top corners)
+  shows the desktop; every other pixel of the menu is the picture (premultiplied) and, through the rest of it,
+  DWM's glass of the bar's colour (`glass.rs`) and the windows' reflection at 0.75 of its alpha, centred on
+  explorer's window, which is 20 columns a quarter wider than the menu (491 for 411 at 96 DPI). The right
+  column's glass is darkened by 808's black (its alpha 0 at its top, 153 at its middle, 58 at its bottom,
+  stretched down the column), the left pane opaque white.
+- The user tile stands above the menu: its window's top 28 rows (100%) and 56 rows (200%) above the menu's top
+  (7 per quarter), across as Basic's; the right column's first entry 44 and 88 rows down the menu (11 per quarter;
+  Basic's 75 and 149 with the tile). PROVISIONAL at 125, 150 and 175%. Where the room above the button has no rows
+  for the tile, the tile goes (Bevel95's rule).
+- The right column's names and Shut down's in white on the glass as Windows draws letters there (grayscale, one
+  share a pixel: `Font::draw_composited`); the left pane's as Basic's.
+- Not matched yet: the glass is read once as the menu opens (Windows' follows what changes behind it), on the glass's
+  thread: the plain colour stands until it is in.
+- All Programs (films on the VM at 96 DPI, 2026-12-09, `seven_start.rs`): the pointer resting on it opens it after
+  1.40 to 1.45 s (two films; the cascades' 400 ms is not it; under Aero only: Basic keeps the menus' usual delay).
+  Resting on Back does nothing (1.7 s filmed): only its click goes back. Both ways the whole menu cross-fades, uniformly, from the old picture to the new, about 270 ms,
+  a quadratic ease-out (0.47, 0.73, 0.91, 0.99 of the way 50, 105, 160, 220 ms in); after a click on Back the fade
+  starts 0.2 to 0.3 s later. A tip fades in below the pointer about 0.6 s after it rests on All Programs and goes
+  as the switch starts (not drawn yet). PROVISIONAL at other sizes (not filmed).
+- The user tile: no look under the pointer and no tip; a click closes the menu and opens User Accounts in the
+  Control Panel (`control /name Microsoft.UserAccounts`). XP's and Vista's user pictures keep no click.
+
 ## Windows 7's Jump List (measured 2026-12-09 on Windows 7 Ultimate SP1, `core/src/seven/jump.rs`)
 
 - Sources: the Windows 7 VM at 96 DPI (1920x1080): the Jump Lists of Internet Explorer (pinned, closed and open),
@@ -2882,6 +2916,42 @@ Dialog templates of each Windows' own SHELL32.DLL: 1041 a file, 1042 several ite
   three tasks. A task starts as the shell starts its shortcut; a recorded item opens in the program.
   PROVISIONAL: a separator (2 q rows, a title's line across). Not done: pinning another program's items (Windows
   has no documented way), a recorded item's own right-click menu.
+
+## Windows 7's Start menu search (measured 2026-12-10 on the Windows 7 VM at 96 DPI, `core/src/seven/search.rs`, `platform/win/src/start_search.rs`)
+
+- Sources: captures and films of the Start menu typed into (programs, Control Panel, files), compared pixel by pixel
+  with Bevel95's render (0 differences in the rows, lines, selection, box text, caret and "See more results"; the
+  header letters differ, see below).
+- Timing: the first key hides the user tile at once and puts the text in the box with the X; the menu cross-fades to
+  the results from about 100 ms after the key for 230 to 270 ms (the All Programs fade, 270 ms); the results stand
+  about 370 ms after the key. Later keys change them in about 120 ms, no fade. Esc empties the box (results gone in
+  about 80 ms, a fade back of 280 to 300 ms); a second Esc closes the menu; Backspace to empty does as Esc.
+- The menu keeps its height (476); the right column goes and one white pane spans the width. The band below takes
+  814 (783 without the separator) across the left column's width, its last column on to the right frame, which is
+  812's right 9 columns (its last 9 rows PROVISIONAL).
+- Groups, in this order: Programs, Control Panel, Documents (PROVISIONAL place), Music, Pictures, Videos, Files. A
+  group block is 32 high: the header's box (x 11, w width - 22, h 27; the first at y 19) 4 below its top, its words
+  (Segoe UI 12 pt, #1E3287, "Programs (21)") at x 18 with their capitals' top 7 into the box, a #E5E5E5 line 13 into
+  the box from 6 after the words to 19 short of the right edge. Under the pointer a header is only underlined (the
+  words, at capitals + cap + 1); chosen by the keys it takes 603. Clicking it opens Explorer's search for its group
+  (Windows 7 opened "Start Menu Search Results in <group>": PROVISIONAL).
+- Rows: pitch 21, box 22 at x 25 (w width - 40), a 16 px icon at +4, +3, the black name at +24 with capitals at +6,
+  "..." when too long. Chosen by the keys 601 (border #84ACDD), under the pointer 603 (#7DA2CE).
+- "See more results": box x 13, w width - 26, h 20, 25 above the band's top; its icon at +2, +1, the words
+  (#021571) at +22 with capitals at +5; 601 when chosen by the keys. It opens `search-ms:query=<text>`.
+- Rows are dealt one per group in turn while the content ends 4 above "See more results" (21, 246, 4, 9 found:
+  3, 3, 3, 2; one group alone shows up to 16). Words are found from their start ("p": PowerShell, Command Prompt).
+- Keys: Down goes header 1, its rows, header 2, ..., "See more results", the box, round again; the first row is
+  chosen when results come, and stays chosen (by what it is, not its row) when the files come in after; Enter opens
+  the chosen one as a menu entry opens (Ctrl+Shift: as administrator); the pointer on the list takes the choice.
+- Bevel95's own Quick Search commands are found among the programs, by their words too, and carried out as Quick
+  Search does. Vista's Start menu keeps Quick Search on a click in its box, as before.
+- The box: text at x + 6, a 1 px caret from 3 to 17 into the box, the X (7 x 7, blue-grey, cut 4) where the magnifier
+  stood (a click empties the box). A text wider than the box shows its end; at most 259 characters.
+- PROVISIONAL: the header letters (Segoe UI's 16 px is not among the stored sizes: 15 px stands in); other DPIs (the
+  places scale by the menu's quarters); Control Panel's tasks (only a table of its items) and their icons; the order
+  within a group (programs started most often first); files come from Windows Search a moment after the last key
+  (100 ms), grouped and pictured on one thread of their own, and are not held back until the fade ends.
 
 ## Windows 7's language button (measured 2026-12-09 on Windows 7 Ultimate SP1, `core/src/seven/mod.rs`, `platform/win/src/language.rs`)
 

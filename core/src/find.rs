@@ -208,7 +208,7 @@ pub fn other_words(name: &str) -> &'static [&'static str] {
 
 /// Whether a word of `name` (after a space or other mark that is neither letter nor digit)
 /// begins with `text`. Both are lowercase.
-fn a_word_begins(name: &str, text: &str) -> bool {
+pub fn a_word_begins(name: &str, text: &str) -> bool {
     let mut before: Option<char> = None;
     for (i, ch) in name.char_indices() {
         if before.is_some_and(|b| !b.is_alphanumeric()) && ch.is_alphanumeric() && name[i..].starts_with(text) {

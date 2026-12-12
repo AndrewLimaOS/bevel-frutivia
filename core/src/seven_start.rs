@@ -6,8 +6,8 @@
 //! unenlarged.
 //!
 //! The entries, in order: the programs started most often (often.txt), a separator, All Programs
-//! (the Programs cascade, 2000's look: PROVISIONAL), the search box (a click opens Quick Search:
-//! PROVISIONAL), the user's name (their profile folder), Documents, Pictures, Music, a separator,
+//! (the Programs cascade, 2000's look: PROVISIONAL), the search box (typing searches in the menu itself,
+//! `seven::search`), the user's name (their profile folder), Documents, Pictures, Music, a separator,
 //! Computer, a separator, Control Panel, Devices and Printers, Default Programs, Help and Support,
 //! Shut down and its arrow (both the classic Shut Down window: PROVISIONAL). "Games" is left out:
 //! today's Windows has no such place. A separator stands where it belongs also after an empty
@@ -21,6 +21,7 @@ use crate::paint::{EntryKind, Menu, MenuEntry, MenuLayout};
 use crate::seven::Dpi;
 use crate::programs::{Folder, Item as ProgramItem};
 use crate::seven::menu::{self as sm, List, ListRow, ProgramRow, RightEntry, SevenMenu};
+use crate::seven::search;
 use crate::text::Fonts;
 
 /// The right column's entries below the user's name, top to bottom (`None`: a separator).
@@ -88,6 +89,8 @@ pub enum Item {
     /// All Programs opened in place: a row (its index in `Menu::seven_list`), and Back.
     Row(usize),
     Back,
+    /// While the menu searches: a result's spot (`seven::search::Spot`), by its index.
+    Result(usize),
     Search,
     User,
     Right(Right),
@@ -114,6 +117,8 @@ pub struct Shape {
     /// Windows Vista's menu (`vista_menu`), with or without Games.
     pub vista: bool,
     pub games: bool,
+    /// Under Aero: laid over DWM's glass (`seven::menu::SevenMenu::aero`).
+    pub aero: bool,
 }
 
 impl Shape {
@@ -132,14 +137,14 @@ fn right_list() -> Vec<RightEntry> {
 /// its bottom (`seven::menu::fit`); All Programs, the search box and Shut down always stay.
 pub fn fit(dpi: Dpi, programs: usize, max_h: i32) -> (Shape, usize) {
     let (height, p, right, tile) = sm::fit(dpi, programs, &right_list(), max_h);
-    (Shape { quarters: dpi.quarters(), height, right, tile, thick: false, vista: false, games: false }, p)
+    (Shape { quarters: dpi.quarters(), height, right, tile, thick: false, vista: false, games: false, aero: false }, p)
 }
 
 /// Windows Vista's menu's shape and how many programs it keeps in a room `max_h` rows high (at
 /// 100%: the Vista style enlarges it whole), with or without Games (`vista_start::fit`).
 pub fn vista_fit(programs: usize, max_h: i32, games: bool) -> (Shape, usize) {
     let (height, p, right, tile) = crate::vista_start::fit(programs, &as_entries(&vista_right(games)), max_h);
-    (Shape { quarters: 4, height, right, tile, thick: false, vista: true, games }, p)
+    (Shape { quarters: 4, height, right, tile, thick: false, vista: true, games, aero: false }, p)
 }
 
 /// Windows Vista's Start menu (2026-12-09) for the Windows user `user` and the programs started
@@ -227,7 +232,7 @@ pub fn menu(user: &str, programs: &[(String, Option<Icon>)], max_h: i32, dpi: Dp
 }
 
 fn shape(menu: &Menu) -> Shape {
-    menu.seven.unwrap_or(Shape { quarters: 4, height: sm::MEASURED_H, right: RIGHT.len(), tile: true, thick: false, vista: false, games: false })
+    menu.seven.unwrap_or(Shape { quarters: 4, height: sm::MEASURED_H, right: RIGHT.len(), tile: true, thick: false, vista: false, games: false, aero: false })
 }
 
 fn programs_of(menu: &Menu) -> usize {
@@ -239,7 +244,13 @@ pub fn item_at(menu: &Menu, index: usize) -> Option<Item> {
     let p = programs_of(menu);
     let open = menu.seven_list.is_some();
     if index < p {
-        return Some(if open { Item::Row(index) } else { Item::Program(index) });
+        return Some(if menu.seven_search.is_some() {
+            Item::Result(index)
+        } else if open {
+            Item::Row(index)
+        } else {
+            Item::Program(index)
+        });
     }
     let all = if open { Item::Back } else { Item::AllPrograms };
     let mut tail: Vec<Option<Item>> = vec![None, Some(all), Some(Item::Search), Some(Item::User)];
@@ -262,6 +273,7 @@ fn seven_of(menu: &Menu) -> SevenMenu {
     let p = programs_of(menu);
     let list = menu.seven_list.clone();
     let programs = match list {
+        _ if menu.seven_search.is_some() => Vec::new(),
         Some(_) => Vec::new(),
         None => menu.entries[..p].iter().map(|e| ProgramRow { name: e.label.clone(), icon: e.icon.clone(), submenu: false }).collect(),
     };
@@ -270,6 +282,7 @@ fn seven_of(menu: &Menu) -> SevenMenu {
     // Vista style the last three are the power, lock and arrow buttons.
     let vista = s.vista;
     let hot = menu.hover.and_then(|i| match i {
+        i if i < p && menu.seven_search.is_some() => Some(sm::Hot::Result(i)),
         i if i < p && list.is_some() => Some(sm::Hot::ListRow(i)),
         i if i < p => Some(sm::Hot::Program(i)),
         i if i == p + 1 => Some(sm::Hot::AllPrograms),
@@ -294,10 +307,12 @@ fn seven_of(menu: &Menu) -> SevenMenu {
         dpi: s.dpi(),
         tile: s.tile,
         thick: s.thick,
+        aero: s.aero,
         list,
         vista,
         arrow_entry,
         search_hint: if vista { "Start Search".into() } else { SevenMenu::default().search_hint },
+        search: menu.seven_search.as_deref().cloned(),
         ..SevenMenu::default()
     }
 }
@@ -399,6 +414,8 @@ pub fn layout(menu: &Menu) -> MenuLayout {
     let p = seven.programs.len();
     let none = Rect::new(0, 0, 0, 0);
     let mut rects: Vec<Rect> = match &seven.list {
+        // Searching: each result's spot; All Programs, the user and the right column are gone.
+        _ if seven.search.is_some() => search_layout(menu).map(|s| s.spots.iter().map(|(_, r)| *r).collect()).unwrap_or_default(),
         // All Programs opened in place: the rows shown (cut to the rows' area), the others none.
         Some(list) => {
             let mut rects = vec![none; list.rows.len()];
@@ -409,8 +426,9 @@ pub fn layout(menu: &Menu) -> MenuLayout {
         }
         None => l.program_rows.clone(),
     };
-    rects.extend([none, l.all_programs, l.search_box]);
-    let mut rows = l.entry_rows.iter();
+    let searching = seven.search.is_some();
+    rects.extend([none, if searching { none } else { l.all_programs }, l.search_box]);
+    let mut rows = l.entry_rows.iter().filter(|_| !searching);
     rects.push(rows.next().copied().unwrap_or(none));
     for e in &seven.right {
         rects.push(match e {
@@ -427,14 +445,116 @@ pub fn layout(menu: &Menu) -> MenuLayout {
     }
     debug_assert_eq!(rects.len(), menu.entries.len(), "{p} programs");
     let w = l.geo.width;
-    MenuLayout { width: w, height: seven.height, rects, shortcut_x: 0, frame: 0, columns: vec![(0, w)], lines: Vec::new(), scroll: None }
+    MenuLayout { width: w, height: seven.height + l.geo.top, rects, shortcut_x: 0, frame: 0, columns: vec![(0, w)], lines: Vec::new(), scroll: None }
 }
 
 /// The boxes of the program rows' pictures (the scale's icon size), by entry index: the caller
 /// draws a true picture of that size there (the owner, 2026-11-25).
 pub fn live_icon_boxes(menu: &Menu) -> Vec<(usize, Rect)> {
+    if menu.seven_search.is_some() {
+        return Vec::new();
+    }
     let seven = seven_of(menu);
     sm::layout(&seven, seven.height).program_icons.into_iter().enumerate().collect()
+}
+
+/// The results' layout of a menu searching (`seven::search::layout`), in its window's pixels.
+pub fn search_layout(menu: &Menu) -> Option<search::Layout> {
+    let search = menu.seven_search.as_ref()?;
+    let seven = seven_of(menu);
+    let g = sm::layout(&seven, seven.height).geo;
+    Some(search::layout(&g, seven.height + g.top, search))
+}
+
+/// The menu searches for `search` (`None`: it stops, the programs back): the result entries stand
+/// where the programs stood (All Programs, if open, goes first), the first result chosen by the
+/// keys (Windows 7 chooses it as the results come).
+pub fn set_search(menu: &mut Menu, search: Option<search::Search>) {
+    close_list(menu);
+    let p = programs_of(menu);
+    match (menu.seven_search.is_some(), search) {
+        (_, Some(mut s)) => {
+            if menu.seven_search.is_none() {
+                menu.seven_saved = menu.entries.drain(..p).collect();
+            } else {
+                menu.entries.drain(..p);
+            }
+            s.pointer = false;
+            // The same text dealt again (its files came): the spot chosen stays chosen, by what it
+            // stands for, not by its row.
+            let kept = menu.seven_search.as_deref().filter(|old| old.text == s.text).and_then(|old| {
+                let l = search_layout(menu)?;
+                search::chosen(old, &l, menu.hover?)
+            });
+            menu.seven_search = Some(Box::new(s));
+            let l = search_layout(menu).unwrap_or_default();
+            let rows: Vec<MenuEntry> = l.spots.iter().map(|_| MenuEntry::item("", None)).collect();
+            menu.entries.splice(0..0, rows);
+            let new = menu.seven_search.as_deref();
+            menu.hover = kept.and_then(|c| search::spot_of(new?, &l, &c)).or_else(|| search::first(&l));
+        }
+        (true, None) => {
+            menu.seven_search = None;
+            let saved = std::mem::take(&mut menu.seven_saved);
+            menu.entries.splice(0..p, saved);
+            menu.hover = None;
+        }
+        (false, None) => {}
+    }
+}
+
+/// The pointer resting on All Programs this long opens it (Windows 7 on the VM, 2026-12-09: 1.40 to
+/// 1.45 s, twice; its cascades' 400). Back opens nothing by resting on it, only by a click.
+pub const ALL_PROGRAMS_HOVER_MS: u32 = 1400;
+
+/// The switch between the programs and All Programs (both ways) is a cross-fade of the whole menu
+/// this long (Windows 7 on the VM: 0.47, 0.73, 0.91, 0.99 at 50, 105, 160, 220 ms).
+pub const SWITCH_FADE_MS: u32 = 270;
+
+/// How far the cross-fade is `ms` into it, 0 to 255: a quadratic ease-out (Windows 7's fit).
+pub fn switch_fade(ms: u32) -> u8 {
+    let u = ms.min(SWITCH_FADE_MS) as f32 / SWITCH_FADE_MS as f32;
+    (255.0 * (1.0 - (1.0 - u) * (1.0 - u))).round() as u8
+}
+
+/// The menu's picture (premultiplied: painted over black) and its coverage `t`/255 of the way from
+/// `old` to `new`, into `new`. A picture of another size is left as it is.
+pub fn cross_fade(old: &Framebuffer, old_cov: &[u8], new: &mut Framebuffer, new_cov: &mut [u8], t: u8) {
+    if (old.width, old.height) != (new.width, new.height) {
+        return;
+    }
+    let (t, s) = (t as u32, 255 - t as u32);
+    let mix = |a: u32, b: u32| (a * s + b * t + 127) / 255;
+    for (n, &o) in new.pixels.iter_mut().zip(&old.pixels) {
+        *n = [24, 16, 8, 0].iter().fold(0, |acc, &k| acc | mix((o >> k) & 255, (*n >> k) & 255) << k);
+    }
+    if old_cov.len() == new_cov.len() {
+        for (n, &o) in new_cov.iter_mut().zip(old_cov) {
+            *n = mix(o as u32, *n as u32) as u8;
+        }
+    }
+}
+
+/// Whether a point of the menu (its window's pixels at 1x) is on the user tile, whose click opens
+/// User Accounts on Windows 7. Never where the tile does not show.
+pub fn on_picture(menu: &Menu, x: i32, y: i32) -> bool {
+    let seven = seven_of(menu);
+    seven.search.is_none() && sm::layout(&seven, seven.height).tile.contains(x, y)
+}
+
+/// Under Aero: the rows of the menu's window laid on DWM's glass (the menu below the tile's), in
+/// the window's pixels.
+pub fn glass_rect(menu: &Menu) -> Option<Rect> {
+    let seven = seven_of(menu);
+    let l = sm::layout(&seven, seven.height);
+    seven.aero.then(|| Rect::new(0, l.geo.top, l.geo.width, seven.height))
+}
+
+/// The menu painted over black (`over_black`, with its `coverage`) laid on `glass`, its
+/// `glass_rect`'s glass: `sm::on_glass`.
+pub fn on_glass(menu: &Menu, over_black: &Framebuffer, coverage: &[u8], glass: &Framebuffer, at: (i32, i32), screen: (i32, i32)) -> (Framebuffer, Vec<u8>) {
+    let seven = seven_of(menu);
+    sm::on_glass(&sm::layout(&seven, seven.height), over_black, coverage, glass, at, screen)
 }
 
 /// Paints the 7 Start menu (`fb` as `layout` makes it).
@@ -457,6 +577,46 @@ mod tests {
 
     fn names(n: usize) -> Vec<(String, Option<Icon>)> {
         (0..n).map(|i| (format!("Program {i}"), None)).collect()
+    }
+
+    /// Windows 7's switch: the measured cross-fade (within 0.03 of the film's frames), whole at its
+    /// end and after; a pixel and its coverage mixed alike.
+    #[test]
+    fn the_switch_fades_as_windows_7s() {
+        assert_eq!((switch_fade(0), switch_fade(SWITCH_FADE_MS), switch_fade(5000)), (0, 255, 255));
+        for (ms, seen) in [(73, 0.47), (128, 0.73), (183, 0.91), (245, 0.99)] {
+            assert!((switch_fade(ms) as f32 / 255.0 - seen).abs() < 0.03, "{ms}");
+        }
+        let old = Framebuffer::new(2, 1, 0xFF00_0000);
+        let mut new = Framebuffer::new(2, 1, 0xFFFF_FFFF);
+        let mut cov = [255, 0];
+        cross_fade(&old, &[0, 255], &mut new, &mut cov, 128);
+        assert_eq!((new.pixels[0], cov), (0xFF80_8080, [128, 127]));
+    }
+
+    /// The user tile is clicked inside its frame, on Basic and on Aero (above the menu), and nowhere
+    /// else: not on the user's name below it, not on a program, not once the tile is left out.
+    #[test]
+    fn the_user_tile_is_found_by_the_pointer() {
+        for aero in [false, true] {
+            let mut m = menu("User", &names(3), 2000, Dpi::P100);
+            if let Some(s) = m.seven.as_mut() {
+                s.aero = aero;
+            }
+            let seven = seven_of(&m);
+            let t = sm::layout(&seven, seven.height).tile;
+            assert!(t.w > 0, "{aero}");
+            assert!(on_picture(&m, t.x + t.w / 2, t.y + t.h / 2) && on_picture(&m, t.x, t.y) && on_picture(&m, t.right() - 1, t.bottom() - 1), "{aero}");
+            assert!(!on_picture(&m, t.x - 1, t.y + 1) && !on_picture(&m, t.x + 1, t.bottom()), "{aero}");
+            let l = layout(&m);
+            let user = (0..m.entries.len()).find(|&i| item_at(&m, i) == Some(Item::User)).unwrap();
+            let (u, p) = (l.rects[user], l.rects[0]);
+            assert!(!on_picture(&m, u.x + 3, u.y + 3) && !on_picture(&m, p.x + 3, p.y + 3), "{aero}");
+            if let Some(s) = m.seven.as_mut() {
+                s.tile = false;
+            }
+            assert!(!on_picture(&m, t.x + t.w / 2, t.y + t.h / 2), "{aero}: no tile");
+        }
     }
 
     /// Every entry by its place, with and without programs, at every measured scale; the layout
@@ -532,6 +692,73 @@ mod tests {
         assert_eq!(item_at(&m, 0), Some(Item::Program(0)));
         assert_eq!(item_at(&m, 4), Some(Item::AllPrograms));
         assert_eq!(m.entries[4].kind, EntryKind::Submenu);
+    }
+
+    /// The search (2026-12-10): its spots stand where the programs stood (All Programs closed
+    /// first), the first result chosen; each spot is found by the pointer, the clear button is in
+    /// the box, the tile is not; All Programs and the right column cannot be pointed at; the empty
+    /// text puts the programs back.
+    #[test]
+    fn the_search_keeps_its_choice_when_the_files_come() {
+        use crate::seven::search::{Group, Hit, Kind, Search};
+        let hit = |n: &str| Hit { name: n.into(), icon: None, target: n.into() };
+        let programs = Group { kind: Kind::Programs, total: 2, hits: vec![hit("Paint"), hit("Pinball")] };
+        let mut m = menu("User", &names(3), 2000, Dpi::P100);
+        set_search(&mut m, Some(Search { text: "p".into(), groups: vec![programs.clone()], pointer: false }));
+        // The keys chose Pinball (header 0, Paint 1, Pinball 2).
+        m.hover = Some(2);
+        // Dealt again with a program more above it: Pinball moves down a row and stays chosen.
+        let programs = Group { kind: Kind::Programs, total: 3, hits: vec![hit("Paint"), hit("Paint 3D"), hit("Pinball")] };
+        let panel = Group { kind: Kind::ControlPanel, total: 1, hits: vec![hit("Power")] };
+        let files = Group { kind: Kind::Files, total: 1, hits: vec![hit("p.txt")] };
+        let mut s = Search { text: "p".into(), groups: Vec::new(), pointer: false };
+        s.put(&[Kind::Programs, Kind::ControlPanel, Kind::Files], vec![programs, panel, files]);
+        set_search(&mut m, Some(s.clone()));
+        let l = search_layout(&m).unwrap();
+        let chosen = crate::seven::search::chosen(m.seven_search.as_ref().unwrap(), &l, m.hover.unwrap());
+        assert_eq!(chosen, Some(crate::seven::search::Chosen::Row(Kind::Programs, "Pinball".into())));
+        assert_eq!(m.hover, Some(3));
+        // Other text: the first result again.
+        s.text = "pa".into();
+        set_search(&mut m, Some(s));
+        assert_eq!(m.hover, crate::seven::search::first(&search_layout(&m).unwrap()));
+    }
+
+    /// text puts the programs back.
+    #[test]
+    fn the_search_stands_in_the_programs_place() {
+        use crate::paint::MenuStyle;
+        use crate::seven::search::{Group, Hit, Kind, Search, Spot};
+        let hit = |n: &str| Hit { name: n.into(), icon: None, target: String::new() };
+        let mut m = menu("User", &names(3), 2000, Dpi::P100);
+        let n = m.entries.len();
+        open_list(&mut m, sm::List { rows: Vec::new(), ..Default::default() });
+        let groups = vec![Group { kind: Kind::Programs, total: 2, hits: vec![hit("Paint"), hit("Pinball")] }, Group { kind: Kind::Files, total: 1, hits: vec![hit("p.txt")] }];
+        set_search(&mut m, Some(Search { text: "p".into(), groups, pointer: true }));
+        assert!(m.seven_list.is_none() && !m.seven_search.as_ref().unwrap().pointer);
+        let spots = search_layout(&m).unwrap().spots;
+        assert_eq!(spots.len(), 6, "two headers, three rows, See more results");
+        assert_eq!(m.entries.len(), n - 3 + 6);
+        assert_eq!(m.hover, Some(1), "the first result");
+        assert_eq!(item_at(&m, 0), Some(Item::Result(0)));
+        assert_eq!(item_at(&m, 7), Some(Item::AllPrograms));
+        let l = layout(&m);
+        for (i, (_, r)) in spots.iter().enumerate() {
+            assert_eq!(l.hit(&m, MenuStyle::SevenStart, r.x + 3, r.y + 3), Some(i), "{:?}", spots[i].0);
+        }
+        assert_eq!(spots[5].0, Spot::More);
+        assert_eq!(l.rects[7].w, 0, "All Programs is gone");
+        let user = (0..m.entries.len()).find(|&i| item_at(&m, i) == Some(Item::User)).unwrap();
+        assert_eq!(l.rects[user].w, 0, "so is the right column");
+        let c = search_layout(&m).unwrap().clear;
+        let b = l.rects[8];
+        assert!(b.contains(c.x, c.y) && b.contains(c.right() - 1, c.bottom() - 1), "the X is in the box");
+        let seven = seven_of(&m);
+        let t = sm::layout(&seven, seven.height).tile;
+        assert!(!on_picture(&m, t.x + t.w / 2, t.y + t.h / 2));
+        set_search(&mut m, None);
+        assert_eq!((m.entries.len(), m.seven_search.is_none(), m.hover), (n, true, None));
+        assert_eq!(item_at(&m, 0), Some(Item::Program(0)));
     }
 
     /// A short screen: the menu shortens to its room, programs first, then the tile, then the right

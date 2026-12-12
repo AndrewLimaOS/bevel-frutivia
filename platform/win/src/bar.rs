@@ -6943,9 +6943,10 @@ mod tests {
         left.sort();
         // (WM_MENU_PRESENT, brief 125: a layered menu presents its picture again; it only paints)
         // (WM_MASK, 2026-12-09: like WM_RELEASE_WIN, the keyboard hook's thread posts it to itself)
+        // (WM_MENU_GLASS: the glass's thread read 7's Start menu's glass; it only paints)
         assert_eq!(
             left,
-            ["WM_FIND_PROGRAMS_READ", "WM_MASK", "WM_MENU_PRESENT", "WM_PICTURES_ARRIVED", "WM_PLACES_READ", "WM_RELEASE_WIN", "WM_REPAINT", "WM_TASK_AT", "WM_VOLUME_CHANGED"]
+            ["WM_FIND_PROGRAMS_READ", "WM_MASK", "WM_MENU_GLASS", "WM_MENU_PRESENT", "WM_PICTURES_ARRIVED", "WM_PLACES_READ", "WM_RELEASE_WIN", "WM_REPAINT", "WM_TASK_AT", "WM_VOLUME_CHANGED"]
         );
     }
 

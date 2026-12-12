@@ -304,7 +304,7 @@ pub fn look_changed() {
 
 /// Carries out a command found (`bevel_core::quick`): posted to the bar as the menu entry that
 /// does the same would post it, so it happens once this window is gone.
-fn run_command(action: Action) {
+pub(crate) fn run_command(action: Action) {
     let bar = BAR_HWND.load(Ordering::SeqCst) as HWND;
     log(&format!("Quick Search: {action:?}"));
     let (msg, wparam, lparam) = match action {

@@ -64,6 +64,7 @@ mod language;
 mod progress;
 mod tray_drag;
 mod destinations;
+mod start_search;
 mod popup;
 mod portable_links;
 mod preview;

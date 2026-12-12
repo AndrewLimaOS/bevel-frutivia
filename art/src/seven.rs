@@ -155,6 +155,16 @@ pub(crate) const ENTRIES: &[Entry] = &[
     seven("seven/menu-line-766-pm", include_bytes!("../assets/seven/menu-line-766-pm.rgba")),
     // 133x2 (part 11, 762): a right-column separator, drawn at its size.
     seven("seven/menu-separator-762-pm", include_bytes!("../assets/seven/menu-separator-762-pm.rgba")),
+    // Aero's (StartPanelComposited::StartPanelPriv, laid over DWM's glass), the same sizes and
+    // parts as the Basic ones above: 811 (part 6, margins 13, 6, 11, 0), 808 (part 9), 806 (part
+    // 2), 813 (part 18), 804 (part 14, margins 0, 2, 10, 43), 816 (part 8), 810 (part 11).
+    seven("seven/menu-left-811-pm", include_bytes!("../assets/seven/menu-left-811-pm.rgba")),
+    seven("seven/menu-right-808-pm", include_bytes!("../assets/seven/menu-right-808-pm.rgba")),
+    seven("seven/menu-all-programs-806-pm", include_bytes!("../assets/seven/menu-all-programs-806-pm.rgba")),
+    seven("seven/menu-band-813-pm", include_bytes!("../assets/seven/menu-band-813-pm.rgba")),
+    seven("seven/menu-band-right-804-pm", include_bytes!("../assets/seven/menu-band-right-804-pm.rgba")),
+    seven("seven/menu-line-816-pm", include_bytes!("../assets/seven/menu-line-816-pm.rgba")),
+    seven("seven/menu-separator-810-pm", include_bytes!("../assets/seven/menu-separator-810-pm.rgba")),
     // 7x296 (part 29, 795): a program row under the pointer, 4 states of 74, margins 3.
     seven("seven/menu-row-hot-795-pm", include_bytes!("../assets/seven/menu-row-hot-795-pm.rgba")),
     // 5x115 (part 16, 756): All Programs' row, 5 states of 23 (1: under the pointer), margins 2, 2, 11, 6.
@@ -200,6 +210,23 @@ pub(crate) const ENTRIES: &[Entry] = &[
     // 7x74 (StartMenuHover::TreeView part 1, 603): an All Programs row under the pointer, one
     // picture, margins 3.
     seven("seven/menu-list-hot-603-pm", include_bytes!("../assets/seven/menu-list-hot-603-pm.rgba")),
+    // The Start menu while it searches (the Windows 7 VM, 2026-12-10): 27x342, the one white pane
+    // across the whole menu (StartPanelPriv part 20: Basic's 782, margins 13, 13, 11, 0; Aero's 812,
+    // StartPanelComposited, 13, 13, 13, 0); 46x54, the search band's left part, 783's twin
+    // without the line between the panes (part 19: 784, margins 23, 21, 23, 29; Aero's 814, 24,
+    // 21, 23, 29); 7x74, a result chosen by the
+    // keys (TopMatch::ListView part 1 state 5, 601, margins 3; under the pointer 603 above).
+    seven("seven/menu-search-pane-782-pm", include_bytes!("../assets/seven/menu-search-pane-782-pm.rgba")),
+    seven("seven/menu-search-pane-812-pm", include_bytes!("../assets/seven/menu-search-pane-812-pm.rgba")),
+    seven("seven/menu-search-band-784-pm", include_bytes!("../assets/seven/menu-search-band-784-pm.rgba")),
+    seven("seven/menu-search-band-814-pm", include_bytes!("../assets/seven/menu-search-band-814-pm.rgba")),
+    seven("seven/menu-search-selected-601-pm", include_bytes!("../assets/seven/menu-search-selected-601-pm.rgba")),
+    // Cuts from the VM's captures at 96 DPI: 15x15 opaque, the search box's clear button (its X on
+    // the box's white) where the magnifier stands; 16x18 premultiplied, "See more results"'
+    // magnifier (its alpha solved from the capture over white and over 601: 95% of the pixels
+    // exact over 601, the rest within 14).
+    seven("seven/menu-search-clear-4", include_bytes!("../assets/seven/menu-search-clear-4.rgba")),
+    seven("seven/menu-search-more-pm", include_bytes!("../assets/seven/menu-search-more-pm.rgba")),
     // The scroll bar (ScrollBar): 717 17x340, the arrow buttons' faces, 20 states of 17, margins 8;
     // 718, 719, 720: their glyphs, 13, 16 and 20 square, 20 states; 728 14x5, the vertical track,
     // 5 states of 1, margins 10, 3; 733 17x110, the vertical thumb, 5 states of 22, margins 8, 8,

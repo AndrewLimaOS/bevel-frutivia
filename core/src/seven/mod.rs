@@ -39,6 +39,7 @@ pub mod overflow;
 pub mod peek;
 pub mod popup;
 pub mod preview;
+pub mod search;
 pub mod tray_drag;
 pub mod volume;
 

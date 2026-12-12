@@ -713,6 +713,9 @@ pub struct Menu {
     /// program entries it stands in for (put back by Back).
     pub seven_list: Option<crate::seven::menu::List>,
     pub seven_saved: Vec<MenuEntry>,
+    /// Windows 7's Start menu while it searches (`seven::search`): the text typed and the results;
+    /// its result entries stand where the programs stood (kept in `seven_saved`).
+    pub seven_search: Option<Box<crate::seven::search::Search>>,
     /// The scale Windows 7's popup menus and list are drawn at (`MenuStyle::SevenPopup`, `SevenList`).
     pub seven_dpi: Option<crate::seven::Dpi>,
     /// Under the Vista style (2026-12-09): a `SevenPopup` or `SevenList` menu in Vista's pictures
@@ -1244,6 +1247,7 @@ fn paint_scrolled(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, menu: &Men
         seven: None,
         seven_list: None,
         seven_saved: Vec::new(),
+        seven_search: None,
         seven_dpi: menu.seven_dpi,
         vista: menu.vista,
         open_child: None,
