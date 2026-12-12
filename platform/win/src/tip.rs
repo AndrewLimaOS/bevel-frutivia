@@ -53,9 +53,10 @@ pub fn show_quick_launch(owner: HWND, text: &str, pointer: POINT, tool: Rect) {
     });
 }
 
-/// Shows one of Windows 7's bar tooltips under Aero (Start, a pinned program, Show desktop, the
-/// hidden icons' arrow), a row lower than the clock's: its bottom edge on `tool`'s top, at the
-/// pointer's x, or `centred` over `tool` (a pinned program's slot). The Windows 7 VM, 2026-12-10.
+/// Shows one of Windows 7's bar tooltips (under Aero: Start, a pinned program, Show desktop, the
+/// hidden icons' arrow; under Basic: a running program's button, its title), a row lower than the
+/// clock's: its bottom edge on `tool`'s top, at the pointer's x, or `centred` over `tool` (a pinned
+/// program's slot, a running button). The Windows 7 VM, 2026-12-10.
 pub fn show_seven(owner: HWND, text: &str, pointer: POINT, tool: Rect, centred: bool) {
     show_placed(owner, text, true, &|w, h, screen, work, _, _, scale| {
         let at = if centred { POINT { x: tool.x + (tool.w - w) / 2, y: pointer.y } } else { pointer };

@@ -399,6 +399,9 @@ enum Hover {
     Pinned(usize),
     ShowDesktop,
     TrayArrow,
+    /// Under Windows 7 Basic only (`aero_only::tooltip`, an accepted exception): a running
+    /// program's button (its group), its window's title.
+    Task(usize),
 }
 
 /// The bar window, for the panic hook (which must not touch the app state).
@@ -2600,13 +2603,15 @@ pub fn set_quick_launch(on: bool) {
 /// What a point in the bar window is on, for tooltips: a notification icon or the clock.
 fn hover_at(x: i32, y: i32) -> Option<Hover> {
     use crate::aero_only::SevenTip;
-    // Windows 7's own bar tooltips: under Aero only (Basic has main's).
-    if aero_now() {
-        match crate::aero_only::tooltip(true, pointer_part_at(x, y)) {
+    // Windows 7's own bar tooltips: under Aero; under Basic only the running button's title (the
+    // accepted exception), main's tooltips for the rest.
+    if let Some(aero) = with_app(|app| (app.bar_style == theme::BarStyle::Seven).then(|| app.aero_glass())).flatten() {
+        match crate::aero_only::tooltip(aero, pointer_part_at(x, y)) {
             Some(SevenTip::Start) => return Some(Hover::Start),
             Some(SevenTip::Pinned(k)) => return Some(Hover::Pinned(k)),
             Some(SevenTip::ShowDesktop) => return Some(Hover::ShowDesktop),
             Some(SevenTip::TrayArrow) => return Some(Hover::TrayArrow),
+            Some(SevenTip::Running(t)) => return Some(Hover::Task(t)),
             None => {}
         }
     }
@@ -2713,6 +2718,7 @@ fn show_tip(bar: HWND) {
             Hover::Pinned(k) => *layout.pinned.get(k)?,
             Hover::ShowDesktop => layout.show_desktop?,
             Hover::TrayArrow => layout.tray_arrow?,
+            Hover::Task(t) => *layout.tasks.get(t.checked_sub(layout.first_task)?)?,
         };
         let r = app.bar_scale().rect(r);
         Some((target, Rect::new(app.placed.left + r.x, app.placed.top + r.y, r.w, r.h)))
@@ -2740,12 +2746,15 @@ fn show_tip(bar: HWND) {
         .flatten(),
         Hover::ShowDesktop => Some("Show desktop".to_string()),
         Hover::TrayArrow => Some("Show hidden icons".to_string()),
+        // The button's label: its window's title (Windows 7 Basic). shortcut: unmeasured under
+        // Basic, a stack's label included; upgrade from Basic captures.
+        Hover::Task(t) => with_app(|app| app.groups.get(t).map(|g| g.label.clone())).flatten(),
     };
     let Some(text) = text.filter(|t| !t.is_empty()) else {
         return;
     };
-    if matches!(target, Hover::Start | Hover::Pinned(_) | Hover::ShowDesktop | Hover::TrayArrow) {
-        tip::show_seven(bar, &text, cursor(), tool, matches!(target, Hover::Pinned(_)));
+    if matches!(target, Hover::Start | Hover::Pinned(_) | Hover::ShowDesktop | Hover::TrayArrow | Hover::Task(_)) {
+        tip::show_seven(bar, &text, cursor(), tool, matches!(target, Hover::Pinned(_) | Hover::Task(_)));
     } else if matches!(target, Hover::Quick(_)) {
         tip::show_quick_launch(bar, &text, cursor(), tool);
     } else {

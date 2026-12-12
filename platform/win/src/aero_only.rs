@@ -1,9 +1,11 @@
 //! What of the Windows 7 Aero series acts only under Aero (`App::aero_glass`: the 7 style, Aero on,
 //! the bar at 100%). Under Windows 7 Basic, as in every other look, the bar does what it did before
-//! the series came (the person's rule: Basic 7 as on main; the accepted exceptions, file search in
-//! the Start menu's box, the account's own picture and the user tile's click, are not here). Each
-//! decision is kept apart so that the tests can show it falls back to main's under Basic; every
-//! caller passes `aero` as `App::aero_glass()` gives it, never `seven_aero` alone.
+//! the series came (the person's rule: Basic 7 as on main). The accepted exceptions under Basic are
+//! file search in the Start menu's box, the account's own picture, the user tile's click (none of
+//! them here) and the running button's title tooltip (`tooltip`, `SevenTip::Running`: Windows 7
+//! without Aero showed it; the person, 2026-12-12). Each decision is kept apart so that the tests
+//! can show it falls back to main's under Basic; every caller passes `aero` as `App::aero_glass()`
+//! gives it, never `seven_aero` alone.
 
 use bevel_core::paint::PointerPart;
 
@@ -14,21 +16,25 @@ pub enum SevenTip {
     Pinned(usize),
     ShowDesktop,
     TrayArrow,
+    /// A running program's button (its group): the window's title as a text tooltip. Under Basic
+    /// only (Windows 7 without Aero did so); under Aero its previews show instead.
+    Running(usize),
 }
 
-/// The tooltip Windows 7's bar shows for the part under the pointer, if one of the series' own:
-/// under Aero only (a running program's button shows its previews there, no tooltip). `None`: the
-/// tooltips main had (notification icons, Quick Launch, the clock) decide.
+/// The tooltip Windows 7's bar (the 7 style; callers ask only under it) shows for the part under the
+/// pointer, if one of the series' own. Under Aero: Start, a pinned program, Show desktop and the
+/// arrow (a running program's button shows its previews, no tooltip). Under Basic only a running
+/// program's button, its title (the fourth accepted exception). `None`: the tooltips main had
+/// (notification icons, Quick Launch, the clock) decide.
 pub fn tooltip(aero: bool, part: Option<PointerPart>) -> Option<SevenTip> {
-    if !aero {
-        return None;
-    }
-    match part? {
-        PointerPart::Start => Some(SevenTip::Start),
-        PointerPart::Pinned(k) => Some(SevenTip::Pinned(k)),
-        PointerPart::ShowDesktop => Some(SevenTip::ShowDesktop),
-        PointerPart::TrayArrow => Some(SevenTip::TrayArrow),
-        _ => None,
+    match (aero, part?) {
+        (false, PointerPart::Task(t)) => Some(SevenTip::Running(t)),
+        (false, _) => None,
+        (true, PointerPart::Start) => Some(SevenTip::Start),
+        (true, PointerPart::Pinned(k)) => Some(SevenTip::Pinned(k)),
+        (true, PointerPart::ShowDesktop) => Some(SevenTip::ShowDesktop),
+        (true, PointerPart::TrayArrow) => Some(SevenTip::TrayArrow),
+        (true, _) => None,
     }
 }
 
@@ -139,13 +145,32 @@ mod tests {
         Some(PointerPart::Clock),
     ];
 
-    /// Under Basic no tooltip of the series shows: main's tooltips decide. Under Aero the four, and
-    /// none for a running program's button (its previews).
+    /// Under Basic the one tooltip of the series is a running program's button's title (the fourth
+    /// accepted exception, as Windows 7 without Aero showed it); main's tooltips decide the rest.
+    /// Under Aero the four, and none for a running program's button (its previews).
     #[test]
-    fn basic_shows_mains_tooltips_only() {
-        assert!(PARTS.iter().all(|&p| tooltip(false, p).is_none()));
+    fn basic_shows_mains_tooltips_and_the_running_buttons_title() {
+        let basic: Vec<_> = PARTS.iter().map(|&p| tooltip(false, p)).collect();
+        assert_eq!(basic, [None, None, None, None, None, Some(SevenTip::Running(0)), None]);
         let aero: Vec<_> = PARTS.iter().map(|&p| tooltip(true, p)).collect();
         assert_eq!(aero, [None, Some(SevenTip::Start), Some(SevenTip::Pinned(0)), Some(SevenTip::ShowDesktop), Some(SevenTip::TrayArrow), None, None]);
+    }
+
+    /// The accepted exceptions under Basic, where Basic does what the series brought: file search in
+    /// the Start menu's box, the account's own picture, the user tile's click (all three outside this
+    /// module, Windows 7 did them with Aero and without) and the running button's title tooltip.
+    /// Every other decision here is main's under Basic (the other tests). A fifth would be the
+    /// person's decision and is added here first.
+    #[test]
+    fn the_accepted_exceptions_under_basic() {
+        let module = include_str!("aero_only.rs");
+        let head = &module[..module.find("use bevel_core").unwrap()].replace("\n//!", "");
+        for accepted in ["file search in the Start menu's box", "the account's own picture", "the user tile's click", "the running button's title tooltip"] {
+            assert!(head.contains(accepted), "the module's head names {accepted:?}");
+        }
+        // The only one decided in this module: a running button's tooltip under Basic.
+        let under_basic: Vec<_> = PARTS.iter().filter_map(|&p| tooltip(false, p)).collect();
+        assert_eq!(under_basic, [SevenTip::Running(0)]);
     }
 
     /// Under Basic a right-click anywhere opens main's bar menu, the clock's entries only on the
