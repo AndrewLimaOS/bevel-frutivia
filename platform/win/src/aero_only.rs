@@ -199,6 +199,19 @@ mod tests {
         assert!(other.is_empty(), "decided by seven_aero alone: {other:?}");
     }
 
+    /// A switch to Windows' taskbar leaves nothing of Aero's over it: the peek's cover and the
+    /// previews end before the bar hides, and the flyouts, the box and a Jump List close.
+    #[test]
+    fn the_switch_to_windows_taskbar_ends_the_peek_and_closes_aeros_windows() {
+        let bar = include_str!("bar.rs");
+        let switch = &bar[bar.find("fn show_windows_taskbar(").unwrap()..];
+        let switch = &switch[..switch.find("\n}\n").unwrap()];
+        let hide = switch.find("ShowWindow(bar, SW_HIDE)").unwrap();
+        for call in ["crate::peek::end_now()", "crate::preview::close()", "crate::seven_network::close(false)", "volume_popup::close(false)", "crate::tray_box::close(false)", "crate::jump_list::close()"] {
+            assert!(switch.find(call).is_some_and(|at| at < hide), "{call} before the bar hides");
+        }
+    }
+
     /// Under Basic no slot is dragged nor reordered, icons move only main's way, a press on another
     /// program's icon is heard at the press, no progress is drawn and the box's cells never light.
     #[test]

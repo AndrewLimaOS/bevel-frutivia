@@ -3563,9 +3563,16 @@ fn launch_task(index: usize) {
 /// notification area's window goes too, and programs are asked to send their icons to Windows'
 /// taskbar again (it has them already: everything was passed on to it).
 fn show_windows_taskbar(bar: HWND) {
+    // Nothing of the bar's stays over Windows' taskbar: Aero's peek cover (opaque, topmost) and the
+    // previews first, then the menus, flyouts, the box of hidden icons, a Jump List and a held icon.
+    crate::peek::end_now();
+    crate::preview::close();
     popup::close(false);
     volume_popup::close(false);
     crate::seven_network::close(false);
+    crate::tray_box::close(false);
+    crate::jump_list::close();
+    crate::tray_drag::cancel();
     hide_tip(bar);
     with_app(|app| {
         app.ours = false;
