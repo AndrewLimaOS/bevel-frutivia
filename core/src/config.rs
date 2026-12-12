@@ -852,6 +852,10 @@ mod tests {
     fn reads_the_colors() {
         // A settings file from before the setting existed: True Color, as everything was drawn.
         assert_eq!(parse("era = win98\n").0.colors, Depth::TrueColor);
+        // A fresh settings.txt, an empty one and the defaults: True Color (2026-12-12: the choice
+        // left Bevel95 Settings for Display Properties' Settings tab; the default stays).
+        assert_eq!(parse(DEFAULT_FILE).0.colors, Depth::TrueColor);
+        assert_eq!((parse("").0.colors, Config::default().colors), (Depth::TrueColor, Depth::TrueColor));
         assert_eq!(parse("colors = 16\n").0.colors, Depth::Sixteen);
         assert_eq!(parse("COLORS = True  # as today\n").0.colors, Depth::TrueColor);
         assert_eq!(parse("colors = 256\n").0.colors, Depth::TwoFiftySix);

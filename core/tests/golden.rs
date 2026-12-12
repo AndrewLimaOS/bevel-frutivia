@@ -2368,7 +2368,7 @@ fn scenes() -> Vec<Scene> {
         );
         add(
             "bevel95-settings-theme",
-            "Bevel95 Settings, Theme page (brief 123): the five looks, the colors, the size and how it is drawn",
+            "Bevel95 Settings, Theme page (brief 123; since 2026-12-12 the look in a drop-down list, the colors in Display Properties' Settings tab): the look, the size and how it is drawn",
             properties_scene(theme, era, &fonts, properties::Sheet::Bevel95, 1),
         );
         if era == Era::Win2000 {
@@ -2379,7 +2379,7 @@ fn scenes() -> Vec<Scene> {
             );
             add(
                 "bevel95-settings-theme-7",
-                "Bevel95 Settings, Theme page under the 7 style: the quarter sizes' box grey; the Windows 7 group: Aero off (Basic), Transparency grey, the thicker lines",
+                "Bevel95 Settings, Theme page under the 7 style: the quarter sizes' box grey; the Windows 7 group: Aero unticked (Basic), so the glass's colour and Transparency grey (the colour kept), the thicker lines",
                 theme_style_scene(theme, era, &fonts, bevel_core::theme::BarStyle::Seven),
             );
         }
