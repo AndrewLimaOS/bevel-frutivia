@@ -240,6 +240,7 @@ pub fn bar_layout(_fonts: &Fonts, width: i32, bar: &Bar) -> BarLayout {
         tray_arrow: arrow,
         task_pages: Vec::new(),
         language: None,
+        aero: false,
     }
 }
 

@@ -2098,14 +2098,18 @@ fn pointer_part_at(x: i32, y: i32) -> Option<bevel_core::paint::PointerPart> {
         if layout.scroll.is_some_and(|s| s.up.contains(x, y) || s.down.contains(x, y)) {
             return Some(PointerPart::Pages);
         }
-        if let Some(i) = layout.tray_icon_at(app.theme, x, y) {
-            return Some(PointerPart::TrayIcon(i));
-        }
-        if layout.clock.w > 0 && layout.clock.contains(x, y) {
-            return Some(PointerPart::Clock);
-        }
-        if layout.language.is_some_and(|r| r.contains(x, y)) {
-            return Some(PointerPart::Language);
+        // The boxes over the notification icons, the clock and the language button light under
+        // Aero only: Windows 7 Basic stays as before Aero came.
+        if app.aero_glass() {
+            if let Some(i) = layout.tray_icon_at(app.theme, x, y) {
+                return Some(PointerPart::TrayIcon(i));
+            }
+            if layout.clock.w > 0 && layout.clock.contains(x, y) {
+                return Some(PointerPart::Clock);
+            }
+            if layout.language.is_some_and(|r| r.contains(x, y)) {
+                return Some(PointerPart::Language);
+            }
         }
         layout.tray_arrow.filter(|r| r.contains(x, y)).map(|_| PointerPart::TrayArrow)
     })
@@ -2156,8 +2160,14 @@ fn glow_step(bar: HWND, started: bool) {
     let moving = with_app(|app| {
         let ms = if started { 0.0 } else { app.glow_at.elapsed().as_secs_f32() * 1000.0 };
         app.glow_at = Instant::now();
-        let seven = app.bar_style == bevel_core::theme::BarStyle::Seven;
-        let pointer = app.pointer.filter(|_| seven).map(|p| (p, app.pointer_x));
+        // Aero's only: under Windows 7 Basic a part lights at once, as before Aero came (no frame
+        // clock runs for it).
+        let aero = app.aero_glass();
+        let pointer = app.pointer.filter(|_| aero).map(|p| (p, app.pointer_x));
+        if !aero {
+            app.glow.clear();
+            return false;
+        }
         bevel_core::seven_bar::step_glow(&mut app.glow, pointer, ms)
     })
     .unwrap_or(false);
@@ -4244,7 +4254,7 @@ fn tick(bar: HWND) {
     }
     // The clock, or under the 7 style the language of the window in front (Alt+Shift, another
     // window, a language added) changed.
-    if clock_changed || (with_app(|app| app.bar_style == theme::BarStyle::Seven).unwrap_or(false) && crate::language::changed()) {
+    if clock_changed || (with_app(|app| app.aero_glass()).unwrap_or(false) && crate::language::changed()) {
         // SAFETY: our own window.
         unsafe { InvalidateRect(bar, null(), 0) };
     }
@@ -4757,8 +4767,9 @@ fn paint_bar(bar: HWND) {
             // Step 5: at 1.25, 1.5 and 2 the bar as Windows 7 drew those scales, not enlarged.
             state.seven_dpi = app.seven_native().unwrap_or_default();
             state.seven_thick = app.seven_thick_lines;
-            // Windows 7's language button, while Windows has several input languages.
-            state.language = crate::language::label();
+            // Windows 7's language button, while Windows has several input languages (under Aero
+            // only: Windows 7 Basic's bar stays as before Aero came).
+            state.language = if app.aero_glass() { crate::language::label() } else { None };
             // The order the person dragged the slots into, of the slots there are now: a program
             // closed since, or a shortcut no longer pinned, loses its place (back, it comes last,
             // as in Windows 7).
@@ -5435,6 +5446,14 @@ fn set_era(bar: HWND, era: Era, style: theme::BarStyle) {
     set_era_saving(bar, era, style, true);
 }
 
+/// Everything of Aero's stops: the glass's reads and window-event hooks (`glass::unwatch`), a
+/// peek, the previews. Nothing of it runs again until Aero's glass is drawn again.
+pub(crate) fn leave_aero() {
+    crate::glass::unwatch();
+    crate::peek::end_now();
+    crate::preview::close();
+}
+
 /// `set_era`; `save` false: for this run only, settings.txt untouched (the 3.1 style's fallback:
 /// the review of the 3.1 commits, finding 4).
 fn set_era_saving(bar: HWND, era: Era, style: theme::BarStyle, save: bool) {
@@ -5469,6 +5488,11 @@ fn set_era_saving(bar: HWND, era: Era, style: theme::BarStyle, save: bool) {
         log("size: the question about a size was left unanswered by a change of style; nothing saved");
     }
     crate::failsafe::style_now(style);
+    // Out of Aero (into any other look, 3.1's included, whose hidden bar is never painted): its
+    // glass is no longer read nor its windows heard, and a peek or the previews end.
+    if !with_app(|app| app.aero_glass()).unwrap_or(false) {
+        leave_aero();
+    }
     // Back to a classic look: the picture store forgets everything and sleeps (brief 115).
     crate::seven_store::set_xp(style == theme::BarStyle::Xp);
     crate::seven_store::set_later(style.is_later());

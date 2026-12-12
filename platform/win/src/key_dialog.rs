@@ -183,7 +183,7 @@ pub fn open(n: Available, auto: bool) {
     let glass = Glass { glass: Framebuffer::new(1, 1, color.opaque()), at: (0, 0), screen: (1, 1), basic: !aero, active: true };
     let form = KeyDialog::new(&n.ssid, glass);
     let place = |w: i32, h: i32| (m.left + (m.right - m.left - w) / 2, m.top + (m.bottom - m.top - h) / 2);
-    if kit::open_sheet(KeyHost { form, network: n, auto, attempt: None }, place).is_some() {
+    if kit::open_seven_window(KeyHost { form, network: n, auto, attempt: None }, place).is_some() {
         log("opened Connect to a Network");
     }
 }

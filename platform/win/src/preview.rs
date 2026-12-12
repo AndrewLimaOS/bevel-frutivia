@@ -175,6 +175,10 @@ fn window() -> HWND {
 pub fn pointer_on(task: Option<usize>) {
     let task = task.filter(|_| with_app(|app| app.aero_glass()).unwrap_or(false));
     let shown = STATE.with(|s| s.borrow().open.as_ref().map(|o| (o.task, o.on_previews)));
+    // Outside Aero nothing is shown and no window is made (XP's and Basic's pointer moves come here).
+    if task.is_none() && shown.is_none() && STATE.with(|s| s.borrow().hwnd.is_null()) {
+        return;
+    }
     let hwnd = window();
     if hwnd.is_null() {
         return;
@@ -264,6 +268,11 @@ fn group_windows(task: usize) -> Vec<HWND> {
 
 /// Shows the previews of `windows` (task button `task`'s), faded in or (`faded` false) at once.
 fn open(task: usize, windows: Vec<HWND>, faded: bool) -> bool {
+    // Under Aero only: no window is made in any other look (a click on a stack's button comes
+    // here in every look).
+    if !with_app(|app| app.aero_glass()).unwrap_or(false) {
+        return false;
+    }
     let hwnd = window();
     if hwnd.is_null() || windows.is_empty() {
         return false;

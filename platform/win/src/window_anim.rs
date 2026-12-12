@@ -62,6 +62,18 @@ pub fn windows_animation_off(hwnd: HWND) {
     }
 }
 
+/// Windows 11's own animation and round corners back for `hwnd` (its look left the 7 style's
+/// frame while it was open).
+pub fn windows_animation_back(hwnd: HWND) {
+    let on: i32 = 0;
+    let default = windows_sys::Win32::Graphics::Dwm::DWMWCP_DEFAULT;
+    // SAFETY: our own window; each value lives through its call.
+    unsafe {
+        DwmSetWindowAttribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED as u32, (&on as *const i32).cast(), 4);
+        DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE as u32, (&default as *const i32).cast(), 4);
+    }
+}
+
 /// From a window's `created`: under the 7 style (`seven`) it opens as Windows 7's did, growing
 /// in only under Aero (`aero`).
 pub fn opened<H: Hosted>(hwnd: HWND, seven: bool, aero: bool) {
@@ -115,16 +127,7 @@ fn start(real: HWND, picture: Framebuffer, at: Rect) {
         return;
     }
     windows_animation_off(hwnd);
-    log(&format!(
-        "window animation: {} {}x{} at ({}, {}), picture {}x{}",
-        if real.is_null() { "closing" } else { "opening" },
-        at.w,
-        at.h,
-        at.x,
-        at.y,
-        picture.width,
-        picture.height
-    ));
+    // (One log line an animation, when it is done: `tick`.)
     // Its first frame comes at the first tick, when the thread is free again (a layered window
     // shows nothing until it has a picture).
     let ghost = Ghost { hwnd, real, picture, at, start: None, frames: 0 };
@@ -134,6 +137,15 @@ fn start(real: HWND, picture: Framebuffer, at: Rect) {
     if TIMER.get() == 0 {
         // SAFETY: a thread timer with our own callback.
         TIMER.set(unsafe { SetTimer(null_mut(), 0, FRAME_MS, Some(tick)) });
+        if TIMER.get() == 0 {
+            // No frames can come: the window shows at once (it would stay unseen, layered at 0).
+            log_win32("SetTimer(window animation)");
+            for g in GHOSTS.with_borrow_mut(std::mem::take) {
+                show_real(g.real);
+                // SAFETY: the ghost window is ours.
+                unsafe { DestroyWindow(g.hwnd) };
+            }
+        }
     }
 }
 

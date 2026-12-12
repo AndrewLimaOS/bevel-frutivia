@@ -17,20 +17,32 @@ fn bar_look() -> Option<Look> {
     })
 }
 
-/// What the property sheets paint with: the bar's look; under the 7 style Windows 7's dialog
-/// colours and controls (`WIN7_DIALOGS`; the sheets put Windows 7's frame round themselves).
+/// What the property sheets paint with: the bar's look; under the 7 style's Aero look Windows 7's
+/// dialog colours and controls (`WIN7_DIALOGS`; the sheets put Windows 7's frame round
+/// themselves). Windows 7 Basic keeps the sheets as they were before Aero came (the bar's look).
 fn sheet_look() -> Option<Look> {
     let look = bar_look()?;
-    if look.theme.bar_style != bevel_core::theme::BarStyle::Seven {
+    if !with_app(|app| app.bar_style == bevel_core::theme::BarStyle::Seven && app.seven_aero).unwrap_or(false) {
         return Some(look);
     }
+    Some(seven_dialog_look(look))
+}
+
+/// The bar's look with Windows 7's dialog colours, controls and letters.
+fn seven_dialog_look(look: Look) -> Look {
     let (regular, bold) = (bevel_core::text::tahoma_cleartype(false).clone(), bevel_core::text::tahoma_cleartype(true).clone());
-    Some(Look { theme: &bevel_core::theme::WIN7_DIALOGS, regular, bold, ..look })
+    Look { theme: &bevel_core::theme::WIN7_DIALOGS, regular, bold, ..look }
 }
 
 /// `open` for a property sheet (`sheet_look`).
 pub fn open_sheet<H: Hosted>(hosted: H, place: impl FnOnce(i32, i32) -> (i32, i32)) -> Option<HWND> {
     open_as(Kind::Tool, hosted, sheet_look()?, place)
+}
+
+/// `open` for a window that exists only under the 7 style (Connect to a Network): Windows 7's
+/// dialog look under Aero and Basic alike (its frame says which).
+pub fn open_seven_window<H: Hosted>(hosted: H, place: impl FnOnce(i32, i32) -> (i32, i32)) -> Option<HWND> {
+    open_as(Kind::Tool, hosted, seven_dialog_look(bar_look()?), place)
 }
 
 /// `retheme` for a property sheet (`sheet_look`).

@@ -42,6 +42,9 @@ pub struct BarLayout {
     pub task_pages: Vec<usize>,
     /// Windows 7's language button (`paint::Bar::language`), while it shows.
     pub language: Option<Rect>,
+    /// Laid out for the 7 style's Aero look (its glass): the notification icons' wider boxes.
+    /// False everywhere else, Windows 7 Basic included.
+    pub aero: bool,
 }
 
 impl BarLayout {
@@ -50,9 +53,10 @@ impl BarLayout {
     /// number stands beside.
     pub fn tray_icon_at(&self, theme: &Theme, x: i32, y: i32) -> Option<usize> {
         let inside = self.well.inset(1, 1, 1, 1);
-        // (Windows 7's: the box the icon is in the middle of, half again as wide; brief 116's hover.)
+        // (Windows 7's under Aero: the box the icon is in the middle of, half again as wide; brief
+        // 116's hover. Windows 7 Basic keeps the slots it had before Aero came.)
         let button = |r: &Rect| match theme.bar_style {
-            crate::theme::BarStyle::Seven => Rect::new(r.x - r.w / 4, inside.y, r.w * 3 / 2, inside.h),
+            crate::theme::BarStyle::Seven if self.aero => Rect::new(r.x - r.w / 4, inside.y, r.w * 3 / 2, inside.h),
             _ => Rect::new(r.x, inside.y, theme.tray.icon_step, inside.h),
         };
         let icon = self.tray.iter().position(|r| button(r).contains(x, y));
@@ -151,6 +155,7 @@ pub fn bar_with(
         tray_arrow: None,
         task_pages: Vec::new(),
         language: None,
+        aero: false,
     }
 }
 

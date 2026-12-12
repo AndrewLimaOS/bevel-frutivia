@@ -181,6 +181,9 @@ impl<const OWN: bool> Hosted for SheetHost<OWN> {
             };
         }
         if id == PULSE_TIMER {
+            // A pulse's step is not an event that may have changed a control: the fades' timer
+            // is not woken by it (`timer_needed`).
+            self.ticked.set(true);
             // Only the button is painted again (`PropertiesWindow::take_dirty`).
             self.form.pulse_due = self.form.pulse_at().is_some();
             return self.form.pulse_due;
@@ -317,11 +320,12 @@ fn open_sheet<const OWN: bool>() {
     }
 }
 
-/// Under the 7 style the sheets wear Windows 7's look (`kit::sheet_look`) and its frame
+/// Under the 7 style's Aero look the sheets wear Windows 7's look (`kit::sheet_look`) and its frame
 /// (`aero_controls::frame`): its glass, one colour, made at the window's size by `refresh_glass`.
+/// Windows 7 Basic keeps them as they were before Aero came: no frame, Windows' own animation.
 fn seven_frame() -> Option<Glass> {
     with_app(|app| {
-        (app.theme.bar_style == bevel_core::theme::BarStyle::Seven)
+        (app.theme.bar_style == bevel_core::theme::BarStyle::Seven && app.seven_aero)
             .then(|| Glass { glass: Framebuffer::new(1, 1, app.seven_color.opaque()), at: (0, 0), screen: (1, 1), basic: !app.seven_aero, active: true })
     })
     .flatten()
@@ -553,6 +557,12 @@ fn follow_bar<const OWN: bool>() {
         follow_era(p, era);
         h.form.seven = seven_frame();
     });
+    // Out of Windows 7's frame: Windows' own animation and corners come back for the open sheet.
+    if let Some(hwnd) = kit::hwnd::<SheetHost<OWN>>()
+        && kit::with::<SheetHost<OWN>, _>(|h| h.form.seven.is_none()).unwrap_or(false)
+    {
+        crate::window_anim::windows_animation_back(hwnd);
+    }
     kit::retheme_sheet::<SheetHost<OWN>>(place::<OWN>);
 }
 

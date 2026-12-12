@@ -192,6 +192,7 @@ pub fn bar_layout(fonts: &Fonts, width: i32, bar: &Bar) -> BarLayout {
         tray_arrow: l.arrow_shown.then_some(l.arrow_button),
         task_pages,
         language: (l.language.w > 0).then_some(l.language),
+        aero: bar.seven_glass.is_some(),
     }
 }
 
@@ -482,7 +483,9 @@ mod tests {
     fn the_notification_boxes_light_in_steps() {
         let mut glow = Vec::new();
         let boxes = |glow: &Vec<(PointerPart, f32, i32)>, pointer, down| {
-            let bar = Bar { tray: vec![None, None], pointer, pointer_down: down, glow: glow.clone(), clock: "3:45 PM".into(), ..Bar::default() };
+            // (Aero's: the boxes and their wider places are Aero's only.)
+            let glass = Some(Framebuffer::new(800, 40, 0xFF4A_6A8A));
+            let bar = Bar { tray: vec![None, None], pointer, pointer_down: down, glow: glow.clone(), clock: "3:45 PM".into(), seven_glass: glass, ..Bar::default() };
             let regular = crate::text::Font::parse(include_str!("../tests/fixtures/tahoma-11px.font")).unwrap();
             let bold = crate::text::Font::parse(include_str!("../tests/fixtures/tahoma-11px-bold.font")).unwrap();
             let fonts = Fonts { regular: &regular, bold: &bold };
@@ -494,6 +497,9 @@ mod tests {
             // (the box is what the pointer is on: 4 columns either side of the icon at 100%)
             let at = |x| l.tray_icon_at(&crate::theme::WIN7, x, 20);
             assert_eq!((at(icon.x - 5), at(icon.x - 4), at(icon.right() + 3), at(icon.right() + 4)), (Some(0), Some(1), Some(1), None));
+            // Windows 7 Basic keeps the slots it had before Aero: from the icon's left edge.
+            let basic = bar_layout(&fonts, 800, &Bar { seven_glass: None, ..bar.clone() });
+            assert_eq!((basic.tray_icon_at(&crate::theme::WIN7, icon.x - 1, 20), basic.tray_icon_at(&crate::theme::WIN7, icon.x, 20)), (Some(0), Some(1)));
             (fb.get(icon.x + icon.w / 2, 39) & 0xFF, fb.get(clock.x + clock.w / 2, 39) & 0xFF, fb.get(icon.x - 2, 20))
         };
         let off = boxes(&glow, None, false);

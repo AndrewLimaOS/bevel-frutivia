@@ -753,8 +753,9 @@ impl<H: Hosted> Host<H> {
                     return (Some(0), later);
                 }
                 // A form that is not kept and names its parts (the 7 style's sheets, a pulsing
-                // button): only those screen pixels are painted again.
-                if let Some(parts) = dirty.filter(|_| !self.uses_parts.get()) {
+                // button): only those screen pixels are painted again. Under Windows 7's dialog
+                // look only: every other form (Notepad's, Paint's) as before.
+                if let Some(parts) = dirty.filter(|_| !self.uses_parts.get() && self.look.theme.colors.aero) {
                     return (Some(0), self.repaint_parts(&parts));
                 }
                 self.relayout();

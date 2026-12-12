@@ -2912,8 +2912,8 @@ fn shown_picture(app: &mut crate::bar::App, hwnd: HWND) -> Option<(Rect, Framebu
 /// The cross-fade of 7's Start menu at `level` starts from what it shows now (before a switch).
 fn start_fade(level: usize) {
     let hwnd = with_app(|app| {
-        // (not Vista's: its switch shows at once, as before)
-        let hwnd = app.menus.get(level).filter(|p| p.layered && !p.menu.seven.is_some_and(|s| s.vista))?.hwnd;
+        // (Aero's only: Vista's and Windows 7 Basic's switch shows at once, as before)
+        let hwnd = app.menus.get(level).filter(|p| p.layered && p.menu.seven.is_some_and(|s| s.aero && !s.vista))?.hwnd;
         let (_, old, cov) = shown_picture(app, hwnd)?;
         app.menus[level].fade = Some((old, cov, std::time::Instant::now()));
         Some(hwnd)
