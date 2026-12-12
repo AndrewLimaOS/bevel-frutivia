@@ -282,12 +282,17 @@ pub struct Progress {
 }
 
 impl Progress {
-    /// Cancels the attempt on `n` (Cancel, Close, the session's end, a change of look): once its
-    /// profile is written, it is undone here; before, the attempt sees the flag and stops or undoes
-    /// it itself.
+    /// Cancels the attempt on `n` (Cancel, Close, the session's end, a change of look, the bar's
+    /// end), on the calling thread: once its profile is written, it is undone here; before, the
+    /// attempt sees the flag and stops or undoes it itself.
     pub fn cancel(&self, n: &Available) {
+        self.cancel_by(n, undo_in_windows);
+    }
+
+    /// `cancel`, with `wlan` doing Windows' part of the undoing (the tests' seam).
+    fn cancel_by(&self, n: &Available, wlan: impl FnOnce(&Available)) {
         self.cancelled.store(true, SeqCst);
-        self.undo(n);
+        self.undo_by(n, wlan);
     }
 
     /// Only the flag (on the bar's thread, at once; the undoing follows on a worker).
@@ -303,18 +308,29 @@ impl Progress {
     /// adapter, then WlanDeleteProfile of the profile made for it. (`made` is set before
     /// `cancelled` is read, and `cancelled` before `made`: one of the two sides sees both.)
     fn undo(&self, n: &Available) {
+        self.undo_by(n, undo_in_windows);
+    }
+
+    /// `undo`, with `wlan` doing Windows' part (never called when no profile was made: a profile
+    /// this attempt did not create is never deleted).
+    fn undo_by(&self, n: &Available, wlan: impl FnOnce(&Available)) {
         if !self.made.load(SeqCst) || self.undone.swap(true, SeqCst) {
             return;
         }
         log("wi-fi: the connection was cancelled; its profile is removed");
-        // The adapter is disconnected only while its connection (or the one it is making) is the
-        // profile made for this attempt: never the network the person was on before.
-        let ours = query::<WLAN_CONNECTION_ATTRIBUTES>(&n.interface, wlan_intf_opcode_current_connection).is_some_and(|c| text(&c.strProfileName) == n.ssid);
-        if ours {
-            disconnect(&n.interface);
-        }
-        remove_profile(n);
+        wlan(n);
     }
+}
+
+/// Windows' part of undoing a cancelled attempt on `n`: the adapter is disconnected only while its
+/// connection (or the one it is making) is the profile made for this attempt, never the network
+/// the person was on before; then that profile is deleted.
+fn undo_in_windows(n: &Available) {
+    let ours = query::<WLAN_CONNECTION_ATTRIBUTES>(&n.interface, wlan_intf_opcode_current_connection).is_some_and(|c| text(&c.strProfileName) == n.ssid);
+    if ours {
+        disconnect(&n.interface);
+    }
+    remove_profile(n);
 }
 
 /// Removes the profile named after `n` from its adapter.
@@ -682,6 +698,31 @@ mod tests {
         // SAFETY: the same buffer, all of it initialised by the wipe.
         let all = unsafe { std::slice::from_raw_parts(at, room) };
         assert!(wide.is_empty() && all.iter().all(|&c| c == 0));
+    }
+
+    /// A cancel undoes on the calling thread, at once (the session's end and the bar's end cannot
+    /// wait for a worker): only a profile this attempt made, and only once whoever comes first.
+    #[test]
+    fn a_cancel_undoes_at_once_on_its_own_thread_and_only_its_own_profile() {
+        let n = net("A", 50, false, "");
+        let here = std::thread::current().id();
+        let undone = std::cell::Cell::new(0);
+        let wlan = |_: &Available| {
+            assert_eq!(std::thread::current().id(), here);
+            undone.set(undone.get() + 1);
+        };
+        // No profile made yet: nothing is deleted, the attempt sees the flag.
+        let p = Progress::default();
+        p.cancel_by(&n, wlan);
+        assert!(p.cancelled() && undone.get() == 0);
+        // Made, then cancelled: undone here, once; the attempt's own undo after it does nothing.
+        let p = Progress::default();
+        p.made.store(true, SeqCst);
+        p.cancel_by(&n, wlan);
+        assert_eq!(undone.get(), 1);
+        p.cancel_by(&n, wlan);
+        p.undo_by(&n, wlan);
+        assert_eq!(undone.get(), 1);
     }
 
     /// The radios on this PC, read through the Radio Management API without changing them.

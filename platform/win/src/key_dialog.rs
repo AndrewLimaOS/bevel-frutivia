@@ -12,7 +12,7 @@
 //! and no picture of it is taken for Windows 7's opening and closing animation.
 
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
 use bevel_core::aero_controls::Glass;
@@ -35,6 +35,8 @@ const ANSWERED: usize = 2;
 static NEXT: AtomicU64 = AtomicU64::new(1);
 /// An attempt's thread is running (until it has ended, a cancelled one included).
 static IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+/// The cancels' threads still undoing an attempt (the person's own Cancel and Close).
+static UNDOING: AtomicUsize = AtomicUsize::new(0);
 
 /// One connection's attempt: its number, what it shares with its thread, and its answer (true:
 /// connected), which its thread alone writes.
@@ -64,19 +66,71 @@ pub struct KeyHost {
 }
 
 impl KeyHost {
-    /// Cancels the attempt under way, if any, and its answer is no longer read. It is undone on a
-    /// worker thread (WlanDisconnect and WlanDeleteProfile are calls to Windows' WLAN service, never
-    /// made on the bar's thread); the attempt's own thread also undoes it when it sees the flag
-    /// (after every step, at least every half second), and the undoing happens once.
+    /// The person's own Cancel or Close: the attempt under way, if any, is cancelled and its answer
+    /// no longer read. It is undone on a worker thread (WlanDisconnect and WlanDeleteProfile are
+    /// calls to Windows' WLAN service, not made on the bar's thread while it goes on); the attempt's
+    /// own thread also undoes it when it sees the flag (after every step, at least every half
+    /// second), and the undoing happens once.
     fn cancel(&mut self) {
         if let Some(a) = self.attempt.take() {
             log("Connect to a Network: attempt cancelled");
             let (progress, network) = (a.progress, self.network.clone());
             progress.mark_cancelled();
-            if let Err(e) = bevel_winkit::worker::spawn("wi-fi cancel", move || progress.cancel(&network)) {
+            UNDOING.fetch_add(1, Relaxed);
+            let spawned = bevel_winkit::worker::spawn("wi-fi cancel", move || {
+                let _ended = Ended(&UNDOING);
+                progress.cancel(&network);
+            });
+            if let Err(e) = spawned {
+                // (The closure, its count's guard with it, never ran.)
+                UNDOING.fetch_sub(1, Relaxed);
                 log(&format!("wi-fi: the cancel's thread could not start ({e})"));
             }
         }
+    }
+
+    /// The session's end or the bar's end (`why`, Bevel95's own words): the attempt under way, if
+    /// any, is cancelled and undone NOW, on this thread (the WLAN calls are short), since the
+    /// process may be ended before a worker runs; then up to `SETTLE` is waited for an attempt's or
+    /// a cancel's thread still undoing, so that no profile made with a key is left in Windows.
+    fn cancel_now(&mut self, why: &str) {
+        if let Some(a) = self.attempt.take() {
+            log(&format!("Connect to a Network: attempt cancelled ({why}); undone at once"));
+            a.progress.cancel(&self.network);
+        }
+        settle(why);
+    }
+}
+
+/// How long the session's end and the bar's end wait for an attempt's thread to end.
+const SETTLE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Waits (up to `SETTLE`) until no attempt's thread nor cancel's thread runs; one log line, with no
+/// names, when one still does (a profile it made may then be left in Windows).
+fn settle(why: &str) {
+    if !wait_settled(SETTLE, || IN_FLIGHT.load(Relaxed) || UNDOING.load(Relaxed) > 0) {
+        log(&format!("Connect to a Network: {why}: a connection's thread had not ended after 2 s; a profile it made may be left in Windows"));
+    }
+}
+
+/// Polls `busy` until it is false (true) or `limit` has passed (false).
+fn wait_settled(limit: std::time::Duration, busy: impl Fn() -> bool) -> bool {
+    let until = std::time::Instant::now() + limit;
+    while busy() {
+        if std::time::Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    true
+}
+
+/// Lowers a count of running threads however its thread ends (a panic's unwinding included).
+struct Ended(&'static AtomicUsize);
+
+impl Drop for Ended {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Relaxed);
     }
 }
 
@@ -113,7 +167,8 @@ impl Hosted for KeyHost {
         crate::glass::let_in(hwnd);
     }
     fn session_ending(&mut self) {
-        self.cancel();
+        // Not on a worker: the process may be ended before one runs.
+        self.cancel_now("the session ends");
     }
     fn holds_secret() -> bool {
         true
@@ -224,6 +279,29 @@ pub fn close() {
     crate::window_anim::close::<KeyHost>(false);
 }
 
+/// The bar ends (Exit, a restart, an update, Restart Manager): the attempt under way is undone now,
+/// on this thread, an attempt's or a cancel's thread still undoing is waited for (2 s at most),
+/// and the dialog closes. After a panic (the bar closed by the panic hook's WM_CLOSE) nothing waits
+/// on Windows' WLAN service: the dialog closes as at Close (the undoing on a worker, which the
+/// process may not outlive), and a line says a profile may be left. A panic on the bar's own
+/// thread ends the process at once and comes nowhere here; nothing records which network a profile
+/// was made for, so neither `--restore` nor restore-taskbar.exe can undo it (Windows' own list
+/// of saved networks can: Forget).
+pub fn end_now() {
+    if bevel_winkit::panic::happened() {
+        if IN_FLIGHT.load(Relaxed) || kit::with::<KeyHost, _>(|h| h.attempt.is_some()).unwrap_or(false) {
+            log("Connect to a Network: the bar ends after a panic during a connection; a profile it made may be left in Windows");
+        }
+        close();
+        return;
+    }
+    if kit::with::<KeyHost, _>(|h| h.cancel_now("the bar ends")).is_none() {
+        // No dialog open: a cancel's thread may still be undoing one closed just before.
+        settle("the bar ends");
+    }
+    close();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -241,5 +319,33 @@ mod tests {
         *second.answer.lock().unwrap() = Some(false);
         assert_eq!((second.answer(), second.answer()), (Some(false), None));
         assert!(Attempt::new().id > second.id);
+    }
+
+    /// The bar's end and the session's end wait for a thread still undoing, but never longer than
+    /// their limit; a thread that ends in time ends the wait at once.
+    #[test]
+    fn the_end_waits_for_an_undoing_thread_within_its_limit() {
+        use std::time::{Duration, Instant};
+        let began = Instant::now();
+        assert!(!wait_settled(Duration::from_millis(100), || true));
+        assert!(began.elapsed() < Duration::from_secs(1));
+        let busy = std::sync::Arc::new(AtomicBool::new(true));
+        let worker = busy.clone();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(60));
+            worker.store(false, Relaxed);
+        });
+        let began = Instant::now();
+        assert!(wait_settled(Duration::from_secs(5), || busy.load(Relaxed)));
+        assert!(began.elapsed() < Duration::from_secs(2));
+        t.join().unwrap();
+        // A count of running threads goes down however its thread ends.
+        static COUNT: AtomicUsize = AtomicUsize::new(1);
+        let _ = std::thread::spawn(|| {
+            let _ended = Ended(&COUNT);
+            panic!("a thread that panics");
+        })
+        .join();
+        assert_eq!(COUNT.load(Relaxed), 0);
     }
 }

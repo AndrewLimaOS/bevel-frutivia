@@ -5833,6 +5833,10 @@ fn on_destroy(bar: HWND) {
     let restored = explorer::restore();
     let taskbar = explorer::look_now(restored);
     tray::broadcast_taskbar_created();
+    // Connect to a Network goes, a connection under way undone now (its profile made with the
+    // key deleted on this thread, 2 s at most): the process may end right after. Windows'
+    // taskbar is back first.
+    crate::key_dialog::end_now();
     BAR_HWND.store(0, Ordering::SeqCst);
     // The exit code tells the watcher whether this bar gave Windows' taskbar back itself
     // (`taskbar_watch::GAVE_BACK`: it then does nothing); a record kept (Explorer not there, the
