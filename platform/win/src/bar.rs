@@ -1070,6 +1070,7 @@ pub fn run() -> u32 {
     zones::set_clock(settings.clock_zone, settings.clock_dst);
     let theme = theme::bar_theme(settings.era, settings.colors, settings.bar_style);
     start_menu::set_xp_style(settings.bar_style == theme::BarStyle::Xp);
+    start_menu::set_win31(settings.bar_style == theme::BarStyle::Win31);
     start_menu::set_own_programs(!settings.bar_style.is_later());
     start_menu::set_xp_own_folders(settings.xp_folders_own);
     let regular = font::letters(theme.font_face, theme.font_px, false).with_period_glyphs();
@@ -5593,6 +5594,7 @@ fn set_era_saving(bar: HWND, era: Era, style: theme::BarStyle, save: bool) {
     crate::seven_store::set_later(style.is_later());
     crate::status::want_signal(style.is_seven_like());
     start_menu::set_xp_style(style == theme::BarStyle::Xp);
+    start_menu::set_win31(style == theme::BarStyle::Win31);
     start_menu::set_own_programs(!style.is_later());
     // Into XP or 7: the Start menu's large pictures asked for before it opens (brief 125).
     ask_start_pictures_now();

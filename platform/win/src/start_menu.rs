@@ -275,6 +275,14 @@ pub fn set_xp_style(xp: bool) {
     XP_STYLE.store(xp, std::sync::atomic::Ordering::SeqCst);
 }
 
+/// The Windows 3.1 look is in use (set beside `set_xp_style`): its programs list leaves out what
+/// 3.1 never had (Hearts, `programs::offered_in_31`), Quick Search included.
+static WIN31: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_win31(on: bool) {
+    WIN31.store(on, std::sync::atomic::Ordering::SeqCst);
+}
+
 /// The later style the bar has now (XP or 7), while Bevel95's own programs are mostly left out.
 fn later_style() -> bevel_core::theme::BarStyle {
     if XP_STYLE.load(std::sync::atomic::Ordering::SeqCst) { bevel_core::theme::BarStyle::Xp } else { bevel_core::theme::BarStyle::Seven }
@@ -344,7 +352,8 @@ fn add_own_programs(root: &mut Folder, dir: &Path) {
         });
         return;
     }
-    bevel_core::programs::add_own_programs(root, era_now(), |program| companion_file(dir, program.file).map(|path| path.display().to_string()));
+    let win31 = WIN31.load(std::sync::atomic::Ordering::SeqCst);
+    bevel_core::programs::add_own_programs_under(root, era_now(), win31, |program| companion_file(dir, program.file).map(|path| path.display().to_string()));
 }
 
 /// Which of Bevel95's own programs `path` is the file of, if any (its number in `OWN_PROGRAMS`).

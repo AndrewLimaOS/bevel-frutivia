@@ -238,8 +238,19 @@ pub fn listed(program: &OwnProgram, era: Era) -> bool {
 /// the games under Accessories > Games, Calculator under Accessories, Windows Explorer where
 /// that Windows had it. `target` gives what starts each one, or `None` when its file is
 /// missing (then it is left out).
-pub fn add_own_programs(root: &mut Folder, era: Era, mut target: impl FnMut(&OwnProgram) -> Option<String>) {
-    for program in OWN_PROGRAMS.iter().filter(|p| listed(p, era)) {
+pub fn add_own_programs(root: &mut Folder, era: Era, target: impl FnMut(&OwnProgram) -> Option<String>) {
+    add_own_programs_under(root, era, false, target);
+}
+
+/// Whether the Windows 3.1 look offers the program: 3.1 had no Hearts (the person, 2026-12-12: "3.1
+/// doesn't need hearts"), so neither Program Manager's Games group nor Quick Search lists it there.
+pub fn offered_in_31(file: &str) -> bool {
+    !file.eq_ignore_ascii_case("hearts.exe")
+}
+
+/// `add_own_programs`, under the Windows 3.1 look (`win31`, over the 95 era) without what 3.1 never had.
+pub fn add_own_programs_under(root: &mut Folder, era: Era, win31: bool, mut target: impl FnMut(&OwnProgram) -> Option<String>) {
+    for program in OWN_PROGRAMS.iter().filter(|p| listed(p, era) && (!win31 || offered_in_31(p.file))) {
         if let Some(target) = target(program) {
             root.add((program.folder)(era), Item { name: program.name.to_string(), target });
         }

@@ -81,11 +81,7 @@ fn own_entries() -> (Vec<Entry>, Vec<Entry>, Vec<Entry>) {
             games.push(Entry::new(name, &path(p), Picture::Art(art), Some(place)));
         }
     }
-    if let Some(p) = own("hearts.exe") {
-        // Hearts was not in 3.1: its own picture, in 3.1's 16 colors.
-        let picture = win31::desktop::sixteen(&bevel_core::hearts::art::icon(bevel_core::theme::Era::Win95, 32));
-        games.push(Entry::new("Hearts", &path(p), Picture::Ready(picture), Some("Accessories\\Games\\Hearts")));
-    }
+    // No Hearts: 3.1 had none (the person, 2026-12-12; `programs::offered_in_31`).
     (main, acc, games)
 }
 

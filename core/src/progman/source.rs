@@ -7,7 +7,8 @@
 //!   Read Me when there is one;
 //! - Accessories: Bevel95's Notepad, Paint (named "Paintbrush", 3.1's name) and Calculator, then
 //!   the rest of the Accessories folder (its folders' programs too: 3.1's groups held no folders);
-//! - Games: Bevel95's Solitaire, Minesweeper and Hearts, then any other game found there;
+//! - Games: Bevel95's Solitaire and Minesweeper (not Hearts: 3.1 had none; the person, 2026-12-12),
+//!   then any other game found there;
 //! - StartUp: the person's Startup folder;
 //! - then one group for each other folder of the Programs menu, and "Applications" for the programs
 //!   that stand in the Programs menu itself (3.1's Setup made a group of that name).
@@ -90,7 +91,9 @@ pub fn plan(tree: &Folder, main: Vec<Entry>, accessories: Vec<Entry>, games: Vec
     let mut acc: Vec<Entry> = accessories.into_iter().filter(keep_own).collect();
     acc.extend(found(accessories_folder, &[ACCESSORIES], &[&games_skip]));
     groups.push((ACCESSORIES.to_string(), acc));
-    let mut game_list: Vec<Entry> = games.into_iter().filter(keep_own).collect();
+    // Only what 3.1 had (2026-12-12: no Hearts), whatever the caller or a saved state names.
+    let in_31 = |e: &Entry| crate::programs::offered_in_31(e.target.rsplit(['\\', '/']).next().unwrap_or(&e.target));
+    let mut game_list: Vec<Entry> = games.into_iter().filter(keep_own).filter(in_31).collect();
     let inner_games = accessories_folder.and_then(|a| a.folders.iter().find(|f| f.name.eq_ignore_ascii_case(GAMES)));
     game_list.extend(found(inner_games, &[ACCESSORIES, GAMES], &[]));
     game_list.extend(found(top(GAMES), &[GAMES], &[]));
@@ -195,6 +198,31 @@ mod tests {
         let names: Vec<&str> = g.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(names, ["Main", "Accessories", "Games", "StartUp", "Office", "Applications"]);
         assert!(g[1].1.is_empty(), "Notepad not ticked");
+    }
+
+    /// 3.1 had no Hearts (2026-12-12): Bevel95's Hearts is never in the Games group, even when the
+    /// caller hands it over; the other games stay; elsewhere Hearts is offered as before.
+    #[test]
+    fn the_games_group_has_no_hearts() {
+        let games = vec![
+            own("Solitaire", "program/sol", "Accessories\\Games\\Solitaire"),
+            own("Minesweeper", "program/winmine", "Accessories\\Games\\Minesweeper"),
+            Entry::new("Hearts", "C:\\Bevel95\\programs\\hearts.exe", Picture::FromFile, Some("Accessories\\Games\\Hearts")),
+        ];
+        let g = plan(&tree(), Vec::new(), Vec::new(), games, Shown::Everything, None);
+        let names: Vec<&str> = g[2].1.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["Solitaire", "Minesweeper", "Pinball"]);
+        assert!(!crate::programs::offered_in_31("HEARTS.EXE") && crate::programs::offered_in_31("minefield.exe"));
+        let mut root = Folder::default();
+        crate::programs::add_own_programs_under(&mut root, crate::theme::Era::Win95, true, |p| Some(p.file.to_string()));
+        let mut all = Vec::new();
+        flatten(&root, &mut Vec::new(), &mut all);
+        assert!(all.iter().all(|(n, ..)| n != "Hearts") && all.iter().any(|(n, ..)| n == "Solitaire"), "3.1's list");
+        let mut root = Folder::default();
+        crate::programs::add_own_programs(&mut root, crate::theme::Era::Win95, |p| Some(p.file.to_string()));
+        let mut all = Vec::new();
+        flatten(&root, &mut Vec::new(), &mut all);
+        assert!(all.iter().any(|(n, ..)| n == "Hearts"), "95's list keeps it");
     }
 
     #[test]
