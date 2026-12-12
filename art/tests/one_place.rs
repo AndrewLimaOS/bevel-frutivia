@@ -116,13 +116,37 @@ fn windows_pictures_are_only_in_art() {
 /// A lookup of a picture that would run while the program runs instead of while it is built: it
 /// would put every picture of bevel-art into every program (about 1.6 MB each). The lookups belong
 /// in `const` and `static` items, `const { }` blocks and `const fn`s.
+const CALLS: &[&str] = &[
+    "art::rows(", "art::rows_at(", "art::bytes(", "art::bytes_at(", "art::exactly(", "art::colors(",
+    "art::captions(", "art::places(", "art::places_at(", "art::text(", "ClassicIcon::art(", "Drawing::art(", "Banner::art(", "bevel_art::get(",
+    // The shared art file's lookups (`art::pic`): looked up while building too, by place.
+    "art::pic(", "art::pic_at(", "art::pic_exactly(", "bevel_art::file_place(",
+];
+
 fn runtime_lookup(text: &str) -> Option<String> {
-    const CALLS: &[&str] = &[
-        "art::rows(", "art::rows_at(", "art::bytes(", "art::bytes_at(", "art::exactly(", "art::colors(",
-        "art::captions(", "art::places(", "art::places_at(", "art::text(", "ClassicIcon::art(", "Drawing::art(", "Banner::art(", "bevel_art::get(",
-        // The shared art file's lookups (`art::pic`): looked up while building too, by place.
-        "art::pic(", "art::pic_at(", "art::pic_exactly(", "bevel_art::file_place(",
-    ];
+    runtime_lookup_with(text, &[], &[])
+}
+
+/// Whether `line` calls `name` without a path before it (`art(`, not `dialog::art(`, `x.art(`,
+/// `fn art(` or `art!(`).
+fn bare_call(line: &str, name: &str) -> bool {
+    let pat = format!("{name}(");
+    let mut from = 0;
+    while let Some(i) = line[from..].find(&pat) {
+        let at = from + i;
+        let before = line[..at].chars().next_back();
+        let plain = before.is_none_or(|c| !(c.is_alphanumeric() || c == '_' || c == ':' || c == '.'));
+        if plain && !line[..at].trim_end().ends_with("fn") {
+            return true;
+        }
+        from = at + pat.len();
+    }
+    false
+}
+
+/// `runtime_lookup` with the calls of lookup wrappers too: `global` (a wrapper called by its path,
+/// `win31::art(`) anywhere, `bare` (a wrapper of this file's own module called by its name alone).
+fn runtime_lookup_with(text: &str, global: &[String], bare: &[String]) -> Option<String> {
     let mut in_const_fn = false;
     let mut item_open = false; // a const or static item whose value goes on over more lines
     for (n, line) in text.lines().enumerate() {
@@ -139,7 +163,10 @@ fn runtime_lookup(text: &str) -> Option<String> {
         // A closure in a static (`LazyLock::new(|| ...)`) runs while the program runs.
         let closure = line.contains("||") || line.contains("|_|");
         let building = in_const_fn || ((item || item_open) && !closure) || line.contains("const {");
-        if CALLS.iter().any(|c| line.contains(c)) && !building {
+        let calls = CALLS.iter().any(|c| line.contains(c))
+            || global.iter().any(|c| line.contains(c.as_str()))
+            || bare.iter().any(|name| bare_call(line, name));
+        if calls && !building && !t.starts_with("//") {
             return Some(format!("line {}: a lookup while the program runs", n + 1));
         }
         if item {
@@ -151,17 +178,124 @@ fn runtime_lookup(text: &str) -> Option<String> {
     None
 }
 
+/// A wrapper of a lookup: a `const fn` whose body looks a picture up (or calls such a wrapper). It
+/// looks up while the program is built only where it is itself called in a const context; called
+/// while the program runs it puts every picture of bevel-art into every program (2026-12-12:
+/// `win31::art`, called by 3.1's drawing code, grew every program by about 19 MB). Each wrapper
+/// with its module's directory or file (where it may be called by its name alone) and the paths it
+/// is called by elsewhere (`module::name(`, `Type::name(`).
+#[derive(Debug, Clone)]
+struct Wrapper {
+    name: String,
+    home: String,
+    paths: Vec<String>,
+}
+
+/// The module path's last name of a file under core/src (`win31/mod.rs` -> `win31`, `paint.rs` ->
+/// `paint`), and where a bare call of its items may stand (the directory of a mod.rs, else the file).
+fn module_of(rel: &str) -> (String, String) {
+    let rel = rel.strip_prefix("core/src/").unwrap_or(rel);
+    if let Some(dir) = rel.strip_suffix("/mod.rs") {
+        (dir.rsplit('/').next().unwrap_or(dir).to_string(), format!("core/src/{dir}/"))
+    } else {
+        let stem = rel.strip_suffix(".rs").unwrap_or(rel);
+        (stem.rsplit('/').next().unwrap_or(stem).to_string(), format!("core/src/{rel}"))
+    }
+}
+
+/// Every lookup wrapper in `sources` (path, text), found again until no new one comes (a wrapper
+/// of a wrapper).
+fn lookup_wrappers(sources: &[(String, String)]) -> Vec<Wrapper> {
+    let mut found: Vec<Wrapper> = Vec::new();
+    loop {
+        let before = found.len();
+        for (rel, text) in sources {
+            let (module, home) = module_of(rel);
+            let mut current: Option<(String, Option<String>)> = None; // (name, impl type)
+            let mut body_calls = false;
+            let mut impl_type: Option<String> = None;
+            let finish = |current: &mut Option<(String, Option<String>)>, body_calls: bool, found: &mut Vec<Wrapper>| {
+                if let Some((name, ty)) = current.take()
+                    && body_calls
+                    && !found.iter().any(|w| w.name == name && w.home == home)
+                {
+                    let mut paths = vec![format!("{module}::{name}(")];
+                    if let Some(ty) = ty {
+                        paths.push(format!("{ty}::{name}("));
+                    }
+                    found.push(Wrapper { name, home: home.clone(), paths });
+                }
+            };
+            for line in text.lines() {
+                if line.contains("#[cfg(test)]") {
+                    break;
+                }
+                let t = line.trim_start();
+                if t.starts_with("//") {
+                    continue;
+                }
+                if line.starts_with("impl") {
+                    let rest = line.trim_start_matches("impl").trim_start();
+                    let rest = if rest.starts_with('<') { rest.split_once('>').map_or(rest, |(_, r)| r).trim_start() } else { rest };
+                    let ty = rest.rsplit(" for ").next().unwrap_or(rest);
+                    impl_type = ty.split(|c: char| !(c.is_alphanumeric() || c == '_')).next().map(str::to_string);
+                } else if line.starts_with('}') {
+                    impl_type = None;
+                }
+                if t.contains("fn ") {
+                    finish(&mut current, body_calls, &mut found);
+                    body_calls = false;
+                    if let Some(i) = t.find("const fn ") {
+                        let name: String = t[i + 9..].chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+                        current = Some((name, impl_type.clone()));
+                    }
+                }
+                if current.is_some() {
+                    let known = found.iter().any(|w| w.paths.iter().any(|p| line.contains(p.as_str())) || (rel.starts_with(&w.home) && bare_call(line, &w.name)));
+                    if CALLS.iter().any(|c| line.contains(c)) || known {
+                        body_calls = true;
+                    }
+                }
+            }
+            finish(&mut current, body_calls, &mut found);
+        }
+        if found.len() == before {
+            return found;
+        }
+    }
+}
+
 #[test]
 fn pictures_are_looked_up_while_building() {
     let root = repo();
     let mut all = Vec::new();
     files(&root.join("core/src"), &root, &mut all);
-    let wrong: Vec<String> = all
+    let sources: Vec<(String, String)> =
+        all.iter().filter(|(rel, _)| rel.ends_with(".rs")).map(|(rel, p)| (rel.clone(), fs::read_to_string(p).unwrap())).collect();
+    let wrappers = lookup_wrappers(&sources);
+    let global: Vec<String> = wrappers.iter().flat_map(|w| w.paths.iter().cloned()).collect();
+    let wrong: Vec<String> = sources
         .iter()
-        .filter(|(rel, _)| rel.ends_with(".rs"))
-        .filter_map(|(rel, p)| runtime_lookup(&fs::read_to_string(p).unwrap()).map(|w| format!("{rel}: {w}")))
+        .filter_map(|(rel, text)| {
+            let bare: Vec<String> = wrappers.iter().filter(|w| rel.starts_with(&w.home)).map(|w| w.name.clone()).collect();
+            runtime_lookup_with(text, &global, &bare).map(|w| format!("{rel}: {w}"))
+        })
         .collect();
     assert!(wrong.is_empty(), "look pictures up in a const (or `const {{ }}`):\n{}", wrong.join("\n"));
+    // The wrappers known today are found (a const fn method, a free const fn), and the guard refuses
+    // the call that grew every program in 2026-12 (a wrapper called while the program runs).
+    let names: Vec<String> = wrappers.iter().map(|w| format!("{}:{}", w.home, w.name)).collect();
+    assert!(names.iter().any(|n| n.ends_with(":art") && n.contains("icons")), "{names:?}");
+    let old = vec![("core/src/win31/mod.rs".to_string(), "pub(crate) const fn art(what: &str) -> &'static Rows {\n    crate::art::rows_at(what, Look::Win31, D)\n}\n".to_string())];
+    let w = lookup_wrappers(&old);
+    assert_eq!((w.len(), w[0].name.as_str(), w[0].home.as_str()), (1, "art", "core/src/win31/"));
+    let global: Vec<String> = w[0].paths.clone();
+    let call = "fn paint(fb: &mut Framebuffer) {\n    draw_rows(fb, art(\"win31/close\"), 0, 0);\n}\n";
+    assert!(runtime_lookup_with(call, &global, &["art".to_string()]).is_some(), "a bare call in its own module");
+    assert!(runtime_lookup_with("fn f() {\n    let r = win31::art(\"x\");\n}\n", &global, &[]).is_some(), "a call by its path");
+    assert!(runtime_lookup_with("fn f() {\n    dialog::art(fb, ROWS, 0, 0, c);\n}\n", &global, &["art".to_string()]).is_none(), "another module's art");
+    assert!(runtime_lookup_with("const P: &Rows = art(\"x\");\n", &global, &["art".to_string()]).is_none(), "in a const");
+    assert!(runtime_lookup_with("fn f() {\n    let r = art!(\"x\");\n}\n", &global, &["art".to_string()]).is_none(), "the macro");
     assert!(runtime_lookup("fn f() {\n    let b = art::bytes(\"x\", Look::Win95);\n}\n").is_some());
     assert!(runtime_lookup("fn f() {\n    let b = const { art::bytes(\"x\", Look::Win95) };\n}\n").is_none());
     assert!(runtime_lookup("const B: &[u8] =\n    art::bytes(\"x\", Look::Win95);\n").is_none());

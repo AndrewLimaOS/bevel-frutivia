@@ -83,6 +83,9 @@ foreach ($file in $files) { if (!(Test-Path -LiteralPath $file -PathType Leaf)) 
 # Never a program built by cargo test (the third safety review of 2026-11-18, suspected 1).
 . (Join-Path $PSScriptRoot "no-test-build.ps1")
 Assert-NoTestBuild $files "put into the installer"
+# Never a program that has grown past its size (all of bevel-art inside it: 2026-12-12).
+. (Join-Path $PSScriptRoot "size-check.ps1")
+Assert-ProgramSizes $release $companions "put into the installer"
 # The shared art file (decisions.md, "The shared art file"), made by its one maker from this
 # build's pictures and the bar's build stamp, and checked against the bar that was built.
 $art = Join-Path $release "bevel95.dat"

@@ -79,14 +79,14 @@ fn mark_cell(row: i32, m: Mark) -> Rect {
 /// A check box with its label right of it (the label's cell 3 rows higher than the box's top).
 #[allow(clippy::too_many_arguments)]
 pub fn check_box(fb: &mut Framebuffer, x: i32, y: i32, label: &str, m: Mark, focused: bool, s: &Scheme, font: &Font) {
-    draw_rows_part(fb, art("win31/check-boxes"), mark_cell(0, m), x, y);
+    draw_rows_part(fb, art!("win31/check-boxes"), mark_cell(0, m), x, y);
     mark_label(fb, x, y, label, focused, s, font);
 }
 
 /// An option button with its label.
 #[allow(clippy::too_many_arguments)]
 pub fn option_button(fb: &mut Framebuffer, x: i32, y: i32, label: &str, m: Mark, focused: bool, s: &Scheme, font: &Font) {
-    draw_rows_part(fb, art("win31/check-boxes"), mark_cell(1, m), x, y);
+    draw_rows_part(fb, art!("win31/check-boxes"), mark_cell(1, m), x, y);
     mark_label(fb, x, y, label, focused, s, font);
 }
 
@@ -117,21 +117,21 @@ pub const SCROLL_W: i32 = 17;
 pub fn vscroll(fb: &mut Framebuffer, r: Rect, thumb: Option<i32>, pressed: Option<u8>, s: &Scheme) {
     let enabled = thumb.is_some();
     let up = match (enabled, pressed) {
-        (false, _) => "win31/up-gray",
-        (true, Some(0)) => "win31/up-down",
-        _ => "win31/up",
+        (false, _) => art!("win31/up-gray"),
+        (true, Some(0)) => art!("win31/up-down"),
+        _ => art!("win31/up"),
     };
     let down = match (enabled, pressed) {
-        (false, _) => "win31/down-gray",
-        (true, Some(1)) => "win31/down-down",
-        _ => "win31/down",
+        (false, _) => art!("win31/down-gray"),
+        (true, Some(1)) => art!("win31/down-down"),
+        _ => art!("win31/down"),
     };
     let track = Rect::new(r.x, r.y + SCROLL_W - 1, r.w, r.h - 2 * (SCROLL_W - 1));
     fb.fill(track, s.scrollbar);
     fb.vline(r.x, r.y, r.h, BLACK);
     fb.vline(r.right() - 1, r.y, r.h, BLACK);
-    draw_rows(fb, art(up), r.x, r.y);
-    draw_rows(fb, art(down), r.x, r.bottom() - SCROLL_W);
+    draw_rows(fb, up, r.x, r.y);
+    draw_rows(fb, down, r.x, r.bottom() - SCROLL_W);
     if let Some(t) = thumb {
         thumb_box(fb, Rect::new(r.x, track.y + t, SCROLL_W, SCROLL_W), s);
     }
@@ -141,13 +141,13 @@ pub fn vscroll(fb: &mut Framebuffer, r: Rect, thumb: Option<i32>, pressed: Optio
 /// the thumb at `thumb` from the track's left (`None`: grayed arrows, no thumb).
 pub fn hscroll(fb: &mut Framebuffer, r: Rect, thumb: Option<i32>, s: &Scheme) {
     let enabled = thumb.is_some();
-    let (left, right) = if enabled { ("win31/left", "win31/right") } else { ("win31/left-gray", "win31/right-gray") };
+    let (left, right) = if enabled { (art!("win31/left"), art!("win31/right")) } else { (art!("win31/left-gray"), art!("win31/right-gray")) };
     let track = Rect::new(r.x + SCROLL_W - 1, r.y, r.w - 2 * (SCROLL_W - 1), r.h);
     fb.fill(track, s.scrollbar);
     fb.hline(r.x, r.y, r.w, BLACK);
     fb.hline(r.x, r.bottom() - 1, r.w, BLACK);
-    draw_rows(fb, art(left), r.x, r.y);
-    draw_rows(fb, art(right), r.right() - SCROLL_W, r.y);
+    draw_rows(fb, left, r.x, r.y);
+    draw_rows(fb, right, r.right() - SCROLL_W, r.y);
     if let Some(t) = thumb {
         thumb_box(fb, Rect::new(track.x + t, r.y, SCROLL_W, SCROLL_W), s);
     }

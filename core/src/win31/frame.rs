@@ -131,7 +131,7 @@ pub fn paint(fb: &mut Framebuffer, r: Rect, f: &Frame, s: &Scheme, font: &Font) 
     // The caption, its black line, the system-menu box and its line.
     fb.fill(l.caption, title_color);
     fb.hline(l.caption.x, l.caption.bottom(), l.caption.w, BLACK);
-    let close = art("win31/close");
+    let close = art!("win31/close");
     let half = if f.kind == Kind::Child { 18 } else { 0 };
     draw_rows_part(fb, close, Rect::new(half, 0, 18, CAPTION_H), l.system_box.x, l.system_box.y);
     if f.buttons.pressed == Some(Button::SystemBox) {
@@ -144,15 +144,15 @@ pub fn paint(fb: &mut Framebuffer, r: Rect, f: &Frame, s: &Scheme, font: &Font) 
         let Some(rect) = rect else { continue };
         title_right = title_right.min(rect.x);
         let down = f.buttons.pressed == Some(which);
-        let name = match (which, f.buttons.maximized, down) {
-            (Button::Minimize, _, false) => "win31/reduce",
-            (Button::Minimize, _, true) => "win31/reduce-down",
-            (_, false, false) => "win31/zoom",
-            (_, false, true) => "win31/zoom-down",
-            (_, true, false) => "win31/restore",
-            (_, true, true) => "win31/restore-down",
+        let picture = match (which, f.buttons.maximized, down) {
+            (Button::Minimize, _, false) => art!("win31/reduce"),
+            (Button::Minimize, _, true) => art!("win31/reduce-down"),
+            (_, false, false) => art!("win31/zoom"),
+            (_, false, true) => art!("win31/zoom-down"),
+            (_, true, false) => art!("win31/restore"),
+            (_, true, true) => art!("win31/restore-down"),
         };
-        draw_rows(fb, art(name), rect.x, rect.y);
+        draw_rows(fb, picture, rect.x, rect.y);
     }
     // The title, centred between the system-menu box's line and the buttons.
     let left = l.system_box.right() + 1;

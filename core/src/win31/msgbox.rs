@@ -24,13 +24,13 @@ pub enum Icon {
 
 impl Icon {
     fn art(self) -> Option<&'static crate::art::Rows> {
-        Some(art(match self {
+        Some(match self {
             Icon::None => return None,
-            Icon::Information => "win31/icon/information",
-            Icon::Exclamation => "win31/icon/exclamation",
-            Icon::Question => "win31/icon/question",
-            Icon::Stop => "win31/icon/stop",
-        }))
+            Icon::Information => art!("win31/icon/information"),
+            Icon::Exclamation => art!("win31/icon/exclamation"),
+            Icon::Question => art!("win31/icon/question"),
+            Icon::Stop => art!("win31/icon/stop"),
+        })
     }
 }
 

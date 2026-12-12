@@ -22,7 +22,7 @@ pub mod task_list;
 
 use std::sync::LazyLock;
 
-use crate::art::{Look, Rows};
+use crate::art::Rows;
 use crate::fb::{Framebuffer, Icon, Rect};
 use crate::text::Font;
 use crate::theme::rgb;
@@ -114,41 +114,48 @@ impl Fonts31<'static> {
     }
 }
 
-/// One of 3.1's pictures (`art/src/win31.rs`).
-pub(crate) const fn art(what: &str) -> &'static Rows {
-    crate::art::rows_at(what, Look::Win31, bevel_art::Depth::Sixteen)
+/// One of 3.1's pictures (`art/src/win31.rs`), looked up while the core is built: `art!("win31/close")`
+/// is a `const { }` block, so it cannot be called while a program runs. (Until 2026-12-12 a `const fn`
+/// called at run time by the drawing code: the lookup then walked bevel-art's whole table, so every
+/// program carried every picture, about 19 MB each. `art/tests/one_place.rs` refuses such a wrapper.)
+/// A name chosen while the program runs picks between `art!` arms of a `match`.
+macro_rules! art {
+    ($what:expr) => {
+        const { $crate::art::rows_at($what, $crate::art::Look::Win31, ::bevel_art::Depth::Sixteen) }
+    };
 }
+pub(crate) use art;
 
 /// The programs' 32 x 32 pictures (`program/...`), looked up while the core is built.
 const PROGRAM_PICTURES: [(&str, &Rows); 28] = [
-    ("program/group", art("win31/program/group")),
-    ("program/window", art("win31/program/window")),
-    ("program/msdos", art("win31/program/msdos")),
-    ("program/dos", art("win31/program/dos")),
-    ("program/progman", art("win31/program/progman")),
-    ("program/winfile", art("win31/program/winfile")),
-    ("program/control", art("win31/program/control")),
-    ("program/notepad", art("win31/program/notepad")),
-    ("program/calc", art("win31/program/calc")),
-    ("program/pbrush", art("win31/program/pbrush")),
-    ("program/write", art("win31/program/write")),
-    ("program/cardfile", art("win31/program/cardfile")),
-    ("program/calendar", art("win31/program/calendar")),
-    ("program/clock", art("win31/program/clock")),
-    ("program/terminal", art("win31/program/terminal")),
-    ("program/recorder", art("win31/program/recorder")),
-    ("program/charmap", art("win31/program/charmap")),
-    ("program/mplayer", art("win31/program/mplayer")),
-    ("program/soundrec", art("win31/program/soundrec")),
-    ("program/packager", art("win31/program/packager")),
-    ("program/clipbrd", art("win31/program/clipbrd")),
-    ("program/printman", art("win31/program/printman")),
-    ("program/pifedit", art("win31/program/pifedit")),
-    ("program/setup", art("win31/program/setup")),
-    ("program/winmine", art("win31/program/winmine")),
-    ("program/sol", art("win31/program/sol")),
-    ("program/winhelp", art("win31/program/winhelp")),
-    ("program/regedit", art("win31/program/regedit")),
+    ("program/group", art!("win31/program/group")),
+    ("program/window", art!("win31/program/window")),
+    ("program/msdos", art!("win31/program/msdos")),
+    ("program/dos", art!("win31/program/dos")),
+    ("program/progman", art!("win31/program/progman")),
+    ("program/winfile", art!("win31/program/winfile")),
+    ("program/control", art!("win31/program/control")),
+    ("program/notepad", art!("win31/program/notepad")),
+    ("program/calc", art!("win31/program/calc")),
+    ("program/pbrush", art!("win31/program/pbrush")),
+    ("program/write", art!("win31/program/write")),
+    ("program/cardfile", art!("win31/program/cardfile")),
+    ("program/calendar", art!("win31/program/calendar")),
+    ("program/clock", art!("win31/program/clock")),
+    ("program/terminal", art!("win31/program/terminal")),
+    ("program/recorder", art!("win31/program/recorder")),
+    ("program/charmap", art!("win31/program/charmap")),
+    ("program/mplayer", art!("win31/program/mplayer")),
+    ("program/soundrec", art!("win31/program/soundrec")),
+    ("program/packager", art!("win31/program/packager")),
+    ("program/clipbrd", art!("win31/program/clipbrd")),
+    ("program/printman", art!("win31/program/printman")),
+    ("program/pifedit", art!("win31/program/pifedit")),
+    ("program/setup", art!("win31/program/setup")),
+    ("program/winmine", art!("win31/program/winmine")),
+    ("program/sol", art!("win31/program/sol")),
+    ("program/winhelp", art!("win31/program/winhelp")),
+    ("program/regedit", art!("win31/program/regedit")),
 ];
 
 /// A program's picture by its name (`program/notepad`), as an `Icon`.
@@ -284,9 +291,9 @@ mod tests {
 
     #[test]
     fn the_pictures_are_there() {
-        for what in ["win31/close", "win31/reduce", "win31/zoom", "win31/restore", "win31/up", "win31/check-boxes", "win31/icon/question"] {
-            let r = art(what);
-            assert!(r.w > 0 && r.h > 0, "{what}");
+        let all = [art!("win31/close"), art!("win31/reduce"), art!("win31/zoom"), art!("win31/restore"), art!("win31/up"), art!("win31/check-boxes"), art!("win31/icon/question")];
+        for (i, r) in all.iter().enumerate() {
+            assert!(r.w > 0 && r.h > 0, "{i}");
         }
     }
 }

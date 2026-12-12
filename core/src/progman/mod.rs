@@ -450,9 +450,9 @@ pub fn paint(fb: &mut Framebuffer, desk: &Desk, chrome: &Chrome, s: &Scheme) {
     frame::paint_menu_titles(fb, s, win31::system(), &menus::TITLES, &l.titles, chrome.menu);
     if let (Some(b), Some(rr)) = (l.child_box, l.child_restore) {
         // The maximized group's system box (the child's short bar) and its restore button.
-        win31::draw_rows_part(fb, win31::art("win31/close"), Rect::new(18, 0, 18, frame::CAPTION_H), b.x, b.y);
+        win31::draw_rows_part(fb, win31::art!("win31/close"), Rect::new(18, 0, 18, frame::CAPTION_H), b.x, b.y);
         fb.vline(b.right(), b.y, b.h, BLACK);
-        win31::draw_rows(fb, win31::art("win31/restore"), rr.x, rr.y);
+        win31::draw_rows(fb, win31::art!("win31/restore"), rr.x, rr.y);
     }
     let mut client = Framebuffer::new(l.client.w.max(1), l.client.h.max(1), s.app_workspace);
     paint_client(&mut client, desk, chrome.active, s);

@@ -132,7 +132,7 @@ pub fn paint(fb: &mut Framebuffer, x: i32, y: i32, s: &Scheme, font: &Font, entr
                     s.menu_text
                 };
                 if *checked {
-                    let check = art("win31/check");
+                    let check = art!("win31/check");
                     // 1 in from the border (capture 04: Save Settings on Exit's check).
                     draw_rows_colored(fb, check, x + 1, er.y + 2, color);
                 }

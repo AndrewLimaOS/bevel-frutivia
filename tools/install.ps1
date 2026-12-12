@@ -41,6 +41,9 @@ foreach ($file in @("bevel95.exe", $restoreName) + $programs) {
 # Never a program built by cargo test (the third safety review of 2026-11-18, suspected 1).
 . (Join-Path $PSScriptRoot "no-test-build.ps1")
 Assert-NoTestBuild (@("bevel95.exe", $restoreName) + $programs | ForEach-Object { Join-Path $release $_ }) "installed"
+# Never a program that has grown past its size (all of bevel-art inside it: 2026-12-12).
+. (Join-Path $PSScriptRoot "size-check.ps1")
+Assert-ProgramSizes $release $programs "installed"
 # The shared art file every program reads at its start (decisions.md, "The shared art file"),
 # made by its one maker (core/examples/artfile.rs) from this build's pictures, beside the built bar
 # (so the copy as built runs too). The maker checks it against the bar that was built and fails
