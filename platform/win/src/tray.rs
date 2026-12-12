@@ -37,7 +37,7 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DestroyWindow, FindWindowW, GWL_STYLE,
     GetSystemMetrics, GetWindowLongPtrW, GetWindowThreadProcessId, HWND_BROADCAST, HWND_TOPMOST,
-    IsWindow, PostMessageW, RegisterWindowMessageW, SM_CXDOUBLECLK, SM_CYDOUBLECLK, SMTO_ABORTIFHUNG, SWP_NOACTIVATE,
+    IsWindow, PostMessageW, RegisterWindowMessageW, RemovePropW, SM_CXDOUBLECLK, SM_CYDOUBLECLK, SMTO_ABORTIFHUNG, SWP_NOACTIVATE,
     SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SendMessageTimeoutW, SendNotifyMessageW, SetPropW,
     SetWindowLongPtrW, SetWindowPos, WINDOWPOS, WM_ACTIVATEAPP, WM_COMMAND, WM_CONTEXTMENU, WM_COPYDATA,
     WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE,
@@ -437,9 +437,10 @@ pub fn start(bar: HWND, bar_rect: RECT) {
         }
         // The mark goes on before any program can find the window.
         SetPropW(tray, mark.as_ptr(), 1 as HANDLE);
-        // Programs' progress on their buttons comes to the bar (`progress`).
-        SetPropW(tray, wide(crate::progress::PROP).as_ptr(), bar as HANDLE);
         TRAY.store(tray as usize, Ordering::SeqCst);
+        // Under Aero only, programs' progress on their buttons comes to the bar (`set_taskband`).
+        TASKBAND.store(false, Ordering::SeqCst);
+        set_taskband(TASKBAND_WANTED.load(Ordering::SeqCst));
         let notify = CreateWindowExW(
             0,
             notify_class.as_ptr(),
@@ -476,11 +477,45 @@ pub fn stop() {
     let tray = TRAY.swap(0, Ordering::SeqCst);
     NOTIFY.store(0, Ordering::SeqCst);
     if tray != 0 {
-        // SAFETY: our own window (its child goes with it).
-        unsafe { DestroyWindow(tray as HWND) };
+        // SAFETY: our own window (its child goes with it) and a property of our own on it.
+        unsafe {
+            if TASKBAND.swap(false, Ordering::SeqCst) {
+                RemovePropW(tray as HWND, wide(crate::progress::PROP).as_ptr());
+            }
+            DestroyWindow(tray as HWND);
+        }
     }
     ICONS.with(|icons| icons.borrow_mut().clear());
     changed();
+}
+
+/// The stand-in names the bar as the taskband now ("TaskbandHWND": programs' ITaskbarList calls
+/// come to the bar), and whether it should (Aero on, as last told by the bar).
+static TASKBAND: AtomicBool = AtomicBool::new(false);
+static TASKBAND_WANTED: AtomicBool = AtomicBool::new(false);
+
+/// Under Aero (`on`, the bar's `App::aero_glass`) the stand-in names the bar as the taskband, so
+/// that programs' progress comes to the bar (`progress`); otherwise it names none, as before Aero
+/// came, and the calls of a program that asks find no taskband here. Changed only when it differs.
+pub fn set_taskband(on: bool) {
+    TASKBAND_WANTED.store(on, Ordering::SeqCst);
+    let (tray, bar) = (TRAY.load(Ordering::SeqCst) as HWND, ON_CHANGE.load(Ordering::SeqCst) as HWND);
+    if tray.is_null() || TASKBAND.load(Ordering::SeqCst) == on {
+        return;
+    }
+    let prop = wide(crate::progress::PROP);
+    // SAFETY: a property of our own on our own window.
+    let done = unsafe { if on { SetPropW(tray, prop.as_ptr(), bar as HANDLE) != 0 } else { !RemovePropW(tray, prop.as_ptr()).is_null() } };
+    if done {
+        TASKBAND.store(on, Ordering::SeqCst);
+    } else {
+        log_win32(if on { "SetPropW(TaskbandHWND)" } else { "RemovePropW(TaskbandHWND)" });
+    }
+}
+
+/// Whether the stand-in names the bar as the taskband now (`set_taskband`).
+pub fn taskband_named() -> bool {
+    TASKBAND.load(Ordering::SeqCst)
 }
 
 /// Asks every program to add its icons (again) to whatever "Shell_TrayWnd" it finds first.
@@ -947,6 +982,35 @@ pub unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The stand-in names the bar as the taskband only while told Aero is on, and names none
+    /// again when told it is off (as before Aero came); only the taskbar-list range is the bar's.
+    #[test]
+    fn the_taskband_is_named_under_aero_only() {
+        let class = wide("STATIC");
+        // SAFETY: a window of a system class, never shown, destroyed at the end.
+        let w = unsafe { CreateWindowExW(0, class.as_ptr(), null(), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), GetModuleHandleW(null()), null()) };
+        assert!(!w.is_null());
+        let prop = wide(crate::progress::PROP);
+        // SAFETY: a plain query of the test's own window.
+        let named = || unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetPropW(w, prop.as_ptr()) } as usize;
+        // No stand-in yet: only remembered.
+        set_taskband(true);
+        assert!(!taskband_named());
+        TRAY.store(w as usize, Ordering::SeqCst);
+        ON_CHANGE.store(w as usize, Ordering::SeqCst);
+        set_taskband(true);
+        assert!(taskband_named() && named() == w as usize);
+        set_taskband(false);
+        assert!(!taskband_named() && named() == 0);
+        TRAY.store(0, Ordering::SeqCst);
+        ON_CHANGE.store(0, Ordering::SeqCst);
+        TASKBAND_WANTED.store(false, Ordering::SeqCst);
+        // SAFETY: the test's own window.
+        unsafe { DestroyWindow(w) };
+        assert!(crate::progress::is_taskband_message(WM_USER + 64) && crate::progress::is_taskband_message(WM_USER + 87));
+        assert!(!crate::progress::is_taskband_message(WM_USER - 1) && !crate::progress::is_taskband_message(windows_sys::Win32::UI::WindowsAndMessaging::WM_APP));
+    }
 
 
     /// The appbar question "which auto-hide bar?" (both forms) is told from the others.

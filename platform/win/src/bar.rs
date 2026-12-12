@@ -5516,6 +5516,8 @@ fn aero_check(always: bool) {
         return;
     };
     let was = AERO_WAS.swap(on, Ordering::SeqCst);
+    // Programs' taskbar-list calls come to the bar under Aero only (changed only when it differs).
+    tray::set_taskband(crate::aero_only::progress_drawn(on));
     if !on && (was || always) {
         if was {
             log("Aero is off now: its glass, peek and previews stop");
@@ -6899,14 +6901,20 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
             on_destroy(bar);
             return 0;
         }
-        // A program's progress on its button (ITaskbarList3, through our stand-in tray).
-        _ if crate::progress::message(msg, wparam, lparam) => {
-            // Only the 7 style draws progress: the other looks are not painted for it.
-            if with_app(|app| app.bar_style == theme::BarStyle::Seven).unwrap_or(false) {
-                repaint();
-            }
-            if progress_moves() {
-                crate::frame::start(bar, PROGRESS);
+        // Under Aero only, the stand-in tray names the bar as the taskband (`tray::set_taskband`):
+        // a program's progress on its button (ITaskbarList3) comes here, drawn; every other
+        // taskbar-list message is passed on to Explorer's own taskband (`progress::forward`). In
+        // every other case these messages are not the bar's, as before Aero came.
+        _ if crate::progress::is_taskband_message(msg) && crate::tray::taskband_named() => {
+            if crate::progress::message(msg, wparam, lparam) {
+                if crate::aero_only::progress_drawn(aero_now()) {
+                    repaint();
+                }
+                if progress_moves() {
+                    crate::frame::start(bar, PROGRESS);
+                }
+            } else {
+                crate::progress::forward(msg, wparam, lparam);
             }
             return 0;
         }
