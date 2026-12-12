@@ -350,33 +350,63 @@ pub fn streams(b: &[u8]) -> Option<HashMap<String, Vec<u8>>> {
         }
         Some(v)
     };
+    // The whole chain (the directory, the mini FAT, the mini stream: each read once, at most the
+    // file's size).
     let read = |start: u32| -> Option<Vec<u8>> { chain(start, &fat, sectors)?.into_iter().map(sector).collect::<Option<Vec<_>>>().map(|v| v.concat()) };
     let dir = read(u32_at(b, 0x30)?)?;
+    // Windows' own files have this many entries at most by far (a list of a few hundred items).
+    if dir.len() / 128 > MOST_ENTRIES {
+        return None;
+    }
     let mini_fat: Vec<u32> = if u32_at(b, 0x40)? > 0 { read(u32_at(b, 0x3C)?)?.as_chunks::<4>().0.iter().map(|&c| u32::from_le_bytes(c)).collect() } else { Vec::new() };
-    let cutoff = u64::from(u32_at(b, 0x38)?);
+    // The mini stream's cutoff is 4096 in every compound file (MS-CFB 2.2): any other refuses it.
+    if u32_at(b, 0x38)? != 4096 {
+        return None;
+    }
+    let cutoff = 4096u64;
     let root_start = u32_at(&dir, 116)?;
     let mini = if root_start < 0xFFFF_FFFA { read(root_start)? } else { Vec::new() };
+    let mini_sector = |n: u32| mini.get(n as usize * 64..n as usize * 64 + 64);
     let mut out = HashMap::new();
+    // What was copied in all, by the bytes copied (a sector each started), not by what the
+    // entries say.
     let mut total = 0usize;
     for e in dir.as_chunks::<128>().0 {
         if e[66] != 2 {
             continue;
         }
         let name_len = usize::from(u16_at(e, 64)?).saturating_sub(2).min(62);
-        let (start, len) = (u32_at(e, 116)?, u64_at(e, 120)? & 0xFFFF_FFFF);
-        total += len as usize;
+        let (start, len) = (u32_at(e, 116)?, (u64_at(e, 120)? & 0xFFFF_FFFF) as usize);
+        let unit = if (len as u64) < cutoff { 64 } else { size };
+        total += len.div_ceil(unit) * unit;
         if total > MOST_BYTES {
             return None;
         }
-        let data = if len < cutoff {
-            chain(start, &mini_fat, mini.len() / 64)?.into_iter().map(|n| mini.get(n as usize * 64..n as usize * 64 + 64)).collect::<Option<Vec<_>>>()?.concat()
-        } else {
-            read(start)?
-        };
-        out.insert(utf16(&e[..name_len]), data.get(..len as usize)?.to_vec());
+        let data = if unit == 64 { first(start, len, &mini_fat, 64, mini_sector)? } else { first(start, len, &fat, size, sector)? };
+        out.insert(utf16(&e[..name_len]), data);
     }
     Some(out)
 }
+
+/// A stream's first `len` bytes, from its chain in `table` of `unit`-byte sectors (`at` gives
+/// one): only the sectors that hold them are followed and copied (a chain may lead on; one that
+/// ends short refuses the file).
+fn first<'a>(start: u32, len: usize, table: &[u32], unit: usize, at: impl Fn(u32) -> Option<&'a [u8]>) -> Option<Vec<u8>> {
+    let mut data = Vec::with_capacity(len);
+    let mut n = start;
+    for _ in 0..len.div_ceil(unit) {
+        if n >= 0xFFFF_FFFA {
+            return None;
+        }
+        data.extend_from_slice(at(n)?);
+        n = *table.get(n as usize)?;
+    }
+    data.truncate(len);
+    Some(data)
+}
+
+/// The most directory entries a compound file read here may have (128 bytes each).
+const MOST_ENTRIES: usize = 4096;
 
 /// The items of an `.automaticDestinations-ms`'s `DestList` (Windows 10 and 11's format: version 3
 /// or more, entries of 130 bytes, the path, 4 more).
@@ -453,16 +483,19 @@ mod tests {
         assert_eq!(names, ["A", "", "B"]);
     }
 
+    /// The length of the stream "S" in `compound`: above the mini stream's cutoff, so in the FAT.
+    const S_LEN: u32 = 4600;
+
     /// A compound file of 512-byte sectors: the header, the FAT (sector 0), the directory (1: the
-    /// root and the stream "S", 600 bytes from sector 2, in the FAT: no mini stream), and `fat`
-    /// from entry 2 on.
+    /// root and the stream "S", `S_LEN` bytes from sector 2, in the FAT: no mini stream), and
+    /// `fat` from entry 2 on; room for 10 sectors of data.
     fn compound(fat_from_2: &[u32]) -> Vec<u8> {
-        let mut b = vec![0u8; 512 * 5];
+        let mut b = vec![0u8; 512 * 13];
         b[..8].copy_from_slice(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]);
         let put = |b: &mut Vec<u8>, at: usize, v: u32| b[at..at + 4].copy_from_slice(&v.to_le_bytes());
         b[0x1E] = 9;
         put(&mut b, 0x30, 1); // the directory's first sector
-        put(&mut b, 0x38, 0); // no stream in the mini stream
+        put(&mut b, 0x38, 4096); // the mini stream's cutoff (none here)
         put(&mut b, 0x44, 0xFFFF_FFFE);
         put(&mut b, 0x4C, 0); // the FAT in sector 0
         for i in 1..109 {
@@ -485,42 +518,106 @@ mod tests {
         b[e + 64] = 4;
         b[e + 66] = 2;
         put(&mut b, e + 116, 2);
-        put(&mut b, e + 120, 600);
+        put(&mut b, e + 120, S_LEN);
         b
     }
 
+    /// The stream's chain through all ten sectors (2 to 11, then its end).
+    const WHOLE: [u32; 10] = [3, 4, 5, 6, 7, 8, 9, 10, 11, 0xFFFF_FFFE];
+
     #[test]
     fn a_compound_file_is_read() {
-        let s = streams(&compound(&[3, 0xFFFF_FFFE])).expect("read");
-        assert_eq!(s.get("S").map(Vec::len), Some(600));
+        let s = streams(&compound(&WHOLE)).expect("read");
+        assert_eq!(s.get("S").map(Vec::len), Some(S_LEN as usize));
     }
 
-    /// Damaged files end the reading at once, without a loop or a large allocation.
+    /// Damaged or hostile files end the reading at once, without a loop, a large allocation or a
+    /// long copy.
     #[test]
     fn damaged_compound_files_are_refused() {
-        // A chain that loops (sector 3 leads back to 2).
-        assert_eq!(streams(&compound(&[3, 2])), None);
+        // A chain that ends before the stream's length, and one that loops back on itself.
+        assert_eq!(streams(&compound(&[3, 0xFFFF_FFFE])), None);
+        // (a loop within the stream's length copies no more than that length)
+        let looped = streams(&compound(&[3, 2])).expect("read");
+        assert_eq!(looped.get("S").map(Vec::len), Some(S_LEN as usize));
+        // A mini stream's cutoff other than 4096.
+        for cutoff in [0u32, 600, 4095, u32::MAX] {
+            let mut b = compound(&WHOLE);
+            b[0x38..0x3C].copy_from_slice(&cutoff.to_le_bytes());
+            assert_eq!(streams(&b), None, "cutoff {cutoff}");
+        }
         // A sector shift other than 9 or 12 (64 would overflow the shift).
         for shift in [0, 7, 13, 64, 0xFFFF] {
-            let mut b = compound(&[3, 0xFFFF_FFFE]);
+            let mut b = compound(&WHOLE);
             b[0x1E..0x20].copy_from_slice(&u16::to_le_bytes(shift));
             assert_eq!(streams(&b), None, "shift {shift}");
         }
         // More DIFAT sectors than the file holds.
-        let mut b = compound(&[3, 0xFFFF_FFFE]);
+        let mut b = compound(&WHOLE);
         b[0x48..0x4C].copy_from_slice(&u32::MAX.to_le_bytes());
         assert_eq!(streams(&b), None);
         // A stream longer than the limit.
-        let mut b = compound(&[3, 0xFFFF_FFFE]);
+        let mut b = compound(&WHOLE);
         b[1024 + 128 + 120..1024 + 128 + 124].copy_from_slice(&u32::MAX.to_le_bytes());
         assert_eq!(streams(&b), None);
         // A file larger than the limit, cut short, and nothing at all.
-        let mut big = compound(&[3, 0xFFFF_FFFE]);
+        let mut big = compound(&WHOLE);
         big.resize(MOST_BYTES + 1, 0);
         assert_eq!(streams(&big), None);
-        assert_eq!(streams(&compound(&[3, 0xFFFF_FFFE])[..700]), None);
+        assert_eq!(streams(&compound(&WHOLE)[..700]), None);
         assert_eq!(streams(&[]), None);
         assert_eq!(dest_list(&compound(&[3, 2])), None);
+    }
+
+    /// A file under the size limit whose directory holds many streams on one long chain (the
+    /// whole file): only the sectors of each stream's own length are copied, so it is read at
+    /// once (before, each entry copied the whole chain, a stream of length 0 included: about
+    /// 131,000 entries times 16 MB). Too many entries refuse the file.
+    #[test]
+    fn many_empty_streams_on_a_long_chain_cost_nothing() {
+        let put = |b: &mut Vec<u8>, at: usize, v: u32| b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        // 4,000 sectors: the FAT in sector 0 to 31 (128 entries each), the directory from 32 on
+        // (one chain to the end), every entry a stream of length 0 starting at sector 32.
+        let sectors = 4000usize;
+        let mut b = vec![0u8; 512 * (sectors + 1)];
+        b[..8].copy_from_slice(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]);
+        b[0x1E] = 9;
+        put(&mut b, 0x30, 32);
+        put(&mut b, 0x38, 4096);
+        put(&mut b, 0x44, 0xFFFF_FFFE);
+        for i in 0..109 {
+            put(&mut b, 0x4C + 4 * i, if i < 32 { i as u32 } else { 0xFFFF_FFFF });
+        }
+        let fat = |n: usize| 512 + 4 * n;
+        for n in 0..32 {
+            put(&mut b, fat(n), 0xFFFF_FFFD);
+        }
+        for n in 32..sectors {
+            put(&mut b, fat(n), if n + 1 < sectors { n as u32 + 1 } else { 0xFFFF_FFFE });
+        }
+        let dir = |entries: usize, b: &mut Vec<u8>| {
+            for k in 0..entries {
+                let e = 512 * 33 + 128 * k;
+                b[e + 66] = if k == 0 { 5 } else { 2 };
+                put(b, e + 116, if k == 0 { 0xFFFF_FFFE } else { 32 });
+                // Half of them a stream of the cutoff's length (in the FAT), half empty.
+                put(b, e + 120, if k % 2 == 0 { 4096 } else { 0 });
+            }
+        };
+        // Within the limit of entries (the directory's chain is longer, but its entries beyond
+        // these are empty): read at once.
+        let mut ok = b.clone();
+        ok.truncate(512 * (32 + 1 + MOST_ENTRIES / 4));
+        let mut ok_fat = ok.clone();
+        put(&mut ok_fat, fat(32 + MOST_ENTRIES / 4 - 1), 0xFFFF_FFFE);
+        dir(MOST_ENTRIES, &mut ok_fat);
+        let began = std::time::Instant::now();
+        let s = streams(&ok_fat).expect("read");
+        assert!(began.elapsed() < std::time::Duration::from_secs(1), "{:?}", began.elapsed());
+        assert!(s.values().all(|v| v.is_empty() || v.len() == 4096));
+        // More entries than the limit: refused.
+        dir(sectors - 32, &mut b);
+        assert_eq!(streams(&b), None);
     }
 
     /// The lists of the programs on this PC (run by hand: `cargo test -p bevel95 destinations -- --ignored --nocapture`).
@@ -530,12 +627,12 @@ mod tests {
         let folder = recent_folder().unwrap();
         for entry in std::fs::read_dir(folder.join("CustomDestinations")).unwrap().flatten() {
             let list = custom_list(&std::fs::read(entry.path()).unwrap()).expect("a custom list");
-            let titles: Vec<String> = items(Some(list), Vec::new()).into_iter().map(|i| i.name).collect();
-            println!("{:?}: {titles:?}", entry.file_name());
+            // Counts only: the items' names are the person's.
+            println!("a custom list: {} items", items(Some(list), Vec::new()).len());
         }
         for entry in std::fs::read_dir(folder.join("AutomaticDestinations")).unwrap().flatten() {
             let recorded = dest_list(&std::fs::read(entry.path()).unwrap()).expect("a DestList");
-            println!("{:?}: {} items, {} pinned, first {:?}", entry.file_name(), recorded.len(), recorded.iter().filter(|r| r.pin.is_some()).count(), recorded.first().map(|r| &r.path));
+            println!("a DestList: {} items, {} pinned", recorded.len(), recorded.iter().filter(|r| r.pin.is_some()).count());
         }
     }
 }
