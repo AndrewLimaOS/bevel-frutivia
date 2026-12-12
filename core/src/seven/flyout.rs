@@ -100,6 +100,22 @@ pub fn paint(fb: &mut Framebuffer, dpi: Dpi, x: i32, y: i32, w: i32, h: i32, gla
     paint_around(fb, dpi, x, y, w, h, Rect::new(b, b, w - 2 * b, h - 2 * b), glass, at, screen);
 }
 
+/// The window's own pixels that DWM's frame leaves wholly to what is behind it (its round corners,
+/// no glass under them), as (row, first column shown, last column shown + 1) for each row that has
+/// any, in a window `w` x `h` at `dpi`.
+pub fn cut_rows(dpi: Dpi, w: i32, h: i32) -> Vec<(i32, i32, i32)> {
+    let frame = FRAMES[(dpi.quarters() - 4).clamp(0, 4) as usize].bytes();
+    let [left, top, ..] = SHADOW;
+    let glassless = |u: i32, v: i32| frame[4 * (grid(v, top, h) * GRID_W + grid(u, left, w)) as usize + 1] == 0;
+    (0..h)
+        .filter_map(|v| {
+            let x0 = (0..w).find(|&u| !glassless(u, v)).unwrap_or(w);
+            let x1 = (0..w).rev().find(|&u| !glassless(u, v)).map_or(0, |u| u + 1);
+            (x0 > 0 || x1 < w).then_some((v, x0, x1))
+        })
+        .collect()
+}
+
 /// `paint` round a client of its own (`client`, from the window's corner) rather than the inside of
 /// the frame: a window with a caption, the caption glass too (the 7 style's property sheets).
 #[allow(clippy::too_many_arguments)]

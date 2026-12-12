@@ -358,6 +358,9 @@ pub struct Colors {
     /// The kit's controls are drawn by XP's Luna theme (`luna_controls`; only `WINXP_DIALOGS`): the
     /// shared control painters ask this, so the classic looks' path is untouched.
     pub luna: bool,
+    /// The kit's controls are drawn by Windows 7's Aero theme (`aero_controls`; only
+    /// `WIN7_DIALOGS`, the 7 style's property sheets).
+    pub aero: bool,
 }
 
 /// The bar itself. The buttons and the clock well all share one row.
@@ -639,6 +642,7 @@ pub const WIN95: Theme = Theme {
         etch: rgb(0xFFFFFF),
         desktop: rgb(0x008080),
         luna: false,
+        aero: false,
     },
     bar_style: BarStyle::Classic,
     bar: BarMetrics { height: 28, edge: 2, pad_y: 2 },
@@ -829,6 +833,7 @@ pub const WIN2000: Theme = Theme {
         etch: rgb(0xFFFFFF),
         desktop: rgb(0x3A6EA5),
         luna: false,
+        aero: false,
     },
     start: StartMetrics { label_margin_right: 0, focus_rect: false, ..WIN95.start },
     // The reference PC with no icons and screenshot S11 with one: the clock's part 46 + 19
@@ -950,6 +955,7 @@ pub const WINXP_DIALOGS: Theme = Theme {
         dark_shadow: rgb(0x716F64),
         etch: rgb(0xECE9D8),
         luna: true,
+        aero: false,
         ..WINXP_MENUS.colors
     },
     ..WINXP_MENUS
@@ -982,6 +988,26 @@ pub const WINVISTA: Theme = Theme {
     task: TaskMetrics { gap_after_start: 0, width: 151, min_width: 41, scroll_w: 17, spacing: 0, ..WIN2000.task },
     tray: TrayMetrics { margin_x: 0, icon_step: 18, ..WIN2000.tray },
     ..WIN2000
+};
+
+/// Bevel95's property sheets under the 7 style (2026-12-09): Windows 7's system colours under Aero
+/// (the face F0F0F0, the 3D edges E3E3E3 / A0A0A0 / 696969 / FFFFFF, the selection 3399FF), the
+/// controls drawn by the Aero skin (`aero_controls`), a grayed label not etched. The sheets keep
+/// 2000's layout: Windows 7's own Taskbar and Start Menu Properties are Tahoma 8 like 2000's.
+pub const WIN7_DIALOGS: Theme = Theme {
+    colors: Colors {
+        face: rgb(0xF0F0F0),
+        light: rgb(0xE3E3E3),
+        highlight: rgb(0xFFFFFF),
+        shadow: rgb(0xA0A0A0),
+        dark_shadow: rgb(0x696969),
+        menu_highlight: rgb(0x3399FF),
+        menu_highlight_text: rgb(0xFFFFFF),
+        etch: rgb(0xF0F0F0),
+        aero: true,
+        ..WIN7.colors
+    },
+    ..WIN7
 };
 
 // The three looks on a 16-color screen: the same sizes, the colors each Windows took there

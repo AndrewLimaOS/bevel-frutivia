@@ -134,6 +134,11 @@ pub fn with_hot<R>(at: Option<(i32, i32)>, f: impl FnOnce() -> R) -> R {
     out
 }
 
+/// Where the pointer is now (`with_hot`).
+pub fn hot() -> Option<(i32, i32)> {
+    HOT.with(Cell::get)
+}
+
 /// Whether the pointer is on `r` now.
 pub fn is_hot(r: Rect) -> bool {
     HOT.with(Cell::get).is_some_and(|(x, y)| r.contains(x, y))

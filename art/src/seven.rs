@@ -541,4 +541,44 @@ pub(crate) const ENTRIES: &[Entry] = &[
     seven("seven/jump-close-20", include_bytes!("../assets/seven/jump-close-20.rgba")),
     seven("seven/jump-close-24", include_bytes!("../assets/seven/jump-close-24.rgba")),
     seven("seven/jump-close-32", include_bytes!("../assets/seven/jump-close-32.rgba")),
+    // Windows 7's controls in Bevel95's property sheets (`core::aero_controls`): aero.msstyles' own
+    // 96-DPI pictures (IMAGE 516 Button.PushButton, 508 CheckBox, 517 RadioButton, 515 GroupBox, 527
+    // ComboBox.ReadOnly, 822 Tab.TabItem), straight alpha, their states one under the other.
+    seven("seven/aero-push-button", include_bytes!("../assets/seven/aero-push-button.rgba")),
+    seven("seven/aero-check-box", include_bytes!("../assets/seven/aero-check-box.rgba")),
+    seven("seven/aero-radio-button", include_bytes!("../assets/seven/aero-radio-button.rgba")),
+    seven("seven/aero-group-box", include_bytes!("../assets/seven/aero-group-box.rgba")),
+    seven("seven/aero-combo-readonly", include_bytes!("../assets/seven/aero-combo-readonly.rgba")),
+    seven("seven/aero-tab-item", include_bytes!("../assets/seven/aero-tab-item.rgba")),
+    // ScrollBar parts 1 (the arrow button, IMAGE 717, 20 states of 17, with its glyph 718, 20 of 13),
+    // 3 (the vertical thumb, 733, 5 of 22), 9 (its gripper, 724, 5 of 10) and 6 (the vertical
+    // track, 728, 5 rows of 14).
+    seven("seven/aero-scroll-arrow", include_bytes!("../assets/seven/aero-scroll-arrow.rgba")),
+    seven("seven/aero-scroll-glyph", include_bytes!("../assets/seven/aero-scroll-glyph.rgba")),
+    seven("seven/aero-scroll-thumb", include_bytes!("../assets/seven/aero-scroll-thumb.rgba")),
+    seven("seven/aero-scroll-gripper", include_bytes!("../assets/seven/aero-scroll-gripper.rgba")),
+    seven("seven/aero-scroll-track", include_bytes!("../assets/seven/aero-scroll-track.rgba")),
+    // Their caption's X (`core::aero_controls::frame`): aero.msstyles' DWM atlas (STREAM 971),
+    // DWMWindow parts 9 and 10 (the close button alone, in front and not, 4 states of 22; the
+    // atlas's ATLASRECT 8002), 12 (its 96-DPI glyph, 4 of 14) and 11 (the red glow round it when
+    // hot), straight alpha as the atlas holds them.
+    seven("seven/dwm-close", include_bytes!("../assets/seven/dwm-close.rgba")),
+    seven("seven/dwm-close-inactive", include_bytes!("../assets/seven/dwm-close-inactive.rgba")),
+    seven("seven/dwm-close-glyph", include_bytes!("../assets/seven/dwm-close-glyph.rgba")),
+    seven("seven/dwm-close-glow", include_bytes!("../assets/seven/dwm-close-glow.rgba")),
+    // Their caption's icon: Taskbar and Start Menu Properties' (imageres.dll icon group 80, 16 x 16,
+    // straight alpha; found by matching the contributor's VM's caption).
+    seven("seven/sheet-icon", include_bytes!("../assets/seven/sheet-icon.rgba")),
+    // The same icon as Windows 7 draws it on a frame without DWM (lighter): solved, colour and
+    // alpha, from the contributor's VM's sheet in front and behind (two known caption backgrounds).
+    seven("seven/sheet-icon-basic", include_bytes!("../assets/seven/sheet-icon-basic.rgba")),
+    // The same caption under Windows 7 Basic: aero.msstyles' Window parts 1 (IMAGE 934, the
+    // caption, 2 states), 7, 8 and 9 (941, 942, 940: the frame's left, right and bottom), 18 and 23
+    // (936, 943: the close button, 8 states) and its 96-DPI glyph (937).
+    seven("seven/basic-caption", include_bytes!("../assets/seven/basic-caption.rgba")),
+    seven("seven/basic-frame-left", include_bytes!("../assets/seven/basic-frame-left.rgba")),
+    seven("seven/basic-frame-right", include_bytes!("../assets/seven/basic-frame-right.rgba")),
+    seven("seven/basic-frame-bottom", include_bytes!("../assets/seven/basic-frame-bottom.rgba")),
+    seven("seven/basic-close", include_bytes!("../assets/seven/basic-close.rgba")),
+    seven("seven/basic-close-glyph", include_bytes!("../assets/seven/basic-close-glyph.rgba")),
 ];

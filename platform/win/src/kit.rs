@@ -17,6 +17,29 @@ fn bar_look() -> Option<Look> {
     })
 }
 
+/// What the property sheets paint with: the bar's look; under the 7 style Windows 7's dialog
+/// colours and controls (`WIN7_DIALOGS`; the sheets put Windows 7's frame round themselves).
+fn sheet_look() -> Option<Look> {
+    let look = bar_look()?;
+    if look.theme.bar_style != bevel_core::theme::BarStyle::Seven {
+        return Some(look);
+    }
+    let (regular, bold) = (bevel_core::text::tahoma_cleartype(false).clone(), bevel_core::text::tahoma_cleartype(true).clone());
+    Some(Look { theme: &bevel_core::theme::WIN7_DIALOGS, regular, bold, ..look })
+}
+
+/// `open` for a property sheet (`sheet_look`).
+pub fn open_sheet<H: Hosted>(hosted: H, place: impl FnOnce(i32, i32) -> (i32, i32)) -> Option<HWND> {
+    open_as(Kind::Tool, hosted, sheet_look()?, place)
+}
+
+/// `retheme` for a property sheet (`sheet_look`).
+pub fn retheme_sheet<H: Hosted>(place: impl FnOnce(i32, i32) -> (i32, i32)) {
+    if let Some(look) = sheet_look() {
+        retheme_with::<H>(look, |w, h, _| place(w, h));
+    }
+}
+
 /// Opens a window of kind `H` with what the bar paints with; `place` gets its size in screen
 /// pixels and says where it goes. An open one of the same kind is closed first.
 pub fn open<H: Hosted>(hosted: H, place: impl FnOnce(i32, i32) -> (i32, i32)) -> Option<HWND> {

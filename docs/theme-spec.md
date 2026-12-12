@@ -3090,6 +3090,120 @@ Dialog templates of each Windows' own SHELL32.DLL: 1041 a file, 1042 several ite
   its hot look while it holds the focus after a click, as Windows' does; the rows of several networks (the
   markup's, not measured).
 
+## Windows 7's property sheets: Bevel95 Settings and Taskbar Properties under the 7 style (2026-12-09, `core/src/aero_controls.rs`)
+
+Under the 7 style both sheets wear Windows 7's look; 95, 98, 2000 and XP draw them as before (their goldens
+unchanged). The window host gives them `theme::WIN7_DIALOGS` (`platform/win/src/kit.rs` `sheet_look`); the other
+kit windows keep the bar's look.
+
+- **Layout**: 2000's, unchanged. Windows 7's own Taskbar and Start Menu Properties (explorer.exe.mui DIALOG 6,
+  205, 10) are 252 x 218 dialog units in MS Shell Dlg 8 pt with DS_SHELLFONT, which Windows 7 maps to Tahoma 8 pt
+  (11 px), 2000's font: the same pixels for the same dialog units. Their own pages are not reproduced: the sheets
+  keep Bevel95's pages.
+- **Colours** (`WIN7_DIALOGS`): face F0F0F0, 3D light E3E3E3, highlight FFFFFF, shadow A0A0A0, dark shadow
+  696969, selection 3399FF with white; a grayed label is not etched.
+- **Controls** (`aero_controls`, aero.msstyles' own 96-DPI pictures drawn by the theme rule `xp::paint_part`):
+  Button part 1 (push button: 6 states of 23 rows, sizing margins 6, 6, 5, 5, the default button's state 5,
+  text black, grayed 838383), 2 (radio button, 8 states of 13), 3 (check box, 20 states of 13; their grayed text
+  6D6D6D), 4 (group box: 5 x 6, margins 2, 2, 2, 3, tiled, line D5DFE5, caption black on a gap in the line);
+  ComboBox part 5 (a drop-down list: 4 states of 21, margins 3, 3, 4, 4) with part 6's glyph (a 7 x 4 arrow,
+  black, AFAFAF grayed); Tab part 1 (5 states of 19, margins 2, 2, 13, 4; the tab in front its state 3, one row
+  taller so that it opens into the page, the first tab keeping the pane's left line as part 2 does); the pane
+  (part 9) an 898C95 line round a white page (part 10), the line 2 columns short of the page's right edge and 1
+  row short of its bottom (white beyond). The pictures hold premultiplied colours (the combo's corners prove it:
+  5C5C5C at alpha C8 over white gives 939393); DWM's atlas holds straight ones. The focus rectangle is
+  DrawFocusRect's: every other pixel XORed with F0F0F0, one row taller than the text above and below. The lists: ListView's 828790 border with a white line
+  inside. Hot states follow the pointer as under XP.
+- **Frame, Aero**: DWM's frame (`seven::flyout::paint_around`, the flyouts' measured nine-grid, round the client
+  rather than the frame's inside so the caption is glass too) over the glass, one colour (Enable
+  transparency's opaque colour; the screen behind is not read); the caption (rows 6 to 27) is glass as the frame's side is below its corner,
+  with the side's glow and the reflection, the top's two inner lines then just above the client (matched to 1 level
+  over the contributor's VM's own desktop); the title in Segoe UI 9 pt ClearType black (the contributor's VM's GDI letters,
+  `text::segoe_caption`, laid out at Segoe UI's unrounded design advances, 12 px to the em, each letter
+  at the next whole pixel: GDI's rounded advances run 3 pixels short over the title) on a white glow, a blurred box round the
+  title's line rather than round each letter (fitted within 0.05: 0.42 inside, Gaussian edges 8.2 pixels across
+  and 2.5 down, from 4.1 left of the title to 0.6 past it, 1.3 above its cell to 2.4 below); the sheet's icon
+  (imageres.dll group 80, 16 x 16) at (8, 7). The X alone is DWMWindow part 9 (part 7 is the X of a group; its
+  left edge differs), part 10 when the window is not in front, glyph 12 from the DWM atlas (STREAM 971), states
+  normal, hot, pressed, and its glow when hot (part 11). No "?": Windows 7's sheet has none.
+- **Dialog letters**: ClearType Tahoma 11 px (`text::tahoma_cleartype`, captured black on white on the contributor's VM); GDI
+  clips the first letter's left fringe at the text's left edge, and where two letters' cells overlap their
+  levels add (they are not maxed). The advances are the aliased Tahoma 11's.
+- **Measured** (Windows 7's Taskbar and Start Menu Properties, 96 DPI): window 414 x 461, client from (8, 30)
+  398 x 423 (frame 8 left, right and below; 30 rows above); the X 49 x 21 over x 359 to 407 (6 from the right
+  edge), rows 0 to 20, its picture's padding column and row clipped, the glyph at (19, 3) in it; the title's ink
+  from x 29 (after the sheet's 16-pixel icon at (8, 7)), capitals on rows 10 to 18.
+- **Frame, Basic** (Aero off): uxtheme's Window parts from aero.msstyles: the caption 934, the frame's sides 941 and
+  942 and bottom 940, the close button 936 with its 96-DPI glyph 937; their second state (the X's last four) when
+  the window is not in front. Measured on the contributor's VM's sheet with DWM's frame turned off for it
+  (DWMWA_NCRENDERING_POLICY): the X 31 x 17 at 10 from the right and 10 down; the icon at (10, 10), lighter than
+  DWM's (solved from the sheet in front and behind); the title at (30, 11) at GDI's whole-pixel advances, no glow,
+  434E54 when not in front. Active and hot: 20 frame pixels differ (the icon's solved edges); behind: 865 (the
+  title's 434E54 ClearType blend, `cleartype.rs`).
+- **Open drop-down list** (`open_list`, the contributor's VM's Taskbar location list): top line ABADB3 (corners EAEBEC),
+  sides DBDCE3, bottom E3E9EF (corners F6F6F8), rows of 13, the one under the pointer 3399FF with white text,
+  the text two pixels in and clipped at the row (its first ClearType edge shows); the drop shadow black at 0.443
+  at most, fading out over 5 pixels right and below, in over 5 from 5 in from the left and top.
+- **Scroll bar** (`scroll_bar`, ScrollBar parts 1 with glyph image 718, 3 with gripper 9, and track 6): exact
+  on the contributor's VM's Customize Start Menu list at 17 wide; Bevel95's bars are 16 wide, so the pictures' middle column
+  is left out (PROVISIONAL).
+- **Motion** (measured 2026-12-10 on a clone of the contributor's VM: Taskbar and Start Menu Properties at 96 DPI, films of
+  full-screen frames at about 30 a second; `core/src/aero_motion.rs`): Windows 7's controls cross-fade, linearly,
+  from what they showed to their new state's picture (uxtheme's buffered-paint animations), over the time
+  aero.msstyles gives for that pair of states: its TRANSITIONDURATIONS (TMT 6000, an INTLIST: the number of
+  states, then milliseconds from each state, row, to each state, column), read as data from the VARIANT NORMAL
+  table. Button part 1 (push button; normal, hot, pressed, disabled, defaulted, defaulted animating):
+  normal to hot 225, hot to normal 1000, to pressed 150, pressed to normal or hot 225, disabled to normal 375,
+  defaulted to hot 225, hot to defaulted 1000, defaulted to defaulted animating 1000. Part 2 (radio button):
+  hover 225 both ways, pressed 150 or 225, checking at once (unchecked pressed to checked hot 0), the
+  unchecked one fading 225. Part 3 (check box): hover 225, pressed 100, checked 100 (unchecked pressed to
+  checked hot). ComboBox part 0 (the drop-down list's): 225 in, 635 out, 150 pressed. Filmed: the push button
+  in about 225 and out about 1000 (16 even steps), the check box pressed and checked in about 100 each, the
+  drop-down list in 225 and out about 640. The default button at rest pulses between its state and the next,
+  1000 ms each way (linear; 2 seconds round, filmed), while its window is in front. The tabs change at once
+  (filmed: in and out the same frame; their theme data says 750 ms for every pair, which the tab control does
+  not use). Not faded (no durations, or not filmed): the group box, the scroll bar, the caption's X (DWM's own
+  fade, not measured). A change during a fade starts again from what shows then; the button's label is drawn
+  over the fade, not in it. Bevel95 paints a frame every 15 ms while anything fades (about 1 ms a paint at 96
+  DPI with the frame kept: `PropertiesWindow` paints DWM's frame again only when its glass or the X
+  changes), and not otherwise. The pulse is painted in steps of 100 ms, the default button alone
+  (`PropertiesWindow::pulse_at`).
+- **Hot area** (the contributor's VM, 2026-12-10): a check box or radio button lights (hot, pressed) while the pointer is
+  anywhere on the control, its label too, not only on the box (`aero_controls::lit_by`).
+- **The caption's X, measured again** (the contributor's VM at 96 DPI, 2026-12-10, `xcmp` of the X's 49 x 21 against
+  Bevel95's): its row 0 is the frame's dark top line (the picture shows from row 1); the glyph's picture
+  repeats its outer columns, DWM shows the 11 middle ones (ink from column 20 to 30); the glow lies under
+  the button both hot and held. Within 7 levels on average at rest, hot and held (the rest is the glass
+  behind, which differs); not in front, the X's shape matches and only the inactive glass differs (as
+  above). DWM fades it: hot in about 100 ms, out about 175 (filmed: the glow goes at once, the rest in
+  about 150), held at once (`aero_motion`, "caption close").
+- **Corners**: the window is shaped (a region, `Form::cut_rows`) to the frame's own round corners, the
+  pixels where DWM's frame has no glass (`seven::flyout::cut_rows`: 5, 3, 2, 1, 1, 1 columns at the top
+  corners and the same at the bottom ones), so what is behind shows there, as on Windows 7; Windows 11's own
+  rounding is turned off for it (DWMWCP_DONOTROUND). Not compared with the contributor's VM pixel by pixel.
+- **Opening and closing** (`core/src/seven/window_anim.rs`, `platform/win/src/window_anim.rs`): DWM's
+  animation, filmed on the contributor's VM: opening, the window grows from 0.9 to its size and fades in, linearly, in
+  about 160 ms (145 at 96 DPI, 170 at 200%), about its middle column and a point about a fifth of the way
+  down (23%, 17%); closing, it shrinks to about 0.93 by the square of the time towards a point 77% down and
+  fades out late (1 - t^6), in about 190 ms (filmed at 200% only). Drawn by a see-through picture of the
+  window over it (the window unseen until it has grown in) or where it was; Windows 11's own animation is
+  turned off for the window (DWMWA_TRANSITIONS_FORCEDISABLED) under the 7 style only. Under Aero only:
+  Windows 7 Basic had no such animation (its windows show and go at once), and other looks keep Windows' own.
+  PROVISIONAL (few films at the contributor's VM's pace); minimizing not measured (the sheets have no minimize).
+- Other sizes: drawn at 96 DPI and enlarged with the window, as XP's skin is.
+- **Compared** (`core/tests/seven_sheets.rs`, ignored tests `compare_windows_7s_taskbar_page` with `VM_PAGE`
+  and `VM_MODE`, and `compare_windows_7s_scroll_bar`: Windows 7's pages drawn with these painters at the contributor's VM's
+  own control rectangles, over the contributor's VM's desktop). Taskbar page: client 1500 of 164,000 pixels differ (the
+  default OK button pulses, about 1340 caught mid-pulse; Apply's grey ClearType blend, 159). Start Menu page:
+  1560 (the same two). With the list open: 1640. Aero frame: most pixels within 1 to 2 levels; what differs
+  more is in the caption (the title's letters: Windows 7 places each at a fraction of a pixel, our letters are
+  whole-pixel captures; the glow's corners) and 1 to 3 levels in the side glow.
+- PROVISIONAL: the Aero frame when not in front (paler glass, a channel fit: Windows 7's inactive frame is not
+  the active one's glass with other balances, nor an affine of it; still far off); the Toolbars page (its tree
+  view) not compared; other DPIs enlarge the 96-DPI pictures; the fades' frames are 15 ms timer ticks (Windows 7's
+  own steps came at about 16 a second on the contributor's VM, which may be the VM's own pace); the radio button's and the
+  combo's pressed durations taken from the theme, not filmed; the pulse's phase starts when the window opens.
+
 ## Windows 7's ClearType blend (measured 2026-12-09 on Windows 7 Ultimate SP1, `core/src/cleartype.rs`)
 
 - The 7 style's letters (Segoe UI with ClearType: the bar, the Start menu, the menus, the flyouts, the Jump List)

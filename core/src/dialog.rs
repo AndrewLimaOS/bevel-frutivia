@@ -378,14 +378,16 @@ pub(crate) fn art(fb: &mut Framebuffer, rows: &[&str], x: i32, y: i32, color: im
 pub(crate) fn luna_option(fb: &mut Framebuffer, c: &Colors, x: i32, y: i32, on: bool, held: bool, enabled: bool) -> bool {
     if c.luna {
         crate::luna_controls::radio_button(fb, x - 1, y, on, held, enabled);
+    } else if c.aero {
+        crate::aero_controls::radio_button(fb, x - 1, y, on, held, enabled);
     }
-    c.luna
+    c.luna || c.aero
 }
 
 /// How far a check box's or option button's label moves under the XP style: 2 pixels left (XP's
 /// label is 17 from Luna's picture; measured on Calculator's and Solitaire's), 0 in the classic looks.
 pub(crate) fn label_dx(c: &Colors) -> i32 {
-    if c.luna { -2 } else { 0 }
+    if c.luna || c.aero { -2 } else { 0 }
 }
 
 /// Where a check box's or option button's label starts: `classic` in the classic looks; under the XP
@@ -393,14 +395,15 @@ pub(crate) fn label_dx(c: &Colors) -> i32 {
 /// Desktop Items), whose left is `box_x` for a check box and one left of the classic circle for an
 /// option button (`luna_option`): pass the classic picture's left and whether it is an option.
 pub(crate) fn luna_label_x(c: &Colors, box_x: i32, option: bool, classic: i32) -> i32 {
-    if c.luna { box_x - i32::from(option) + crate::luna_controls::LABEL_X } else { classic }
+    if c.luna || c.aero { box_x - i32::from(option) + crate::luna_controls::LABEL_X } else { classic }
 }
 
 /// A grayed label of a check box or option button: etched in the classic looks (`etch` under
 /// `shadow`), Luna's A1A192 under the XP style (XP's themed buttons draw no etching).
 pub(crate) fn grayed_label(fb: &mut Framebuffer, font: &Font, c: &Colors, (x, y): (i32, i32), label: &str, keys: bool) {
-    if c.luna {
-        font.draw_label(fb, (x, y), label, i32::MAX, crate::luna_controls::DISABLED_TEXT, keys);
+    if c.luna || c.aero {
+        let grey = if c.aero { crate::aero_controls::DISABLED_TEXT } else { crate::luna_controls::DISABLED_TEXT };
+        font.draw_label(fb, (x, y), label, i32::MAX, grey, keys);
     } else {
         font.draw_label(fb, (x + 1, y + 1), label, i32::MAX, c.etch, keys);
         font.draw_label(fb, (x, y), label, i32::MAX, c.shadow, keys);
@@ -486,6 +489,10 @@ pub(crate) fn push_button(
     let c = &theme.colors;
     if c.luna {
         crate::luna_controls::push_button(fb, font, r, label, framed, pressed, focused, enabled, keys);
+        return;
+    }
+    if c.aero {
+        crate::aero_controls::push_button(fb, font, r, label, framed, pressed, focused, enabled, keys);
         return;
     }
     let inner = if framed {

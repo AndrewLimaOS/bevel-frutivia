@@ -3,11 +3,12 @@
 //! fonts), in one place (they are Microsoft's, not covered by Bevel95's licence: README.md,
 //! "License").
 //!
-//! Data and nothing else: no drawing, no rules, no dependencies. The one way in is [`get`]: a
-//! picture looked up by what it is, for which look and at which color depth. What a picture is
-//! called is "group/name" (`"start/programs"`); the look is the Windows it was taken from (the
-//! core decides where else it shows it: Windows 98's Windows Update entry shows 2000's picture,
-//! for one). Where the same picture served all three Windows, it answers for each.
+//! Data and nothing else: no drawing, no rules, no dependencies. The one way in is [`get`] (and
+//! [`seven_theme`]'s tables of Windows 7's numbers): a picture looked up by what it is, for which
+//! look and at which color depth. What a picture is called is "group/name" (`"start/programs"`);
+//! the look is the Windows it was taken from (the core decides where else it shows it: Windows
+//! 98's Windows Update entry shows 2000's picture, for one). Where the same picture served all
+//! three Windows, it answers for each.
 //!
 //! `get` is a `const fn`: `bevel-core` looks its pictures up while it is compiled, so a name that
 //! is not here stops the build, and the programs are built with the pictures inside them, as
@@ -38,6 +39,7 @@ mod paint_cursors;
 mod pointers;
 mod quick_launch;
 mod seven;
+pub mod seven_theme;
 mod start;
 mod system_pointers;
 mod taskbar;

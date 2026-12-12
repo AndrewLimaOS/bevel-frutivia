@@ -72,6 +72,10 @@ impl ScrollBar {
     /// list's own window: Display Properties' lists, measured on the Reference PCs).
     pub fn paint_from(self, fb: &mut Framebuffer, c: &Colors, top: usize, up_held: bool, down_held: bool, origin: (i32, i32)) {
         let bar = self.bar;
+        if c.aero {
+            crate::aero_controls::scroll_bar(fb, bar, self.thumb(top), up_held, down_held);
+            return;
+        }
         if c.luna {
             self.paint_luna(fb, top, up_held, down_held);
             return;
