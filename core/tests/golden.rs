@@ -562,6 +562,9 @@ fn properties_scene(theme: &Theme, era: Era, fonts: &Fonts, sheet: properties::S
         update_check: true,
         windows_display: false,
         seven_thick: false,
+        seven_aero: false,
+        seven_color: bevel_core::seven::glass::Colorization::default(),
+        seven_transparency: true,
         xp_upscaled: false,
         portable: false,
         desktop_shortcuts: false,
@@ -610,6 +613,9 @@ fn settings_values(theme: &Theme, era: Era) -> properties::Values {
         update_check: true,
         windows_display: false,
         seven_thick: false,
+        seven_aero: false,
+        seven_color: bevel_core::seven::glass::Colorization::default(),
+        seven_transparency: true,
         xp_upscaled: false,
         portable: false,
         desktop_shortcuts: false,
@@ -645,6 +651,9 @@ fn quarter_size_scene(theme: &Theme, era: Era, fonts: &Fonts, open: Option<prope
         update_check: true,
         windows_display: false,
         seven_thick: false,
+        seven_aero: false,
+        seven_color: bevel_core::seven::glass::Colorization::default(),
+        seven_transparency: true,
         xp_upscaled: false,
         portable: false,
         desktop_shortcuts: false,
@@ -841,6 +850,9 @@ fn programs_scene(theme: &Theme, era: Era, fonts: &Fonts, shown: Shown) -> Frame
         update_check: true,
         windows_display: false,
         seven_thick: false,
+        seven_aero: false,
+        seven_color: bevel_core::seven::glass::Colorization::default(),
+        seven_transparency: true,
         xp_upscaled: false,
         portable: false,
         desktop_shortcuts: false,
@@ -2367,7 +2379,7 @@ fn scenes() -> Vec<Scene> {
             );
             add(
                 "bevel95-settings-theme-7",
-                "Bevel95 Settings, Theme page under the 7 style: the quarter sizes' box grey, the Windows 7 group's thicker lines",
+                "Bevel95 Settings, Theme page under the 7 style: the quarter sizes' box grey; the Windows 7 group: Aero off (Basic), Transparency grey, the thicker lines",
                 theme_style_scene(theme, era, &fonts, bevel_core::theme::BarStyle::Seven),
             );
         }
@@ -3311,7 +3323,7 @@ fn seven_box_scene(dpi: bevel_core::seven::Dpi) -> Framebuffer {
     let width = 1024 * dpi.quarters() / 4;
     let letters = dpi.letters(false);
     let space = seven::clock_space_for(letters, "3:45 PM", "11/25/2026");
-    let l = seven::layout_with(dpi, width, 0, 2, space, true);
+    let l = seven::layout_with(dpi, width, 0, 2, space, true, 0);
     let side = dpi.tray_icon();
     let pic = |a: &[&str; 16]| icon(a, 2).downscaled(side);
     let bar = seven::SevenBar {
@@ -3322,7 +3334,7 @@ fn seven_box_scene(dpi: bevel_core::seven::Dpi) -> Framebuffer {
         clock_space: space,
         ..seven::SevenBar::default()
     };
-    let b = overflow::layout(dpi, 3);
+    let b = overflow::layout(dpi, 3, false);
     let gap = 20 * dpi.quarters() / 4;
     let mut screen = Framebuffer::new(width, gap + b.height + l.height, rgb(0x3A6EA5));
     let mut fb = Framebuffer::new(width, l.height, 0);
@@ -3331,7 +3343,7 @@ fn seven_box_scene(dpi: bevel_core::seven::Dpi) -> Framebuffer {
     screen.blit(&fb, 0, bar_top);
     let (x, y) = overflow::place(seven::overflow_centre(dpi, l.zone), bar_top, b.width, b.height, Rect::new(0, 0, width, screen.height));
     let mut boxed = Framebuffer::new(b.width, b.height, 0);
-    overflow::paint(&mut boxed, &b, &[Some(pic(&MAIL)), Some(pic(&DOCUMENT)), Some(pic(&FOLDER))]);
+    overflow::paint(&mut boxed, &b, &[Some(pic(&MAIL)), Some(pic(&DOCUMENT)), Some(pic(&FOLDER))], &[]);
     screen.blit(&boxed, x, y);
     screen
 }

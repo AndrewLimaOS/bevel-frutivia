@@ -101,11 +101,25 @@ pub fn network_menu(era: Era, show_keys: bool) -> Menu {
     Menu { show_keys, ..Menu::new(vec![status, second]) }
 }
 
+/// The network icon's menu under Windows 7's style (pnidui.dll.mui, menu 3014): Troubleshoot
+/// problems (`NetworkCommand::Troubleshoot`), Open Network and Sharing Center
+/// (`NetworkCommand::SharingCenter`).
+pub fn seven_network_menu() -> Menu {
+    Menu::new(vec![MenuEntry::item("Troubleshoot problems", None), MenuEntry::item("Open Network and Sharing Center", None)])
+}
+
 /// What the network menu's entry `index` does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NetworkCommand {
     Status,
     Connections,
+    Troubleshoot,
+    SharingCenter,
+}
+
+/// What entry `index` of `seven_network_menu` does.
+pub fn seven_network_command(index: usize) -> Option<NetworkCommand> {
+    [NetworkCommand::Troubleshoot, NetworkCommand::SharingCenter].get(index).copied()
 }
 
 pub fn network_command(era: Era, index: usize) -> Option<NetworkCommand> {
@@ -373,5 +387,8 @@ mod tests {
         assert_eq!(network_command(Era::Win98, 1), None);
         assert_eq!(network_command(Era::Win2000, 1), Some(NetworkCommand::Connections));
         assert_eq!(power_menu(Era::Win95, false).entries[1].label, "&Open Battery Meter");
+        assert_eq!(seven_network_menu().entries[1].label, "Open Network and Sharing Center");
+        assert_eq!(seven_network_command(1), Some(NetworkCommand::SharingCenter));
+        assert_eq!(seven_network_command(2), None);
     }
 }

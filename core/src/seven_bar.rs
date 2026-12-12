@@ -5,8 +5,8 @@
 //! The slots, as Windows 7 shipped (large icons, always combined, no labels): first the pinned
 //! programs (Quick Launch's shortcuts, in their order), a running one framed in its own place;
 //! then every running program that is not pinned, in the order of its first window. A program
-//! whose window is in front gets the lighter frame; a flashing one the lighter frame in the half
-//! of its flashing that shows (the platform alternates at the classic rate: PROVISIONAL).
+//! whose window is in front gets the lighter frame; a flashing one Windows 7's orange and light,
+//! timed from the shell's flash messages (`seven::flash_look`), and a progress its fill.
 //!
 //! When room is short, as Windows 7 does it (brief 116, measured on the owner's own PC): the slots
 //! narrow, sharing the room to the notification area, down to 48 wide; past that the bar pages
@@ -28,8 +28,10 @@ pub enum SlotOf {
     Task(usize),
 }
 
-/// The slots in order (`SlotOf`): the pinned programs, then the running ones not pinned. A task
-/// claimed by two pinned shortcuts stands in the first one's place only.
+/// The slots in order (`SlotOf`): the pinned programs, then the running ones not pinned, except
+/// that those the person dragged come first, in that order (`Bar::seven_order`; a program
+/// started since, or pinned since, comes after them, as in Windows 7). A task claimed by two
+/// pinned shortcuts stands in the first one's place only.
 pub fn slots(bar: &Bar) -> Vec<SlotOf> {
     let mut claimed = vec![false; bar.tasks.len()];
     let mut out = Vec::with_capacity(bar.pinned.len() + bar.tasks.len());
@@ -41,7 +43,34 @@ pub fn slots(bar: &Bar) -> Vec<SlotOf> {
         out.push(SlotOf::Pinned(k, task));
     }
     out.extend((0..bar.tasks.len()).filter(|&t| !claimed[t]).map(SlotOf::Task));
+    let rank = |s: &SlotOf| {
+        bar.seven_order.iter().position(|&o| match (o, *s) {
+            (SlotOf::Pinned(a, _), SlotOf::Pinned(b, _)) => a == b,
+            (o, s) => o == s,
+        })
+    };
+    out.sort_by_key(|s| rank(s).unwrap_or(usize::MAX));
     out
+}
+
+/// A running program pinned or unpinned keeps its place, as in Windows 7 (measured 2026-12-10: its
+/// button does not move): its slot's id turns from its program file to its shortcut, or back.
+/// `last` and `now` pair each running program with its slot's id at the last paint and now;
+/// `last_ids` is every slot's id at the last paint, in order. `order` (the order kept,
+/// `Bar::seven_order`'s ids) becomes, if empty, the last order, with the new id in the old one's place.
+pub fn keep_places(order: &mut Vec<String>, last_ids: &[String], last: &[(String, String)], now: &[(String, String)]) {
+    for (program, id) in now {
+        let Some((_, was)) = last.iter().find(|(p, w)| p == program && w != id) else { continue };
+        if now.iter().any(|(_, i)| i == was) || !last_ids.contains(was) {
+            continue;
+        }
+        if order.is_empty() {
+            *order = last_ids.to_vec();
+        }
+        if let Some(i) = order.iter().position(|o| o == was) {
+            order[i] = id.clone();
+        }
+    }
 }
 
 /// Which running program (an index into `programs`, the tasks' program files) each pinned
@@ -98,12 +127,13 @@ fn planned(fonts: &Fonts, width: i32, bar: &Bar) -> (Plan, seven::Layout) {
     let dpi = bar.seven_dpi;
     // (the hidden-icons arrow only while some icon is hidden: brief 125)
     let arrow = !bar.tray_all_shown;
-    let zone = seven::layout_with(dpi, width, 0, bar.tray.len(), space, arrow).zone;
-    let p = plan(dpi, &slots(bar), zone, bar.row);
+    let language = bar.language.as_deref().map_or(0, |text| seven::language_w(dpi, letters(bar), text));
+    let band_end = seven::layout_with(dpi, width, 0, bar.tray.len(), space, arrow, language).language.x;
+    let p = plan(dpi, &slots(bar), band_end, bar.row);
     let mut l = if p.pages.is_some() {
-        seven::layout_paged_with(dpi, width, p.shown.len(), bar.tray.len(), space, arrow)
+        seven::layout_paged_with(dpi, width, p.shown.len(), bar.tray.len(), space, arrow, language)
     } else {
-        seven::layout_with(dpi, width, p.shown.len(), bar.tray.len(), space, arrow)
+        seven::layout_with(dpi, width, p.shown.len(), bar.tray.len(), space, arrow, language)
     };
     l.thick = seven::thick_lines(dpi, bar.seven_thick);
     (p, l)
@@ -161,6 +191,7 @@ pub fn bar_layout(fonts: &Fonts, width: i32, bar: &Bar) -> BarLayout {
         show_desktop: Some(l.show_desktop),
         tray_arrow: l.arrow_shown.then_some(l.arrow_button),
         task_pages,
+        language: (l.language.w > 0).then_some(l.language),
     }
 }
 
@@ -189,6 +220,63 @@ pub fn start_due(last: Option<(&str, std::time::Instant)>, link: &str, now: std:
     !last.is_some_and(|(l, at)| l == link && now.saturating_duration_since(at) < wait)
 }
 
+/// How long Windows 7's explorer.exe takes to light a part up under the pointer (`rising`), and
+/// to put it out, in ms, in even steps: the Start orb 300 each way (filmed on Windows 7 SP1 at
+/// 125%, Aero and Windows 7 Basic alike, 2026-12-08), a running program's coloured light 200 up
+/// and 280 out (filmed at 100%, 2026-12-08; its frame turns at once), a notification icon's box
+/// 240 each way in four even steps (`TRAY_STEPS`; filmed at 100%, 2026-12-08). A part not listed
+/// changes at once (a pinned program not running and the clock do, in the same films).
+fn fade_ms(part: PointerPart, rising: bool) -> Option<f32> {
+    match part {
+        PointerPart::Start => Some(300.0),
+        PointerPart::Task(_) => Some(if rising { 200.0 } else { 280.0 }),
+        PointerPart::TrayIcon(_) => Some(240.0),
+        _ => None,
+    }
+}
+
+/// How many steps a notification icon's box lights up and goes out in (a quarter of the way each,
+/// 60 ms apart, in the films).
+const TRAY_STEPS: f32 = 4.0;
+
+/// How lit `part` is while it fades, and the pointer's last column over it (`Bar::glow`).
+fn glow_of(bar: &Bar, part: PointerPart) -> Option<(f32, i32)> {
+    bar.glow.iter().find(|g| g.0 == part).map(|g| (g.1, g.2))
+}
+
+/// Moves each part's glow `ms` on (`Bar::glow`): toward 1 under the pointer (`pointer`, with its
+/// column), toward 0 elsewhere, at its fade's pace; a part gone out leaves the list. Whether any
+/// still moves (the caller paints again and steps on).
+pub fn step_glow(glow: &mut Vec<(PointerPart, f32, i32)>, pointer: Option<(PointerPart, i32)>, ms: f32) -> bool {
+    let under = pointer.map(|p| p.0);
+    if let Some((p, x)) = pointer.filter(|&(p, _)| fade_ms(p, true).is_some() && !glow.iter().any(|g| g.0 == p)) {
+        glow.push((p, 0.0, x));
+    }
+    for (part, lit, _) in glow.iter_mut() {
+        let rising = under == Some(*part);
+        let step = ms / fade_ms(*part, rising).unwrap_or(ms.max(1.0));
+        *lit = if rising { (*lit + step).min(1.0) } else { (*lit - step).max(0.0) };
+    }
+    glow.retain(|g| g.1 > 0.0 || under == Some(g.0));
+    glow.iter().any(|&(part, lit, _)| if under == Some(part) { lit < 1.0 } else { lit > 0.0 })
+}
+
+/// The boxes of `n` notification icons (`SevenBar::tray_boxes`), the pointer on `pointer` (held
+/// down with `down`), lit as `glow` says (`step_glow`): the bar's and the box of hidden icons'.
+pub fn tray_boxes(n: usize, pointer: Option<PointerPart>, down: bool, glow: &[(PointerPart, f32, i32)]) -> Vec<(Press, u8)> {
+    (0..n)
+        .map(|i| {
+            let part = PointerPart::TrayIcon(i);
+            match (pointer == Some(part), down, glow.iter().find(|g| g.0 == part)) {
+                (true, true, _) => (Press::Pressed, 255),
+                (_, _, Some(g)) => (Press::Hot, ((g.1 * TRAY_STEPS).round() / TRAY_STEPS * 255.0) as u8),
+                (true, false, None) => (Press::Hot, 255),
+                _ => (Press::Normal, 255),
+            }
+        })
+        .collect()
+}
+
 /// The live picture a slot shows: a pinned program's own (also while it runs), else the task's.
 fn live_icon_of(s: &SlotOf) -> LiveIcon {
     match *s {
@@ -208,34 +296,57 @@ fn windows_of(bar: &Bar, s: &SlotOf) -> usize {
 /// The 1x boxes of the slots' program pictures (32×32, 4 from the top, centred in each shown
 /// slot's frame: `seven::icon_x`).
 pub fn live_icon_boxes(fonts: &Fonts, width: i32, bar: &Bar) -> Vec<(LiveIcon, Rect)> {
-    let (p, l) = planned(fonts, width, bar);
-    p.shown
+    let (p, mut l) = planned(fonts, width, bar);
+    held(bar, &mut l);
+    let mut boxes: Vec<(LiveIcon, Rect)> = p
+        .shown
         .iter()
         .zip(&l.slots)
         .map(|(s, r)| {
             let side = l.dpi.icon();
             (live_icon_of(s), Rect::new(r.x + seven::icon_x(l.dpi, r.w, windows_of(bar, s)), r.y + (r.h - side) / 2, side, side))
         })
-        .collect()
+        .collect();
+    on_top(&mut boxes, bar.task_on_top);
+    boxes
+}
+
+/// A slot dragged, or sliding into its place (`Bar::task_x`): drawn where the motion puts it.
+fn held(bar: &Bar, l: &mut seven::Layout) {
+    for (r, &x) in l.slots.iter_mut().zip(&bar.task_x) {
+        r.x = x;
+    }
+}
+
+/// The dragged slot's (`Bar::task_on_top`) drawn last, over the others.
+fn on_top<T>(drawn: &mut Vec<T>, top: Option<usize>) {
+    if let Some(top) = top.filter(|&t| t < drawn.len()) {
+        let it = drawn.remove(top);
+        drawn.push(it);
+    }
 }
 
 /// Paints the 7 bar (the framebuffer 40 tall) and returns where everything went.
 pub fn paint_bar(fb: &mut Framebuffer, fonts: &Fonts, bar: &Bar) -> BarLayout {
     PAINTED.with(|p| p.set(p.get() + 1));
     let space = clock_space(fonts, bar);
-    let (p, l) = planned(fonts, fb.width, bar);
+    let (p, mut l) = planned(fonts, fb.width, bar);
     let task_icon = |t: usize| -> Option<Icon> {
         bar.big_icons.get(t).cloned().flatten().or_else(|| bar.tasks.get(t).and_then(|task| task.icon.as_ref()).map(doubled))
     };
+    // Aero flashes, and lights a running button under the pointer, as Windows 7 did; Windows 7
+    // Basic keeps its own flashing (the platform's halves) and no light.
+    let aero = bar.seven_glass.is_some();
     let kind_of = |t: usize| match bar.tasks.get(t).map(|task| task.state) {
-        Some(TaskState::Active | TaskState::Flashing) => SlotKind::Front,
+        Some(TaskState::Active) => SlotKind::Front,
+        Some(TaskState::Flashing) if !aero => SlotKind::Front,
         _ => SlotKind::Running,
     };
     // A picture the caller draws at the final size is left out here (`Bar::drawn_later`).
     let later = |s: &SlotOf| bar.drawn_later.contains(&live_icon_of(s));
     // Under the pointer and held (brief 116).
     let at = |part: PointerPart| (bar.pointer == Some(part), bar.pointer == Some(part) && bar.pointer_down);
-    let seven_slots: Vec<Slot> = p
+    let mut seven_slots: Vec<Slot> = p
         .shown
         .iter()
         .map(|s| {
@@ -249,16 +360,33 @@ pub fn paint_bar(fb: &mut Framebuffer, fonts: &Fonts, bar: &Bar) -> BarLayout {
                 SlotOf::Task(t) => task_icon(t),
             };
             let (hot, pressed) = at(part);
+            let light = task.filter(|_| aero).and_then(|_| glow_of(bar, part)).filter(|g| g.0 > 0.0).map(|(lit, x)| seven::Light {
+                x,
+                colour: icon.as_ref().map_or(seven::HOT_DEFAULT, seven::hot_colour),
+                lit: (lit * 255.0).round() as u8,
+            });
             let mut slot = Slot::new(task.map_or(SlotKind::Pinned, kind_of), icon);
             slot.hot = hot;
             slot.pressed = pressed;
+            slot.light = light;
             if let Some(t) = task {
                 slot.windows = bar.task_windows.get(t).copied().unwrap_or(1);
-                slot.flashing = bar.tasks.get(t).is_some_and(|task| task.state == TaskState::Flashing);
+                slot.progress = bar.task_progress.get(t).copied().flatten();
+                if aero {
+                    slot.flash = bar.task_flash.get(t).copied().flatten().filter(|_| bar.tasks.get(t).is_some_and(|task| task.state != TaskState::Active));
+                } else {
+                    slot.flashing = bar.tasks.get(t).is_some_and(|task| task.state == TaskState::Flashing);
+                }
+            }
+            if let SlotOf::Pinned(k, None) = *s {
+                slot.launch = bar.seven_launch.filter(|l| l.0 == k).map_or(0, |l| l.1);
             }
             if later(s) { Slot { icon: None, ..slot } } else { slot }
         })
         .collect();
+    held(bar, &mut l);
+    on_top(&mut seven_slots, bar.task_on_top);
+    on_top(&mut l.slots, bar.task_on_top);
     let blank = Icon { width: 16, height: 16, pixels: vec![0; 256] };
     let press = |part: PointerPart| match at(part) {
         (_, true) => Press::Pressed,
@@ -268,8 +396,11 @@ pub fn paint_bar(fb: &mut Framebuffer, fonts: &Fonts, bar: &Bar) -> BarLayout {
     let orb = match (bar.start_pressed, at(PointerPart::Start)) {
         (true, _) => Orb::MenuOpen,
         (false, (_, true)) => Orb::Pressed,
-        (false, (true, false)) => Orb::Hot,
-        _ => Orb::Normal,
+        (false, (hot, false)) => match glow_of(bar, PointerPart::Start).map_or(if hot { 1.0 } else { 0.0 }, |g| g.0) {
+            lit if lit >= 1.0 => Orb::Hot,
+            lit if lit <= 0.0 => Orb::Normal,
+            lit => Orb::Glowing((lit * 255.0) as u8),
+        },
     };
     let seven_bar = SevenBar {
         orb,
@@ -279,9 +410,14 @@ pub fn paint_bar(fb: &mut Framebuffer, fonts: &Fonts, bar: &Bar) -> BarLayout {
         arrow_open: bar.tray_box_open,
         show_desktop: press(PointerPart::ShowDesktop),
         pages: if bar.scroll_pressed.is_some() { Press::Pressed } else { press(PointerPart::Pages) },
+        tray_boxes: tray_boxes(bar.tray.len(), bar.pointer, bar.pointer_down, &bar.glow),
+        clock_box: press(PointerPart::Clock),
         time: bar.clock.clone(),
         date: bar.date.clone(),
         clock_space: space,
+        glass: bar.seven_glass.clone(),
+        language: bar.language.clone().unwrap_or_default(),
+        language_box: press(PointerPart::Language),
     };
     seven::paint(fb, &seven_bar, &l, letters(bar));
     bar_layout(fonts, fb.width, bar)
@@ -290,10 +426,124 @@ pub fn paint_bar(fb: &mut Framebuffer, fonts: &Fonts, bar: &Bar) -> BarLayout {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A running program pinned keeps its place (not among the pinned ones), and unpinned too.
+    #[test]
+    fn pinning_a_running_program_keeps_its_place() {
+        let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let pair = |p: &str, i: &str| (p.to_string(), i.to_string());
+        let mut order = Vec::new();
+        let last = ids(&["ie.lnk", "notepad.exe", "calc.exe"]);
+        keep_places(&mut order, &last, &[pair("notepad.exe", "notepad.exe"), pair("calc.exe", "calc.exe")], &[pair("notepad.exe", "notepad.exe"), pair("calc.exe", "calc.lnk")]);
+        assert_eq!(order, ids(&["ie.lnk", "notepad.exe", "calc.lnk"]));
+        let last = order.clone();
+        keep_places(&mut order, &last, &[pair("calc.exe", "calc.lnk")], &[pair("calc.exe", "calc.exe")]);
+        assert_eq!(order, ids(&["ie.lnk", "notepad.exe", "calc.exe"]));
+        // Nothing changed: the order is left as it is.
+        let mut none = Vec::new();
+        keep_places(&mut none, &last, &[pair("calc.exe", "calc.exe")], &[pair("calc.exe", "calc.exe")]);
+        assert!(none.is_empty());
+    }
     use crate::paint::{Pinned, Task};
 
     fn task(state: TaskState) -> Task {
         Task { title: "W".into(), icon: None, state }
+    }
+
+    /// The orb lights up in 300 ms under the pointer and goes out in 300 once it left, from
+    /// wherever it was; a running program's light 200 up and 280 out; a pinned program's button
+    /// changes at once (the films of 2026-12-08).
+    #[test]
+    fn the_orb_fades_in_and_out_in_300_ms() {
+        let start = Some((PointerPart::Start, 10));
+        let mut glow = Vec::new();
+        assert!(step_glow(&mut glow, start, 0.0));
+        assert!(step_glow(&mut glow, start, 150.0));
+        assert_eq!(glow, [(PointerPart::Start, 0.5, 10)]);
+        assert!(!step_glow(&mut glow, start, 150.0));
+        assert_eq!(glow, [(PointerPart::Start, 1.0, 10)]);
+        assert!(step_glow(&mut glow, None, 225.0));
+        assert_eq!(glow, [(PointerPart::Start, 0.25, 10)]);
+        assert!(!step_glow(&mut glow, None, 100.0));
+        assert!(glow.is_empty());
+        assert!(!step_glow(&mut glow, Some((PointerPart::Pinned(0), 70)), 15.0));
+        assert!(glow.is_empty());
+        let task = Some((PointerPart::Task(2), 90));
+        step_glow(&mut glow, task, 0.0);
+        assert!(!step_glow(&mut glow, task, 200.0));
+        assert_eq!(glow, [(PointerPart::Task(2), 1.0, 90)]);
+        assert!(step_glow(&mut glow, None, 140.0));
+        assert_eq!(glow, [(PointerPart::Task(2), 0.5, 90)]);
+    }
+
+    /// A notification icon's box lights up in four steps under the pointer and goes out the same
+    /// way; pressed it shows at once; the clock's box shows at once.
+    #[test]
+    fn the_notification_boxes_light_in_steps() {
+        let mut glow = Vec::new();
+        let boxes = |glow: &Vec<(PointerPart, f32, i32)>, pointer, down| {
+            let bar = Bar { tray: vec![None, None], pointer, pointer_down: down, glow: glow.clone(), clock: "3:45 PM".into(), ..Bar::default() };
+            let regular = crate::text::Font::parse(include_str!("../tests/fixtures/tahoma-11px.font")).unwrap();
+            let bold = crate::text::Font::parse(include_str!("../tests/fixtures/tahoma-11px-bold.font")).unwrap();
+            let fonts = Fonts { regular: &regular, bold: &bold };
+            let mut fb = Framebuffer::new(800, 40, 0);
+            paint_bar(&mut fb, &fonts, &bar);
+            let l = bar_layout(&fonts, 800, &bar);
+            // the bottom glow's middle, of the second icon and of the clock
+            let (icon, clock) = (l.tray[1], l.clock);
+            // (the box is what the pointer is on: 4 columns either side of the icon at 100%)
+            let at = |x| l.tray_icon_at(&crate::theme::WIN7, x, 20);
+            assert_eq!((at(icon.x - 5), at(icon.x - 4), at(icon.right() + 3), at(icon.right() + 4)), (Some(0), Some(1), Some(1), None));
+            (fb.get(icon.x + icon.w / 2, 39) & 0xFF, fb.get(clock.x + clock.w / 2, 39) & 0xFF, fb.get(icon.x - 2, 20))
+        };
+        let off = boxes(&glow, None, false);
+        let over = Some((PointerPart::TrayIcon(1), 0));
+        step_glow(&mut glow, over, 0.0);
+        assert_eq!(boxes(&glow, over.map(|p| p.0), false), off, "not yet");
+        step_glow(&mut glow, over, 70.0);
+        let quarter = boxes(&glow, over.map(|p| p.0), false);
+        step_glow(&mut glow, over, 180.0);
+        let full = boxes(&glow, over.map(|p| p.0), false);
+        assert!(off.0 < quarter.0 && quarter.0 < full.0, "{off:?} {quarter:?} {full:?}");
+        assert!(boxes(&glow, over.map(|p| p.0), true).2 != full.2, "pressed: darker inside");
+        step_glow(&mut glow, None, 100.0);
+        let fading = boxes(&glow, None, false);
+        assert!(off.0 < fading.0 && fading.0 < full.0);
+        assert!(boxes(&Vec::new(), Some(PointerPart::Clock), false).1 > off.1, "the clock's at once");
+    }
+
+    /// Under Aero a running program's button under the pointer gets Windows 7's light in its
+    /// picture's colour, strongest at the pointer's column (and the pointer moved, the light with
+    /// it); Windows 7 Basic none.
+    #[test]
+    fn a_running_button_under_the_pointer_lights_in_its_colour() {
+        let regular = crate::text::Font::parse(include_str!("../tests/fixtures/tahoma-11px.font")).unwrap();
+        let bold = crate::text::Font::parse(include_str!("../tests/fixtures/tahoma-11px-bold.font")).unwrap();
+        let fonts = Fonts { regular: &regular, bold: &bold };
+        let red = Icon { width: 32, height: 32, pixels: vec![0xFFFF_0000; 1024] };
+        let glass = Some(Framebuffer::new(800, 40, 0xFF4A_6A8A));
+        let plain = Bar { tasks: vec![task(TaskState::Normal)], big_icons: vec![Some(red)], clock: "3:45 PM".into(), seven_glass: glass, ..Bar::default() };
+        let r = bar_layout(&fonts, 800, &plain).tasks[0];
+        // Windows 7 Basic: no light (its rule was never measured there).
+        let basic = |glow: Vec<(PointerPart, f32, i32)>| {
+            let mut fb = Framebuffer::new(800, 40, 0);
+            paint_bar(&mut fb, &fonts, &Bar { pointer: Some(PointerPart::Task(0)), glow, seven_glass: None, ..plain.clone() });
+            fb.pixels
+        };
+        assert_eq!(basic(vec![]), basic(vec![(PointerPart::Task(0), 1.0, r.x + 3)]), "Basic has no light");
+        let painted = |glow: Vec<(PointerPart, f32, i32)>| {
+            let mut fb = Framebuffer::new(800, 40, 0);
+            paint_bar(&mut fb, &fonts, &Bar { pointer: Some(PointerPart::Task(0)), glow, ..plain.clone() });
+            fb
+        };
+        let (off, left, right) = (painted(vec![]), painted(vec![(PointerPart::Task(0), 1.0, r.x + 3)]), painted(vec![(PointerPart::Task(0), 1.0, r.x + 50)]));
+        let rgb = |fb: &Framebuffer, x: i32| [16, 8, 0].map(|s| (fb.get(r.x + x, 30) >> s) & 0xFF);
+        let (o, near, far) = (rgb(&off, 6), rgb(&left, 6), rgb(&right, 6));
+        assert!(near[0] > far[0] && far[0] > o[0] && far[2] < o[2], "red, most under the pointer: {o:?} {near:?} {far:?}");
+        assert!(near[2] > far[2], "and whiter there: {near:?} {far:?}");
+        // (the same distance on the other side; the bar under it is a shade different there)
+        let mirrored = rgb(&right, 53);
+        assert!(mirrored.iter().zip(near).all(|(a, b)| a.abs_diff(b) <= 3), "the light follows the pointer: {mirrored:?} {near:?}");
     }
 
     /// Which slot a window gets: pinned and running in the pinned place, several windows of one
@@ -316,6 +566,48 @@ mod tests {
         let targets = [Some("c:\\windows\\NOTEPAD.EXE".to_string()), None, Some("C:\\Tools\\paint".to_string()), Some("C:\\Tools\\paint.exe".to_string())];
         assert_eq!(pin_tasks(&targets, &programs), [Some(0), None, None, Some(1)]);
         assert_eq!(pin_tasks(&[Some(String::new())], &[String::new()]), [None], "an empty program path never matches");
+    }
+
+    /// Dragged, the slots keep the person's order (Windows 7 lets a running program go between the
+    /// pinned ones): a running pinned one by its pinned place, whatever its task; a slot the order
+    /// does not hold (started or pinned since) after the others.
+    #[test]
+    fn the_slots_keep_the_dragged_order() {
+        let bar = Bar {
+            tasks: vec![task(TaskState::Normal), task(TaskState::Active), task(TaskState::Normal)],
+            pinned: vec![Pinned { icon: None, task: None }, Pinned { icon: None, task: Some(1) }],
+            seven_order: vec![SlotOf::Task(2), SlotOf::Pinned(1, None), SlotOf::Pinned(0, None)],
+            ..Bar::default()
+        };
+        assert_eq!(slots(&bar), [SlotOf::Task(2), SlotOf::Pinned(1, Some(1)), SlotOf::Pinned(0, None), SlotOf::Task(0)]);
+    }
+
+    /// While a slot is dragged it is drawn where the motion puts it, over the others; the places
+    /// the bar answers clicks with stay where they are.
+    #[test]
+    fn a_dragged_slot_is_drawn_where_it_is_held() {
+        let regular = crate::text::Font::parse(include_str!("../tests/fixtures/tahoma-11px.font")).unwrap();
+        let bold = crate::text::Font::parse(include_str!("../tests/fixtures/tahoma-11px-bold.font")).unwrap();
+        let fonts = Fonts { regular: &regular, bold: &bold };
+        let red = Icon { width: 32, height: 32, pixels: vec![0xFFFF_0000; 1024] };
+        let blue = Icon { width: 32, height: 32, pixels: vec![0xFF00_00FF; 1024] };
+        let bar = Bar {
+            pinned: vec![Pinned { icon: Some(red), task: None }, Pinned { icon: Some(blue), task: None }],
+            ..Bar::default()
+        };
+        let painted = |bar: &Bar| {
+            let mut fb = Framebuffer::new(400, 40, 0xFF00_0000);
+            let l = paint_bar(&mut fb, &fonts, bar);
+            (fb, l)
+        };
+        let (still, l) = painted(&bar);
+        assert_eq!((l.pinned[0].x, l.pinned[1].x), (59, 121));
+        assert_eq!((still.get(59 + 14, 4), still.get(121 + 14, 4)), (0xFFFF_0000, 0xFF00_00FF));
+        // The first held 40 to the right, over the second.
+        let (held, l) = painted(&Bar { task_x: vec![99, 121], task_on_top: Some(0), ..bar.clone() });
+        assert_eq!((l.pinned[0].x, l.pinned[1].x), (59, 121));
+        assert_eq!((held.get(99 + 14, 4), held.get(121 + 14, 4)), (0xFFFF_0000, 0xFFFF_0000));
+        assert!(![0xFFFF_0000, 0xFF00_00FF].contains(&held.get(59 + 14, 4)), "its place left empty");
     }
 
     /// The layout at several widths: the orb, slots 60 wide every 62 from 59 (a running pinned

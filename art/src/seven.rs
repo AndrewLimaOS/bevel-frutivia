@@ -40,6 +40,22 @@ pub(crate) const ENTRIES: &[Entry] = &[
     // flashing, and the pinned program's (not running) normal, under the pointer and pressed (the
     // owner's captures: a pinned slot under the pointer is state 9, pressed 10); sizing margins 3.
     seven("seven/task-button-pm", include_bytes!("../assets/seven/task-button-pm.rgba")),
+    // 42x5 premultiplied (TaskBand2 parts 9, 12, 11 and 10, pictures 1018, 1020, 1019, 1021): a
+    // program's progress on its button, normal (green), paused (yellow), error (red) and the
+    // marquee (indeterminate); sizing margins 2, 3, 2, 2 (yellow 2, 2, 2, 2; the marquee 0, 0, 2, 2).
+    seven("seven/task-progress-green-pm", include_bytes!("../assets/seven/task-progress-green-pm.rgba")),
+    seven("seven/task-progress-yellow-pm", include_bytes!("../assets/seven/task-progress-yellow-pm.rgba")),
+    seven("seven/task-progress-red-pm", include_bytes!("../assets/seven/task-progress-red-pm.rgba")),
+    seven("seven/task-progress-marquee-pm", include_bytes!("../assets/seven/task-progress-marquee-pm.rgba")),
+    // 121x80 cells of 2 bytes: the light Windows 7 draws in code over a running program's button
+    // under the pointer (its "colour hot-track"), measured on the contributor's VM (Windows 7
+    // Ultimate, Aero, 100%) from one-colour test pictures at every pointer column: for each pixel,
+    // the share of the picture's colour and the share of white plus 64 (both of 255; a white share
+    // below 0 darkens), the pixel then `bar * (255 - colour - white) + colour * c + 255 * white`
+    // under the frame. Rows 0..39 the button's inside, 40..79 its 2-pixel rim (the button's outer
+    // 1-pixel ring and corners get none); column 60 + k for a pixel k columns right of the light's
+    // middle, which is 2 columns right of the pointer.
+    seven("seven/hot-light", include_bytes!("../assets/seven/hot-light.bin")),
     // 8x120 premultiplied (TaskBand2 part 13, picture 1022): the stack's edge, 3 states of 40
     // (2: two windows, 3: three or more).
     seven("seven/stack-edge-pm", include_bytes!("../assets/seven/stack-edge-pm.rgba")),
@@ -64,6 +80,54 @@ pub(crate) const ENTRIES: &[Entry] = &[
     seven("seven/page-arrows", include_bytes!("../assets/seven/page-arrows.rgba")),
     // 15x120: Show desktop at the bar's right end, 40 rows each: normal, under the pointer, pressed.
     seven("seven/show-desktop", include_bytes!("../assets/seven/show-desktop.rgba")),
+    // Aero (the 7 style's glass, 2026-12-08), from Windows 7 Ultimate SP1's own files, the same
+    // build as the Reference PC's (its picture 1014 equals `task-button-pm` byte for byte):
+    // 1x3 premultiplied (TaskBar2Composited::TaskBar part 1, picture 845): the composited bar over
+    // the glass, its two top lines and its fill (sizing margins 0, 0, 2, 0).
+    seven("seven/aero-bar-845-pm", include_bytes!("../assets/seven/aero-bar-845-pm.rgba")),
+    // 79x3 premultiplied (TaskBand2Composited::TaskBand2 part 1, picture 1028): the composited
+    // band between the zones (sizing margins 39, 39, 2, 0).
+    seven("seven/aero-band-1028-pm", include_bytes!("../assets/seven/aero-band-1028-pm.rgba")),
+    // 15x120 premultiplied: Show desktop over the glass, 40 rows each: normal, under the pointer,
+    // pressed; solved from the captures over black and over white (each pixel's colour and
+    // see-through share; Windows draws it in code; under the pointer and pressed captured at
+    // 100% before Aero Peek starts, matched within 2 levels on both).
+    seven("seven/aero-show-desktop-pm", include_bytes!("../assets/seven/aero-show-desktop-pm.rgba")),
+    // 54x162 premultiplied (explorer.exe's bitmap 6805, the set whose 125..200% bitmaps are above):
+    // the orb at 100% over the glass, 3 states of 54 (normal, under the pointer, pressed), 7 rows
+    // above the bar (found over the captures).
+    seven("seven/orb-100-pm", include_bytes!("../assets/seven/orb-100-pm.rgba")),
+    // 21x60 premultiplied (TrayNotifyHoriz::Button 1062 and TrayNotifyHorizOpen::Button 1066, 96
+    // DPI): the hidden-icons arrow's button and its open box's, 3 states of 20.
+    seven("seven/tray-arrow-96-pm", include_bytes!("../assets/seven/tray-arrow-96-pm.rgba")),
+    seven("seven/tray-arrow-open-96-pm", include_bytes!("../assets/seven/tray-arrow-open-96-pm.rgba")),
+    // 802x604, two bytes a pixel (a grey, its alpha; not premultiplied): DWM's glass reflection,
+    // aero.msstyles' STREAM 971 (the DWM atlas, 1357x780) at DWMWindow part 40's rectangle
+    // (555, 0, 1357, 604); every pixel of it is a grey (red = green = blue), kept once.
+    seven("seven/glass-reflection", include_bytes!("../assets/seven/glass-reflection.ga")),
+    // 79x80, four bytes a pixel, one file per DPI (96, 120, 144, 168, 192): DWM's frame and shadow
+    // round an active captionless window with a sizing border (Windows 7's flyouts), measured over
+    // black and white on Windows 7 Ultimate SP1 (2026-12-09) as a nine-grid (margins 13, 12, 17,
+    // 19 round the window's corner squares of 24): per pixel the background's share, the glass's,
+    // a colour added (0..255), and a flag byte (128: the reflection lies over it; 0..127: its
+    // share of the white glow, in 127ths).
+    seven("seven/dwm-frame-96", include_bytes!("../assets/seven/dwm-frame-96.bin")),
+    seven("seven/dwm-frame-120", include_bytes!("../assets/seven/dwm-frame-120.bin")),
+    seven("seven/dwm-frame-144", include_bytes!("../assets/seven/dwm-frame-144.bin")),
+    seven("seven/dwm-frame-168", include_bytes!("../assets/seven/dwm-frame-168.bin")),
+    seven("seven/dwm-frame-192", include_bytes!("../assets/seven/dwm-frame-192.bin")),
+    // 228x175 alphas: the glow of a frame's top corners, aero.msstyles' DWM atlas, DWMWindow part
+    // 34's first picture.
+    seven("seven/dwm-glow-34", include_bytes!("../assets/seven/dwm-glow-34.a")),
+    // 31x87 and 55x87 premultiplied as stored (TrayNotify::Toolbar part 1, picture 1061, and
+    // TrayNotify::Clock, picture 1060; sizing margins 2, 2, 14, 14; Aero and Windows 7 Basic
+    // alike): the box under a notification icon and the clock, 3 states of 29 rows (normal:
+    // empty, under the pointer, pressed).
+    seven("seven/tray-box-1061-pm", include_bytes!("../assets/seven/tray-box-1061-pm.rgba")),
+    seven("seven/clock-box-1060-pm", include_bytes!("../assets/seven/clock-box-1060-pm.rgba")),
+    // 13x87 premultiplied as stored (picture 1046, its first 3 of 6 states of 29 rows: normal
+    // empty, under the pointer, pressed): the language button's box (sizing margins 6, 6, 15, 13).
+    seven("seven/lang-button-1046-pm", include_bytes!("../assets/seven/lang-button-1046-pm.rgba")),
     // 20x342 premultiplied (StartPanelPriv part 6, picture 781): the Start menu's left part (its
     // frame, the white pane, the two columns between the panes), sizing margins 12, 6, 11, 0.
     seven("seven/menu-left-pm", include_bytes!("../assets/seven/menu-left-pm.rgba")),

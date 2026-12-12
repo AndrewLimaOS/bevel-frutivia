@@ -12,7 +12,7 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{BeginPaint, EndPaint, PAINTSTRUCT};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, HTTRANSPARENT, HWND_TOPMOST, MA_NOACTIVATE, SW_HIDE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, HTTRANSPARENT, WM_TIMER, HWND_TOPMOST, MA_NOACTIVATE, SW_HIDE,
     SWP_NOACTIVATE, SWP_SHOWWINDOW, SetWindowPos, ShowWindow, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_NCHITTEST,
     WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_PAINT, WM_RBUTTONDOWN, WS_EX_LAYERED,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
@@ -29,10 +29,14 @@ pub const TIP_CLASS: &str = "Bevel95Tip";
 const BELOW_POINTER: i32 = 20;
 
 static TIP: AtomicUsize = AtomicUsize::new(0);
+/// The fade in's timer on the tooltip window, and when it started.
+const FADE: usize = 1;
+const FADE_MS: f32 = 200.0;
+static FADE_FROM: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
 
 /// Shows `text` for the pointer at `pointer` over `tool` (both in screen pixels).
 pub fn show(owner: HWND, text: &str, pointer: POINT, tool: Rect) {
-    show_placed(owner, text, &|w, h, screen, work, _, _, scale| {
+    show_placed(owner, text, false, &|w, h, screen, work, _, _, scale| {
         tooltip::place((pointer.x, pointer.y), w, h, tool, screen, work, scale.len(BELOW_POINTER), scale.len(1))
     });
 }
@@ -40,12 +44,22 @@ pub fn show(owner: HWND, text: &str, pointer: POINT, tool: Rect) {
 /// Shows a Quick Launch icon's tooltip: where each look put it (`tooltip::place_quick_launch`).
 pub fn show_quick_launch(owner: HWND, text: &str, pointer: POINT, tool: Rect) {
     let xp = crate::bar::with_app(|app| app.bar_style == bevel_core::theme::BarStyle::Xp).unwrap_or(false);
-    show_placed(owner, text, &|w, h, screen, _, era, bar_top, scale| {
+    show_placed(owner, text, false, &|w, h, screen, _, era, bar_top, scale| {
         if xp {
             tooltip::place_quick_launch_xp((pointer.x, pointer.y), w, h, bar_top, screen, scale.len(1), scale)
         } else {
             tooltip::place_quick_launch(era, (pointer.x, pointer.y), w, h, tool, bar_top, screen, scale.len(1), scale)
         }
+    });
+}
+
+/// Shows one of Windows 7's bar tooltips (Start, a pinned program, Show desktop, the hidden icons'
+/// arrow, a button under Basic), a row lower than the clock's: its bottom edge on `tool`'s top,
+/// at the pointer's x, or `centred` over `tool` (a program's button). The Windows 7 VM, 2026-12-10.
+pub fn show_seven(owner: HWND, text: &str, pointer: POINT, tool: Rect, centred: bool) {
+    show_placed(owner, text, true, &|w, h, screen, work, _, _, scale| {
+        let at = if centred { POINT { x: tool.x + (tool.w - w) / 2, y: pointer.y } } else { pointer };
+        tooltip::place((at.x, at.y), w, h, tool, screen, work, scale.len(BELOW_POINTER), scale.len(1))
     });
 }
 
@@ -57,7 +71,7 @@ type Placer<'a> = dyn Fn(i32, i32, Rect, Rect, bevel_core::theme::Era, i32, Scal
 /// what is behind, its soft edge pixels are laid over white (Windows cut the window's shape where
 /// the picture is see-through and drew the rest over the tooltip's white: exact on the clock's
 /// tooltip at 100%); else the look's, enlarged, opaque.
-fn picture(app: &crate::bar::App, text: &str) -> (Framebuffer, Vec<u8>) {
+fn picture(app: &crate::bar::App, text: &str, bar_tip: bool) -> (Framebuffer, Vec<u8>) {
     // Vista's tooltip (2026-12-09): its own picture at 100%, its see-through corners as 7's, the
     // whole enlarged by the size as its bar.
     if app.vista() {
@@ -81,7 +95,8 @@ fn picture(app: &crate::bar::App, text: &str) -> (Framebuffer, Vec<u8>) {
         return (fb, shape);
     }
     if let Some(dpi) = app.seven_menu_dpi() {
-        let (w, h) = bevel_core::seven::popup::tooltip_size(dpi, text);
+        use bevel_core::seven::popup::{bar_tooltip_size, tooltip_size};
+        let (w, h) = if bar_tip { bar_tooltip_size(dpi, text) } else { tooltip_size(dpi, text) };
         let paint = |fb: &mut Framebuffer| {
             let behind = fb.pixels.first().copied().unwrap_or(0xFF00_0000);
             bevel_core::seven::popup::tooltip_paint(fb, dpi, text, behind);
@@ -108,13 +123,13 @@ fn picture(app: &crate::bar::App, text: &str) -> (Framebuffer, Vec<u8>) {
     (app.scale.enlarge(&fb), Vec::new())
 }
 
-fn show_placed(owner: HWND, text: &str, place: &Placer) {
-    let Some((pic, coverage, screen, work, era, bar_top, scale)) = with_app(|app| {
-        let (pic, coverage) = picture(app, text);
+fn show_placed(owner: HWND, text: &str, bar_tip: bool, place: &Placer) {
+    let Some((pic, coverage, screen, work, era, bar_top, scale, fades)) = with_app(|app| {
+        let (pic, coverage) = picture(app, text, bar_tip);
         let m = app.monitor;
         let screen = Rect::new(m.left, m.top, rect_w(&m), rect_h(&m));
         let work = Rect::new(m.left, m.top, rect_w(&m), app.bar_top_on_screen() - m.top);
-        (pic, coverage, screen, work, app.era, app.bar_top_on_screen(), app.scale)
+        (pic, coverage, screen, work, app.era, app.bar_top_on_screen(), app.scale, app.seven_menu_dpi().is_some())
     }) else {
         return;
     };
@@ -148,11 +163,18 @@ fn show_placed(owner: HWND, text: &str, place: &Placer) {
             return;
         }
         TIP.store(hwnd as usize, Ordering::SeqCst);
+        // Kept out of the 7 bar's glass, as the menus are, or the bar shows it glowing under it.
+        crate::glass::leave_out(hwnd);
     }
     // Its picture with each pixel's see-through share (brief 125; before, the whole window was
     // made opaque once): a layered window shows nothing until it is given one, and gets no
     // WM_PAINT after.
-    crate::layered::present(hwnd, Rect::new(x, y, w, h), &pic, &coverage);
+    // Windows 7's fade in from nothing over about 200 ms (the VM, 2026-12-10).
+    crate::layered::present_faded(hwnd, Rect::new(x, y, w, h), &pic, &coverage, if fades { 0 } else { 255 });
+    if fades {
+        *FADE_FROM.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
+        crate::frame::start(hwnd, FADE);
+    }
     // SAFETY: our own window, shown without taking the focus.
     unsafe {
         SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -165,8 +187,11 @@ fn show_placed(owner: HWND, text: &str, place: &Placer) {
 pub fn hide() {
     let hwnd = TIP.load(Ordering::SeqCst) as HWND;
     if !hwnd.is_null() {
-        // SAFETY: our own window.
-        unsafe { ShowWindow(hwnd, SW_HIDE) };
+        // SAFETY: our own window and timer.
+        unsafe {
+            crate::frame::stop(hwnd, FADE);
+            ShowWindow(hwnd, SW_HIDE);
+        }
     }
 }
 
@@ -196,6 +221,14 @@ const TIP_EX_STYLE: u32 = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | 
 pub unsafe extern "system" fn tip_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_ERASEBKGND => return 1,
+        WM_TIMER if wparam == FADE => {
+            let ms = FADE_FROM.lock().unwrap_or_else(|e| e.into_inner()).map_or(FADE_MS, |t| t.elapsed().as_secs_f32() * 1000.0);
+            crate::layered::fade(hwnd, (ms / FADE_MS * 255.0).min(255.0) as u8);
+            if ms >= FADE_MS {
+                crate::frame::stop(hwnd, FADE);
+            }
+            return 0;
+        }
         WM_PAINT => {
             paint(hwnd);
             return 0;

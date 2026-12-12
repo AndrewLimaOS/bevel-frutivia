@@ -26,6 +26,10 @@ use crate::audio::{method, release};
 pub const WIFI_LIST: &str = "ms-availablenetworks:";
 pub const NETWORK_STATUS: &str = "ms-settings:network-status";
 pub const POWER_METER: &str = "ms-settings:batterysaver";
+/// Windows 7's network menu: Windows' troubleshooters (its own network one is gone from Windows
+/// 11), and Network and Sharing Center by its place's identifier.
+pub const TROUBLESHOOT: &str = "ms-settings:troubleshoot";
+pub const SHARING_CENTER: &str = "shell:::{8E908FC9-BECC-40f6-915B-F4CA0E70D03D}";
 
 /// Network Connections, by its whole path (`shell::system_program`).
 pub fn connections() -> String {

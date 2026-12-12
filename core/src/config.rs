@@ -86,6 +86,13 @@ pub struct Config {
     /// margin lines drawn 2 wide, from 3 three wide. Windows 7 never did this. Off unless switched on;
     /// written only when changed.
     pub seven_thick_lines: bool,
+    /// `seven_aero = yes`: the 7 style's Aero look, its bar and Start menu of glass (2026-12-08);
+    /// no, the default, Windows 7 Basic. `seven_color = sky` (Window Color and Appearance's sixteen
+    /// by name) and `seven_transparency = no` (its Enable transparency box cleared) are Aero's.
+    /// Each written only when changed.
+    pub seven_aero: bool,
+    pub seven_color: crate::seven::glass::Colorization,
+    pub seven_transparency: bool,
     /// `xp_drawn = exact | upscaled` (brief 121): how Windows XP's bar and Start menu are drawn above
     /// size 1: the 1x picture enlarged as ever (`exact`), or from Bevel95's own 4x masters, shrunk
     /// smoothly to the size (`upscaled`, the default since 2026-11-27: the owner, "Make upscaled
@@ -330,6 +337,9 @@ impl Default for Config {
             scale_7: None,
             scale_vista: None,
             seven_thick_lines: false,
+            seven_aero: false,
+            seven_color: crate::seven::glass::Colorization::default(),
+            seven_transparency: true,
             xp_upscaled: true,
             xp_folders_own: true,
             icon_style: crate::icon_style::IconStyle::Classic,
@@ -368,7 +378,10 @@ era = win95
 # Under XP: xp_drawn = upscaled (above size 1 drawn from Bevel95's larger pictures, the default)
 # or exact (the 1x pictures enlarged); xp_folders = own (Bevel95's XP folder windows, the default)
 # or windows (Windows' own Explorer; by hand only). Under 7: seven_thick_lines = yes draws the thin
-# lines thicker at larger sizes (Bevel95's own choice; no, the default, as Windows 7 did).
+# lines thicker at larger sizes (Bevel95's own choice; no, the default, as Windows 7 did);
+# seven_aero = yes draws Windows 7's Aero glass (no, the default: Windows 7 Basic), in
+# seven_color = sky (twilight, sea, leaf, lime, sun, pumpkin, ruby, fuchsia, blush, violet,
+# lavender, taupe, chocolate, slate or frost), seven_transparency = no makes it opaque.
 
 # Colors: true (True Color), 256 (256 Colors: each look as its Windows looked on a 256-color
 # screen) or 16 (16 Colors: as on a 16-color screen, a PC without its display driver).
@@ -628,6 +641,20 @@ pub fn parse(text: &str) -> (Config, Vec<String>) {
                 "yes" | "true" | "on" | "1" => config.seven_thick_lines = true,
                 "no" | "false" | "off" | "0" => config.seven_thick_lines = false,
                 _ => warn("seven_thick_lines must be yes or no"),
+            },
+            "seven_aero" => match value.as_str() {
+                "yes" | "true" | "on" | "1" => config.seven_aero = true,
+                "no" | "false" | "off" | "0" => config.seven_aero = false,
+                _ => warn("seven_aero must be yes or no"),
+            },
+            "seven_color" => match crate::seven::glass::Colorization::named(&value) {
+                Some(c) => config.seven_color = c,
+                None => warn("seven_color must be one of Windows 7's sixteen colors, such as sky"),
+            },
+            "seven_transparency" => match value.as_str() {
+                "yes" | "true" | "on" | "1" => config.seven_transparency = true,
+                "no" | "false" | "off" | "0" => config.seven_transparency = false,
+                _ => warn("seven_transparency must be yes or no"),
             },
             // 0.1.7 hid Windows XP and 7 unless a person added `later_looks = yes` by hand; since
             // 0.1.8 they are always offered, so the line means nothing now. Kept quiet on

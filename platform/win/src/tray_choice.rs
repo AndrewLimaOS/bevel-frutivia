@@ -115,6 +115,26 @@ pub fn choice_of(icon: &TrayIcon) -> Option<Choice> {
     with_known(icon.hwnd, |k| (!k.key.is_empty()).then(|| with_list(|(list, _)| list.choice_by(&k.key, IconId::Number(icon.uid)))))
 }
 
+/// Bevel95's own network and battery icons as the list knows them (Windows 7 lets its system icons
+/// be dragged like the others).
+pub fn own_identity(key: crate::tray::Key) -> Option<Identity> {
+    (key == crate::bar::NETWORK_KEY || key == crate::bar::POWER_KEY).then(|| Identity::own(key.1))
+}
+
+/// The choice and place in the order of Bevel95's own icon `key` (`own_identity`).
+pub fn own_choice(key: crate::tray::Key) -> (Choice, Option<usize>) {
+    own_identity(key).map_or((Choice::Default, None), |who| with_list(|(list, _)| (list.choice(&who), list.order_of(who.key(), who.id))))
+}
+
+/// Where an icon stands in the order Windows 7's bar and box show the icons in, once one was
+/// dragged (`None`: not in it, or it cannot be chosen). Asked by the bar's paint, as `choice_of`.
+pub fn order_of(icon: &TrayIcon) -> Option<usize> {
+    if icon.guid != [0; 16] {
+        return with_list(|(list, _)| list.order_of("", IconId::Guid(icon.guid)));
+    }
+    with_known(icon.hwnd, |k| (!k.key.is_empty()).then(|| with_list(|(list, _)| list.order_of(&k.key, IconId::Number(icon.uid)))).flatten())
+}
+
 /// A program's name as Windows gives it: its file's description, else its file name without the
 /// extension ("" for a program Windows did not name).
 pub fn name_of(program: &str) -> String {
@@ -225,10 +245,18 @@ fn save(list: &Choices, writable: &mut bool) -> bool {
 /// the file there cannot be read or is not Bevel95's list. The bar is painted again either way
 /// (what was set holds for this run).
 pub fn set(changes: &[(Identity, String, Choice)]) -> bool {
+    change(changes, None)
+}
+
+/// `set`, and with `order` the order Windows 7's bar and box show the icons in.
+fn change(changes: &[(Identity, String, Choice)], order: Option<&[Identity]>) -> bool {
     let present: Vec<Identity> = present().0.into_iter().map(|(who, _)| who).collect();
     let (saved, dropped) = with_list(|(list, writable)| {
         for (who, name, choice) in changes {
             list.set(who, name, *choice);
+        }
+        if let Some(order) = order {
+            list.set_order(order);
         }
         let dropped = list.prune(&present, still_there);
         (save(list, writable), dropped)
@@ -243,14 +271,19 @@ pub fn set(changes: &[(Identity, String, Choice)]) -> bool {
     saved
 }
 
-/// The icon with `key` (one of other programs, now present) set to `choice`: Windows 7's dragging
-/// between the bar and the box (GitHub issue 13). Windows' volume icon is not among them.
-pub fn set_for_key(key: crate::tray::Key, choice: Choice) -> bool {
-    let Some(who) = crate::tray::shown().iter().find(|i| i.key() == key && !i.is_volume()).and_then(identity) else {
+/// An icon dragged in Windows 7's notification area (GitHub issue 13): the icon with `key` (one of
+/// other programs, now present) set to `choice` if it went between the bar and the box, and the
+/// icons in `order` (the bar's, then the box's) remembered in that order. Windows' volume icon and
+/// Bevel95's own icons too, as Windows 7's system icons.
+pub fn dragged(key: crate::tray::Key, choice: Option<Choice>, order: &[crate::tray::Key]) -> bool {
+    let shown = crate::tray::shown();
+    let who_of = |k: &crate::tray::Key| own_identity(*k).or_else(|| shown.iter().find(|i| i.key() == *k).and_then(identity));
+    let Some(who) = who_of(&key) else {
         return false;
     };
-    let name = name_of(&who.program);
-    set(&[(who, name, choice)])
+    let order: Vec<Identity> = order.iter().filter_map(who_of).collect();
+    let changes: Vec<(Identity, String, Choice)> = choice.map(|c| (who.clone(), name_of(&who.program), c)).into_iter().collect();
+    change(&changes, Some(&order))
 }
 
 /// One row of a list of icons: its identity, picture, program's name, whether its program runs

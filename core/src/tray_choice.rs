@@ -112,6 +112,18 @@ impl Identity {
         guid != [0; 16] || !program.trim().is_empty()
     }
 
+    /// One of Bevel95's own icons (its network's, its battery's: `n`) as Windows 7's dragging keeps
+    /// it (no program's: never among the programs' icons listed, never dropped as gone).
+    pub fn own(n: u32) -> Identity {
+        Identity { program: String::new(), key: String::new(), id: IconId::Number(n) }
+    }
+
+    /// Whether it is one of Bevel95's own icons (`own`): a number with no program, which no other
+    /// icon is (`possible`).
+    pub fn is_own(&self) -> bool {
+        self.key.is_empty() && matches!(self.id, IconId::Number(_))
+    }
+
     /// The same icon.
     pub fn same(&self, other: &Identity) -> bool {
         self == other
@@ -181,11 +193,13 @@ pub struct Entry {
 
 /// The remembered list. Only `Show` and `Hide` are kept: `Default` is no line at all. Looked up
 /// through an index by the program's key and the icon's id, so that the paint asks it without
-/// copying or lowering any text (the review of 2026-12-04, finding 5).
+/// copying or lowering any text (the review of 2026-12-04, finding 5). Beside the choices, the
+/// order Windows 7's bar and box show the icons in, once one was dragged (`order`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Choices {
     entries: Vec<Entry>,
     index: HashMap<String, HashMap<IconId, usize>>,
+    order: Vec<Identity>,
 }
 
 /// A GUID in its usual written form (as `tray::guid_text`).
@@ -216,6 +230,13 @@ pub fn parse_guid(text: &str) -> Option<[u8; 16]> {
     Some(g)
 }
 
+fn id_text(id: IconId) -> String {
+    match id {
+        IconId::Guid(g) => format!("guid:{}", guid_text(&g)),
+        IconId::Number(n) => format!("id:{n}"),
+    }
+}
+
 fn clean(text: &str) -> String {
     text.chars().map(|c| if c == '\t' || c.is_control() { ' ' } else { c }).collect::<String>().trim().to_string()
 }
@@ -239,8 +260,9 @@ impl Choices {
             let (Some(word), Some(id), Some(program)) = (f.next(), f.next(), f.next()) else { continue };
             let name = f.next().unwrap_or("").to_string();
             let choice = match word {
-                "show" => Choice::Show,
-                "hide" => Choice::Hide,
+                "show" => Some(Choice::Show),
+                "hide" => Some(Choice::Hide),
+                "order" => None,
                 _ => continue,
             };
             let id = if let Some(g) = id.strip_prefix("guid:") {
@@ -259,9 +281,13 @@ impl Choices {
             let who = match id {
                 IconId::Guid(g) => Identity::new(program, g, 0),
                 IconId::Number(n) if !program.trim().is_empty() => Identity::new(program, [0; 16], n),
-                IconId::Number(_) => continue,
+                IconId::Number(n) => Identity::own(n),
             };
-            list.put(Entry { who, choice, name });
+            match choice {
+                Some(choice) => list.put(Entry { who, choice, name }),
+                None if !list.order.contains(&who) => list.order.push(who),
+                None => {}
+            }
         }
         Some(list)
     }
@@ -307,13 +333,26 @@ impl Choices {
     pub fn text(&self) -> String {
         let mut out = format!("{HEADER}\n");
         for e in self.entries.iter().filter(|e| e.choice != Choice::Default) {
-            let id = match e.who.id {
-                IconId::Guid(g) => format!("guid:{}", guid_text(&g)),
-                IconId::Number(n) => format!("id:{n}"),
-            };
+            let id = id_text(e.who.id);
             out.push_str(&format!("{}\t{id}\t{}\t{}\n", e.choice.word(), clean(&e.who.program), clean(&e.name)));
         }
+        for who in &self.order {
+            out.push_str(&format!("order\t{}\t{}\n", id_text(who.id), clean(&who.program)));
+        }
         out
+    }
+
+    /// Where the icon with the program's `key` and `id` stands in the order Windows 7's bar and box
+    /// show the icons in (`None`: not in it; such icons come after, in the order they arrived).
+    pub fn order_of(&self, key: &str, id: IconId) -> Option<usize> {
+        self.order.iter().position(|w| w.id == id && w.key == key)
+    }
+
+    /// The order the icons now take (an icon was dragged): `shown` as they are now, those
+    /// remembered and not among them after, as they were.
+    pub fn set_order(&mut self, shown: &[Identity]) {
+        let rest = self.order.iter().filter(|w| !shown.contains(w)).cloned();
+        self.order = shown.iter().cloned().chain(rest).collect();
     }
 
     /// The choice for an icon (`Default` when the list does not name it).
@@ -346,7 +385,7 @@ impl Choices {
     /// The remembered icons that are not among `present` (their program is not running now).
     pub fn past<'a>(&'a self, present: &'a [Identity]) -> impl Iterator<Item = &'a Entry> + 'a {
         let present: std::collections::HashSet<&Identity> = present.iter().collect();
-        self.entries.iter().filter(move |e| !present.contains(&e.who))
+        self.entries.iter().filter(move |e| !present.contains(&e.who) && !e.who.is_own())
     }
 
     /// Before the list is shown or saved: a remembered icon now `present` takes the path its
@@ -365,6 +404,7 @@ impl Choices {
             }
         }
         self.entries.retain(|e| present.contains_key(&e.who) || e.who.program.is_empty() || still_there(&e.who.program));
+        self.order.retain(|w| present.contains_key(w) || w.program.is_empty() || still_there(&w.program));
         let dropped = before - self.entries.len();
         if dropped > 0 {
             self.reindex();
@@ -568,6 +608,31 @@ mod tests {
         assert_eq!(back.entries()[0].name, "A program", "a tab in a name becomes a space");
         assert_eq!(Choices::parse("").unwrap(), Choices::default());
         assert_eq!(Choices::parse(&format!("{HEADER}\r\nhide\tid:x\tC:\\a.exe\tA\r\nodd line\r\n")).unwrap(), Choices::default());
+    }
+
+    /// Windows 7's order of dragged icons is kept and read back; a choice for one of them changes
+    /// nothing of it; icons not in it have no place in it.
+    #[test]
+    fn the_order_of_dragged_icons_is_read_back() {
+        let (a, b, c) = (Identity::new(r"C:\A\a.exe", [0; 16], 1), Identity::new(r"C:\B\b.exe", GUID, 0), Identity::new(r"C:\C\c.exe", [0; 16], 2));
+        let mut list = Choices::default();
+        list.set_order(&[b.clone(), a.clone()]);
+        list.set(&a, "A", Choice::Show);
+        let back = Choices::parse(&list.text()).unwrap();
+        assert_eq!(back, list);
+        assert_eq!((back.order_of(b.key(), b.id), back.order_of(a.key(), a.id), back.order_of(c.key(), c.id)), (Some(0), Some(1), None));
+        assert_eq!(back.choice(&a), Choice::Show, "the choice beside its order");
+        // Bevel95's own icons are kept too, and never listed as programs not running.
+        let mut own = back.clone();
+        own.set(&Identity::own(1), "", Choice::Hide);
+        own.set_order(&[Identity::own(1), b.clone()]);
+        let own = Choices::parse(&own.text()).unwrap();
+        assert_eq!((own.choice(&Identity::own(1)), own.order_of("", IconId::Number(1))), (Choice::Hide, Some(0)));
+        assert!(own.past(&[]).all(|e| !e.who.is_own()), "a hidden own icon is not a past program's");
+        // A new order puts the shown icons first, the remembered others after.
+        let mut again = back.clone();
+        again.set_order(&[c.clone(), a.clone()]);
+        assert_eq!(again.order, [c, a, b]);
     }
 
     #[test]

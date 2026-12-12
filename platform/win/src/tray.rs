@@ -437,6 +437,8 @@ pub fn start(bar: HWND, bar_rect: RECT) {
         }
         // The mark goes on before any program can find the window.
         SetPropW(tray, mark.as_ptr(), 1 as HANDLE);
+        // Programs' progress on their buttons comes to the bar (`progress`).
+        SetPropW(tray, wide(crate::progress::PROP).as_ptr(), bar as HANDLE);
         TRAY.store(tray as usize, Ordering::SeqCst);
         let notify = CreateWindowExW(
             0,

@@ -9,13 +9,21 @@
 //! on the bar, which closes it in its own press handling); a second press on the arrow only
 //! closes it. Nothing of it is written to disk: what is hidden is worked out at each paint of the
 //! bar (`App::tray_hidden`), where the bar's other notification state lives.
+//!
+//! Under Aero (`App::aero_glass`) the box wears DWM's frame and shadow (`bevel_core::seven::flyout`)
+//! over the glass behind it, read when it opens or changes size: a layered window, the shadow
+//! part of its picture (a press there closes the box, as a press anywhere else).
 
 use std::cell::RefCell;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::Ordering;
+use std::time::Instant;
 
 use bevel_core::fb::{Framebuffer, Icon, Rect};
+use bevel_core::paint::PointerPart;
 use bevel_core::scale::Scale;
+use bevel_core::seven::Dpi;
+use bevel_core::seven::flyout;
 use bevel_core::seven::overflow::{self, BoxLayout};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT};
@@ -23,10 +31,10 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_ESCAPE};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetForegroundWindow, HWND_TOPMOST, IsWindow, SW_SHOW,
-    SWP_NOACTIVATE, SetForegroundWindow, SetWindowPos, ShowWindow, WA_INACTIVE, WM_ACTIVATE, WM_ERASEBKGND, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetForegroundWindow, HWND_TOPMOST, IsWindow,
+    SW_SHOW, SWP_NOACTIVATE, SetForegroundWindow, SetWindowPos, ShowWindow, WA_INACTIVE, WM_ACTIVATE,
+    WM_CAPTURECHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_PAINT,
+    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_TIMER, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::bar::BAR_HWND;
@@ -45,8 +53,10 @@ struct Open {
     /// How much the box's picture is enlarged (under 7 above 2, 2026-12-08; else 1): `layout` is in
     /// the measured size's pixels, the window in the screen's.
     factor: Scale,
-    /// Where the box is, in screen pixels.
+    /// Where the box is, in screen pixels (its window; under Aero the shadow is round it).
     rect: Rect,
+    /// Under Aero: what DWM's frame needs.
+    aero: Option<Aero>,
     /// The window that had the focus before (it gets it back after Esc).
     previous: HWND,
     /// A button held down on an icon (its release is told only over the same icon).
@@ -54,7 +64,23 @@ struct Open {
     /// The icon under the pointer, and whether WM_MOUSELEAVE is armed.
     hover: Option<Key>,
     tracking: bool,
+    /// The cells lighting up or going out (as the bar's icons: `seven_bar::step_glow`, each
+    /// `PointerPart::TrayIcon` of its place in the box), and when they last moved.
+    glow: Vec<(PointerPart, f32, i32)>,
+    glow_at: Instant,
 }
+
+/// The Aero box's scale, the glass behind its window (without the reflection), whether that glass
+/// was read (else one colour stands in until it is: `glass::bare_glass_at`), and its screen.
+struct Aero {
+    dpi: Dpi,
+    glass: Framebuffer,
+    read: bool,
+    monitor: Rect,
+}
+
+/// The box's fade timer, and its tick (the bar's).
+const GLOW: usize = 1;
 
 thread_local! {
     static OPEN: RefCell<Option<Open>> = const { RefCell::new(None) };
@@ -72,7 +98,7 @@ pub fn is_open() -> bool {
 /// The pictures of `keys`, as the notification area holds them (`None`: gone or none given).
 fn pictures(keys: &[Key]) -> Vec<Option<Icon>> {
     let shown = tray::shown();
-    keys.iter().map(|k| shown.iter().find(|i| i.key() == *k).and_then(|i| i.picture.clone())).collect()
+    keys.iter().map(|k| crate::bar::own_picture(*k).or_else(|| shown.iter().find(|i| i.key() == *k).and_then(|i| i.picture.clone()))).collect()
 }
 
 /// Opens the box over the arrow (`bar::tray_box_anchor`: under the 7 style with icons hidden;
@@ -83,22 +109,23 @@ pub fn open(owner: HWND) {
         return;
     };
     let icons = pictures(&keys);
-    let layout = overflow::layout(dpi, keys.len());
-    let rect = placed(&layout, factor, centre, bar_top, screen);
+    let aero = crate::bar::with_app(|app| app.aero_glass()).unwrap_or(false);
+    let (layout, rect, aero) = laid_out(dpi, keys.len(), factor, centre, bar_top, screen, aero);
+    let at = if aero.is_some() { shadowed(rect) } else { rect };
     let class = wide(TRAY_BOX_CLASS);
     // SAFETY: a registered class; owned by the bar so it stays above it; the previous foreground
     // window is only remembered.
     let (hwnd, previous) = unsafe {
         let previous = GetForegroundWindow();
         let hwnd = CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | if aero.is_some() { WS_EX_LAYERED } else { 0 },
             class.as_ptr(),
             null(),
             WS_POPUP,
-            rect.x,
-            rect.y,
-            rect.w,
-            rect.h,
+            at.x,
+            at.y,
+            at.w,
+            at.h,
             owner,
             null_mut(),
             GetModuleHandleW(null()),
@@ -110,7 +137,11 @@ pub fn open(owner: HWND) {
         log_win32("CreateWindowExW(hidden icons)");
         return;
     }
-    OPEN.with(|cell| *cell.borrow_mut() = Some(Open { hwnd, keys, icons, layout, factor, rect, previous, pressed: None, hover: None, tracking: false }));
+    if aero.is_some() {
+        crate::glass::leave_out(hwnd);
+    }
+    OPEN.with(|cell| *cell.borrow_mut() = Some(Open { hwnd, keys, icons, layout, factor, rect, aero, previous, pressed: None, hover: None, tracking: false, glow: Vec::new(), glow_at: Instant::now() }));
+    repaint(hwnd);
     // SAFETY: our own windows.
     unsafe {
         ShowWindow(hwnd, SW_SHOW);
@@ -122,22 +153,48 @@ pub fn open(owner: HWND) {
     crate::monitor_lines::raise();
 }
 
-/// The box's window on the screen: its layout enlarged by `factor`, over the arrow.
-fn placed(layout: &BoxLayout, factor: Scale, centre: i32, bar_top: i32, screen: Rect) -> Rect {
+/// The box's window on the screen: its layout enlarged by `factor`, over the arrow, its bottom row
+/// above `bottom`.
+fn placed(layout: &BoxLayout, factor: Scale, centre: i32, bottom: i32, screen: Rect) -> Rect {
     let (w, h) = (factor.len(layout.width), factor.len(layout.height));
-    let (x, y) = overflow::place(centre, bar_top, w, h, screen);
+    let (x, y) = overflow::place(centre, bottom, w, h, screen);
     Rect::new(x, y, w, h)
 }
 
-/// A point of the box's window (pixels from its corner) in its layout's pixels.
+/// The box's layout and window (screen pixels) for `n` icons: with `aero`, DWM's frame and the
+/// glass behind it; else, or when the screen cannot be read, the Basic box.
+fn laid_out(dpi: Dpi, n: usize, factor: Scale, centre: i32, bar_top: i32, screen: Rect, aero: bool) -> (BoxLayout, Rect, Option<Aero>) {
+    if aero {
+        let layout = overflow::layout(dpi, n, true);
+        let rect = placed(&layout, factor, centre, bar_top - overflow::aero_gap(dpi), screen);
+        let glass = crate::bar::with_app(|app| (app.monitor, app.seven_color, app.seven_transparency)).and_then(|(monitor, color, clear)| {
+            crate::glass::bare_glass_at(BAR_HWND.load(Ordering::SeqCst) as HWND, rect, &monitor, color, clear)
+        });
+        if let Some((glass, read)) = glass {
+            return (layout, rect, Some(Aero { dpi, glass, read, monitor: screen }));
+        }
+    }
+    let layout = overflow::layout(dpi, n, false);
+    let rect = placed(&layout, factor, centre, bar_top, screen);
+    (layout, rect, None)
+}
+
+/// The Aero box's layered window: its window `r` and DWM's shadow round it.
+fn shadowed(r: Rect) -> Rect {
+    let [left, top, right, bottom] = flyout::SHADOW;
+    Rect::new(r.x - left, r.y - top, r.w + left + right, r.h + top + bottom)
+}
+
+/// A point of the box's window (pixels from its corner, the shadow's under Aero) in its layout's
+/// pixels.
 fn in_layout(o: &Open, x: i32, y: i32) -> (i32, i32) {
+    let (x, y) = if o.aero.is_some() { (x - flyout::SHADOW[0], y - flyout::SHADOW[1]) } else { (x, y) };
     (o.factor.old_in(x, o.layout.width), o.factor.old_in(y, o.layout.height))
 }
 
 /// Closes the box (if open; returns whether it was). With `give_back_focus`, the window that had
 /// the focus before gets it back (after Esc; not after a press elsewhere).
 pub fn close(give_back_focus: bool) -> bool {
-    forget_drag();
     let Some(open) = OPEN.with(|cell| cell.try_borrow_mut().ok().and_then(|mut o| o.take())) else {
         return false;
     };
@@ -149,6 +206,7 @@ pub fn close(give_back_focus: bool) -> bool {
         if give_back_focus && !open.previous.is_null() && IsWindow(open.previous) != 0 {
             SetForegroundWindow(open.previous);
         }
+        crate::glass::let_in(open.hwnd);
         DestroyWindow(open.hwnd);
         // The arrow's button pops back.
         InvalidateRect(BAR_HWND.load(Ordering::SeqCst) as HWND, null(), 0);
@@ -163,7 +221,8 @@ pub fn follow() {
         return;
     }
     let keys = crate::bar::tray_hidden();
-    if keys.is_empty() || crate::bar::tray_box_anchor().is_none() {
+    let aero = crate::bar::with_app(|app| app.aero_glass()).unwrap_or(false);
+    if keys.is_empty() || crate::bar::tray_box_anchor().is_none() || with_open(|o| o.aero.is_some() != aero).unwrap_or(false) {
         close(false);
         return;
     }
@@ -171,6 +230,19 @@ pub fn follow() {
     let Some((dpi, factor, _, centre, bar_top, screen)) = crate::bar::tray_box_anchor() else {
         return;
     };
+    // The glass read since the box opened (the bar is painted when it is ready).
+    let waiting = with_open(|o| o.aero.as_ref().is_some_and(|a| !a.read).then_some((o.hwnd, o.rect))).flatten();
+    if let Some((hwnd, rect)) = waiting
+        && let Some((glass, true)) = crate::bar::with_app(|app| (app.monitor, app.seven_color, app.seven_transparency))
+            .and_then(|(monitor, color, clear)| crate::glass::bare_glass_at(BAR_HWND.load(Ordering::SeqCst) as HWND, rect, &monitor, color, clear))
+    {
+        with_open(|o| {
+            if let Some(a) = o.aero.as_mut() {
+                (a.glass, a.read) = (glass, true);
+            }
+        });
+        repaint(hwnd);
+    }
     let moved = with_open(|o| {
         if o.keys == keys && o.icons == icons {
             return None;
@@ -178,23 +250,27 @@ pub fn follow() {
         let same_count = o.keys.len() == keys.len();
         o.keys = keys;
         o.icons = icons;
-        if !same_count {
-            o.layout = overflow::layout(dpi, o.keys.len());
-            o.factor = factor;
-            o.rect = placed(&o.layout, factor, centre, bar_top, screen);
-        }
-        Some((o.hwnd, o.rect, !same_count))
+        Some((o.hwnd, !same_count))
     })
     .flatten();
-    if let Some((hwnd, r, resized)) = moved {
-        // SAFETY: our own window.
-        unsafe {
-            if resized {
-                SetWindowPos(hwnd, HWND_TOPMOST, r.x, r.y, r.w, r.h, SWP_NOACTIVATE);
-            }
-            InvalidateRect(hwnd, null(), 0);
+    let Some((hwnd, resized)) = moved else {
+        return;
+    };
+    if resized {
+        // The glass is read again with the box left out of it (`glass::leave_out`).
+        let n = with_open(|o| o.keys.len()).unwrap_or(0);
+        let (layout, rect, now) = laid_out(dpi, n, factor, centre, bar_top, screen, aero);
+        if now.is_some() != aero {
+            close(false);
+            return;
+        }
+        with_open(|o| (o.layout, o.factor, o.rect, o.aero) = (layout, factor, rect, now));
+        if !aero {
+            // SAFETY: our own window (the Aero one is moved by its picture: `present`).
+            unsafe { SetWindowPos(hwnd, HWND_TOPMOST, rect.x, rect.y, rect.w, rect.h, SWP_NOACTIVATE) };
         }
     }
+    repaint(hwnd);
 }
 
 /// Where the icon `key` is in the open box, on the screen (its cell).
@@ -205,6 +281,18 @@ pub fn cell_on_screen(key: Key) -> Option<Rect> {
         Some(Rect::new(o.rect.x + c.x, o.rect.y + c.y, c.w, c.h))
     })
     .flatten()
+}
+
+/// The open box on the screen, for a drag of its icons (GitHub issue 13): its window (without
+/// Aero's shadow) and each icon's picture, in order.
+pub fn icons_on_screen() -> Option<(Rect, Vec<(Key, Rect)>)> {
+    with_open(|o| {
+        let icons = o.keys.iter().zip(&o.layout.icons).map(|(k, r)| {
+            let c = o.factor.rect(*r);
+            (*k, Rect::new(o.rect.x + c.x, o.rect.y + c.y, c.w, c.h))
+        });
+        (o.rect, icons.collect())
+    })
 }
 
 /// The icon under a point of the box (pixels from its corner).
@@ -223,29 +311,21 @@ fn cursor() -> POINT {
     at
 }
 
-thread_local! {
-    /// An icon of the box held with the left button (GitHub issue 13): let go over the bar's
-    /// notification area it is dragged out of the box onto the bar, as in Windows 7 (`take_drag`).
-    static DRAGGED: std::cell::Cell<Option<Key>> = const { std::cell::Cell::new(None) };
-}
-
-/// The icon held in the box, if the left button that went down on it has not come up in the box
-/// (the bar asks at a release over it; the press on the bar forgets it).
-pub fn take_drag() -> Option<Key> {
-    DRAGGED.with(|d| d.take())
-}
-
-/// The press on the bar: an icon held in the box earlier is no longer being dragged.
-pub fn forget_drag() {
-    DRAGGED.with(|d| d.set(None));
-}
-
 /// A button went down at (x, y) of the box: on an icon, its program hears of it as from the bar
 /// (`tray::mouse_down`; the tooltip goes). The pointer is not captured, as on the bar: a program
 /// that opens its menu at once must get the mouse. On the "Customize..." line (GitHub issue 13):
 /// the box closes and Bevel95 Settings opens on its Taskbar page with the Notification Icons window
 /// over it (Windows 7's own control panel is not built: Bevel95's windows wear the 2000 frame).
 fn press(x: i32, y: i32, button: Button, at: POINT) {
+    crate::tray_drag::cancel();
+    let in_shadow = with_open(|o| {
+        let (x, y) = in_layout(o, x, y);
+        !Rect::new(0, 0, o.layout.width, o.layout.height).contains(x, y)
+    });
+    if in_shadow == Some(true) {
+        close(false);
+        return;
+    }
     if button == Button::Left
         && with_open(|o| {
             let (x, y) = in_layout(o, x, y);
@@ -263,22 +343,35 @@ fn press(x: i32, y: i32, button: Button, at: POINT) {
     };
     crate::bar::box_press();
     with_open(|o| o.pressed = Some((key, button)));
-    if button == Button::Left {
-        DRAGGED.with(|d| d.set(Some(key)));
+    // Held with the left button it may be dragged (`tray_drag`): its program hears of the press
+    // only at the release.
+    if button == Button::Left
+        && let Some((hwnd, (_, icons))) = with_open(|o| o.hwnd).zip(icons_on_screen())
+        && let Some(&(_, icon)) = icons.iter().find(|(k, _)| *k == key)
+    {
+        crate::tray_drag::press(hwnd, key, bevel_core::seven::tray_drag::Place::Box, at, icon);
+        return;
     }
-    tray::mouse_down(key, button, at);
+    // Bevel95's own icons and Windows' volume icon act at the release (`bar::own_click`).
+    if crate::bar::own_picture(key).is_none() {
+        tray::mouse_down(key, button, at);
+    }
 }
 
 /// A button came up at (x, y): if it went down on an icon and the pointer is still on that icon,
 /// its program hears of it (`tray::mouse_up`), as on the bar.
 fn release(x: i32, y: i32, button: Button, at: POINT) {
-    if button == Button::Left {
-        forget_drag();
-    }
     let Some((key, _)) = with_open(|o| o.pressed.take_if(|p| p.1 == button)).flatten() else {
         return;
     };
     if key_at(x, y) == Some(key) {
+        if crate::bar::own_click(key, button) {
+            close(false);
+            return;
+        }
+        if crate::tray_drag::take_held(key) {
+            tray::mouse_down(key, button, at);
+        }
         tray::mouse_up(key, button, at);
     }
 }
@@ -291,10 +384,75 @@ fn mouse_move(hwnd: HWND, x: i32, y: i32) {
         unsafe { TrackMouseEvent(&mut track) };
     }
     let key = key_at(x, y);
-    with_open(|o| o.hover = key);
+    if with_open(|o| std::mem::replace(&mut o.hover, key) != key).unwrap_or(false) {
+        glow_step(hwnd, true);
+    }
     // Each move over an icon is told to its program, the coming and going too, and the tooltip
     // follows: as on the bar.
     crate::bar::box_hover(key);
+}
+
+/// The part of the icon under the pointer (its place in the box), as the bar's.
+fn hover_part(o: &Open) -> Option<PointerPart> {
+    o.hover.and_then(|k| o.keys.iter().position(|&x| x == k)).map(PointerPart::TrayIcon)
+}
+
+/// Moves the cells' fades on (`started`: the pointer just came or went) and repaints; the timer
+/// runs while one still moves.
+fn glow_step(hwnd: HWND, started: bool) {
+    let moving = with_open(|o| {
+        let ms = if started { 0.0 } else { o.glow_at.elapsed().as_secs_f32() * 1000.0 };
+        o.glow_at = Instant::now();
+        let pointer = hover_part(o).map(|p| (p, 0));
+        bevel_core::seven_bar::step_glow(&mut o.glow, pointer, ms)
+    })
+    .unwrap_or(false);
+    if moving {
+        crate::frame::start(hwnd, GLOW);
+    } else {
+        crate::frame::stop(hwnd, GLOW);
+    }
+    repaint(hwnd);
+}
+
+/// The box shows its change: the Basic one is painted again (WM_PAINT); the Aero one, layered,
+/// gets no WM_PAINT and is given its picture now.
+fn repaint(hwnd: HWND) {
+    if with_open(|o| o.aero.is_some()).unwrap_or(false) {
+        present();
+    } else {
+        // SAFETY: our own window.
+        unsafe { InvalidateRect(hwnd, null(), 0) };
+    }
+}
+
+/// The cells' states now (as the bar's icons'), the one held with the left button pressed while
+/// the pointer is on it.
+fn cell_boxes(o: &Open) -> Vec<(bevel_core::seven::Press, u8)> {
+    let down = o.pressed.is_some_and(|(k, b)| b == Button::Left && o.hover == Some(k));
+    bevel_core::seven_bar::tray_boxes(o.keys.len(), hover_part(o), down, &o.glow)
+}
+
+/// Gives the Aero box its picture: DWM's frame and shadow round the face, over black and over
+/// white for what shows through (`layered::coverage_of`), at its place.
+fn present() {
+    let picture = with_open(|o| {
+        let a = o.aero.as_ref()?;
+        let at = shadowed(o.rect);
+        let boxes = cell_boxes(o);
+        let draw = |fb: &mut Framebuffer| {
+            let on_screen = (o.rect.x - a.monitor.x, o.rect.y - a.monitor.y);
+            overflow::paint_aero(fb, a.dpi, &o.layout, &a.glass, on_screen, (a.monitor.w, a.monitor.h), &o.icons, &boxes);
+        };
+        let coverage = crate::layered::coverage_of(at.w, at.h, draw);
+        let mut over_black = Framebuffer::new(at.w, at.h, 0xFF00_0000);
+        draw(&mut over_black);
+        Some((o.hwnd, at, over_black, coverage))
+    })
+    .flatten();
+    if let Some((hwnd, at, over_black, coverage)) = picture {
+        crate::layered::present(hwnd, at, &over_black, &coverage);
+    }
 }
 
 fn paint(hwnd: HWND) {
@@ -302,8 +460,12 @@ fn paint(hwnd: HWND) {
     // SAFETY: paired BeginPaint/EndPaint on our own window.
     let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
     with_open(|o| {
+        if o.aero.is_some() {
+            return;
+        }
         let mut fb = Framebuffer::new(o.layout.width, o.layout.height, 0);
-        overflow::paint(&mut fb, &o.layout, &o.icons);
+        let boxes = cell_boxes(o);
+        overflow::paint(&mut fb, &o.layout, &o.icons, &boxes);
         let big = o.factor.enlarge(&fb);
         blit(hdc, &big, big.width);
     });
@@ -325,8 +487,16 @@ pub unsafe extern "system" fn box_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
             return 0;
         }
         WM_MOUSEMOVE => {
+            // An icon dragged (it has the mouse then): nothing else.
+            if crate::tray_drag::moved(cursor(), wparam & 1 != 0 /* MK_LBUTTON */) {
+                return 0;
+            }
             let (x, y) = point(lparam);
             mouse_move(hwnd, x, y);
+            return 0;
+        }
+        WM_CAPTURECHANGED => {
+            crate::tray_drag::cancel();
             return 0;
         }
         WM_MOUSELEAVE => {
@@ -335,8 +505,13 @@ pub unsafe extern "system" fn box_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
                 o.hover.take().is_some()
             });
             if left == Some(true) {
+                glow_step(hwnd, true);
                 crate::bar::box_hover(None);
             }
+            return 0;
+        }
+        WM_TIMER if wparam == GLOW => {
+            glow_step(hwnd, false);
             return 0;
         }
         WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
@@ -344,13 +519,22 @@ pub unsafe extern "system" fn box_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
             if let Some(b) = button {
                 press(x, y, b, cursor());
             }
+            // The cell shows pressed.
+            repaint(hwnd);
             return 0;
         }
         WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP => {
             let (x, y) = point(lparam);
+            // A dragged icon let go: where it lands (its program hears no release).
+            if msg == WM_LBUTTONUP && crate::tray_drag::release(cursor()) {
+                with_open(|o| o.pressed = None);
+                repaint(hwnd);
+                return 0;
+            }
             if let Some(b) = button {
                 release(x, y, b, cursor());
             }
+            repaint(hwnd);
             return 0;
         }
         WM_KEYDOWN if wparam as u16 == VK_ESCAPE => {
@@ -422,7 +606,7 @@ mod tests {
         assert!(!hwnd.is_null());
         tray::set_for_test(vec![icon(hwnd, 1, CALLBACK), icon(hwnd, 2, CALLBACK)]);
         let keys = vec![(hwnd as isize, 1), (hwnd as isize, 2)];
-        let layout = overflow::layout(Dpi::P100, 2);
+        let layout = overflow::layout(Dpi::P100, 2, false);
         let (first, second) = (layout.icons[0], layout.icons[1]);
         OPEN.with(|o| {
             *o.borrow_mut() = Some(Open {
@@ -432,26 +616,33 @@ mod tests {
                 rect: bevel_core::fb::Rect::new(825, 680, layout.width, layout.height),
                 layout,
                 factor: bevel_core::scale::Scale::ONE,
+                aero: None,
                 previous: null_mut(),
                 pressed: None,
                 hover: None,
                 tracking: false,
+                glow: Vec::new(),
+                glow_at: std::time::Instant::now(),
             })
         });
         let at = POINT { x: 860, y: 700 };
         let heard = || HEARD.with(|h| std::mem::take(&mut *h.borrow_mut()));
-        // A click on the second icon: its number, the press, then the release.
+        // A click on the second icon: its number, the press, then the release, both at the release
+        // (as Windows 7: the press could have become a drag), as `box_proc` lets it go.
         super::press(second.x + 3, second.y + 3, Button::Left, at);
+        assert!(heard().is_empty());
+        assert!(!crate::tray_drag::release(at));
         super::release(second.x + 5, second.y + 5, Button::Left, at);
         assert_eq!(heard(), [(CALLBACK, 2, WM_LBUTTONDOWN as LPARAM), (CALLBACK, 2, WM_LBUTTONUP as LPARAM)]);
         // The right button on the first.
         super::press(first.x, first.y, Button::Right, at);
         super::release(first.x, first.y, Button::Right, at);
         assert_eq!(heard(), [(CALLBACK, 1, WM_RBUTTONDOWN as LPARAM), (CALLBACK, 1, WM_RBUTTONUP as LPARAM)]);
-        // Pressed on the first, let go over the second: the press only.
+        // Pressed on the first, let go over the second: nothing.
         super::press(first.x, first.y, Button::Left, at);
+        assert!(!crate::tray_drag::release(at));
         super::release(second.x, second.y, Button::Left, at);
-        assert_eq!(heard().len(), 1);
+        assert!(heard().is_empty());
         // On the face (the frame's corner): nothing.
         super::press(1, 1, Button::Left, at);
         super::release(1, 1, Button::Left, at);

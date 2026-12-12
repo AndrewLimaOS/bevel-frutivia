@@ -72,6 +72,38 @@ pub fn speaker_menu(show_keys: bool) -> Menu {
     Menu { show_keys, ..Menu::new(vec![open, MenuEntry::item("&Adjust Audio Properties", None)]) }
 }
 
+/// What an entry of Windows 7's speaker menu (`seven_speaker_menu`) opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SevenSpeaker {
+    Mixer,
+    /// Windows' Sound window on its Playback, Recording or Sounds page (0, 1, 2).
+    Sound(u8),
+}
+
+/// The speaker's right-click menu under Windows 7's style (SndVolSSO.dll.mui, menu 130); Volume
+/// control options grayed, as Windows' volume mixer today has none.
+pub fn seven_speaker_menu() -> Menu {
+    let item = |label: &str| MenuEntry::item(label, None);
+    Menu::new(vec![
+        item("Open Volume &Mixer"),
+        MenuEntry::separator(),
+        item("&Playback devices"),
+        item("&Recording devices"),
+        item("&Sounds"),
+        MenuEntry::separator(),
+        MenuEntry { disabled: true, ..item("&Volume control options") },
+    ])
+}
+
+/// What entry `index` of `seven_speaker_menu` opens.
+pub fn seven_speaker_entry(index: usize) -> Option<SevenSpeaker> {
+    match index {
+        0 => Some(SevenSpeaker::Mixer),
+        2..=4 => Some(SevenSpeaker::Sound(index as u8 - 2)),
+        _ => None,
+    }
+}
+
 /// Where the volume control, `w`×`h`, opens for a click with the pointer at (x, y) (any
 /// units). Windows 95 and 98 put it on the screen's bottom edge, over the taskbar, as
 /// TrackPopupMenu would at the pointer's x there: right of the pointer if it fits, else left of
@@ -208,6 +240,16 @@ pub fn paint(fb: &mut Framebuffer, theme: &Theme, font: &Font, v: &VolumeControl
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Windows 7's speaker menu (SndVolSSO.dll.mui, menu 130), each entry where it leads.
+    #[test]
+    fn windows_7s_speaker_menu() {
+        let m = seven_speaker_menu();
+        assert_eq!(m.entries.len(), 7);
+        assert!(m.entries[6].disabled && !m.entries[0].bold);
+        let opens: Vec<_> = (0..7).map(seven_speaker_entry).collect();
+        assert_eq!(opens, [Some(SevenSpeaker::Mixer), None, Some(SevenSpeaker::Sound(0)), Some(SevenSpeaker::Sound(1)), Some(SevenSpeaker::Sound(2)), None, None]);
+    }
 
     #[test]
     fn the_thumb_travels_from_the_top_loudest_to_the_bottom() {

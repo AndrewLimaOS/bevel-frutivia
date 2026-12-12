@@ -138,9 +138,14 @@ fn scenes() -> Vec<(&'static str, Framebuffer)> {
         arrow_open: false,
         show_desktop: Press::Normal,
         pages: Press::Normal,
+        tray_boxes: Vec::new(),
+        clock_box: Press::Normal,
+        language: String::new(),
+        language_box: Press::Normal,
         time: time.into(),
         date: date.into(),
         clock_space: seven::clock_space_for(&font, time, date),
+        glass: None,
     };
     // 1: empty, the three programs Windows pins
     let mut empty = clock("10:05 AM", "11/25/2026", vec![tray_icon(GRAY), tray_icon(GREEN)]);

@@ -119,6 +119,9 @@ fn current_values() -> Option<(Values, bevel_core::theme::Era)> {
             update_check: crate::update_check::enabled(),
             windows_display: app.windows_display_settings,
             seven_thick: app.seven_thick_lines,
+            seven_aero: app.seven_aero,
+            seven_color: app.seven_color,
+            seven_transparency: app.seven_transparency,
             xp_upscaled: app.xp_upscaled,
             portable: portable.is_some(),
             desktop_shortcuts,
@@ -140,6 +143,15 @@ fn current_values() -> Option<(Values, bevel_core::theme::Era)> {
 /// Opens Taskbar Properties (or brings it forward if it is already open).
 pub fn open() {
     open_sheet::<false>();
+}
+
+/// Opens Taskbar Properties on `page` (or brings it forward and turns to that page).
+pub fn open_on(page: Page) {
+    let Some(index) = Sheet::Taskbar.pages().iter().position(|&p| p == page) else {
+        return;
+    };
+    open_sheet::<false>();
+    kit::update::<SheetHost<false>>(|h| h.form.props.show_page(index));
 }
 
 /// Opens Bevel95 Settings (or brings it forward if it is already open).

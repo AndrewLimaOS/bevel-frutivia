@@ -194,6 +194,7 @@ pub fn bar_layout(theme: &Theme, fonts: &Fonts, width: i32, bar: &Bar) -> BarLay
         show_desktop: None,
         tray_arrow: arrow,
         task_pages: Vec::new(),
+        language: None,
     }
 }
 

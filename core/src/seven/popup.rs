@@ -392,6 +392,14 @@ pub fn tooltip_size(dpi: Dpi, text: &str) -> (i32, i32) {
     (font.measure(text) + 12 * q / 4, 21 * q / 4)
 }
 
+/// The bar's own tooltips (Start, a pinned program, Show desktop, the hidden icons' arrow) are a
+/// column wider and a row lower than the clock's: 13 more than the letters and 20 high at 100%
+/// (the Windows 7 VM, 2026-12-10; other scales a pixel times the scale, PROVISIONAL).
+pub fn bar_tooltip_size(dpi: Dpi, text: &str) -> (i32, i32) {
+    let (w, h) = tooltip_size(dpi, text);
+    (w + dpi.quarters() / 4, h - dpi.quarters() / 4)
+}
+
 /// Paints a tooltip for `text` filling `fb` (made `tooltip_size`) over `behind` (the colour its
 /// see-through corners show).
 /// Vista's tooltip's size for `text` at 100% (2026-12-09; Quick Launch's "Show desktop" on the
@@ -454,5 +462,8 @@ mod tests {
         assert_eq!((l.width, l.height), (144, 117));
         assert_eq!(l.rects[2], Rect::new(13, 75, 119, 34));
         assert_eq!(tooltip_size(Dpi::P100, "Wednesday, November 25, 2026"), (180, 21));
+        // The VM's Start and Internet Explorer tooltips: 37 x 20 and 99 x 20.
+        assert_eq!(bar_tooltip_size(Dpi::P100, "Start"), (37, 20));
+        assert_eq!(bar_tooltip_size(Dpi::P100, "Internet Explorer"), (99, 20));
     }
 }

@@ -67,12 +67,28 @@ pub enum BarCommand {
     /// Windows 3.1's Task List (Program Manager's system menu's Switch To...; under the 3.1 style
     /// only: nothing under the others).
     TaskList,
+    /// Windows 7's bar menu (`seven_menu`): its windows arranged (`Arrange`), and the last
+    /// arrangement put back (Undo).
+    Cascade,
+    ShowStacked,
+    ShowSideBySide,
+    UndoArrange,
+    /// Every window away, and back at the next one: Windows' own Show desktop (Win+D).
+    ShowDesktop,
+    /// Windows' own Task Manager.
+    TaskManager,
+    /// Customize notification icons (the clock's 7 menu): as the 7 box's "Customize..." line.
+    CustomizeIcons,
+    /// The Start orb's 7 menu (`seven_orb_menu`): Windows' own Explorer on its Libraries, and
+    /// Taskbar Properties on its Start menu page.
+    OpenWindowsExplorer,
+    StartMenuProperties,
 }
 
 impl BarCommand {
     /// In the order of their codes: new commands join the end, so the codes that scripts and
     /// tests send to the bar stay what they were.
-    const ALL: [BarCommand; 24] = [
+    const ALL: [BarCommand; 33] = [
         BarCommand::SwitchToWindowsTaskbar,
         BarCommand::Properties,
         BarCommand::Restart,
@@ -97,6 +113,15 @@ impl BarCommand {
         BarCommand::MyDocuments,
         BarCommand::AddRemovePrograms,
         BarCommand::TaskList,
+        BarCommand::Cascade,
+        BarCommand::ShowStacked,
+        BarCommand::ShowSideBySide,
+        BarCommand::UndoArrange,
+        BarCommand::ShowDesktop,
+        BarCommand::TaskManager,
+        BarCommand::CustomizeIcons,
+        BarCommand::OpenWindowsExplorer,
+        BarCommand::StartMenuProperties,
     ];
 
     /// A number standing for the command in a window message (`from_code` reads it back).
@@ -146,6 +171,8 @@ pub enum BarEntry {
     Bevel95,
     /// Opens the Toolbars submenu (`toolbars_menu`; 98 and 2000).
     Toolbars,
+    /// Windows 7's Lock the taskbar: ticked and grayed, as Bevel95's bar is always locked.
+    LockTaskbar,
 }
 
 type Entry = Option<(&'static str, BarEntry)>;
@@ -252,12 +279,14 @@ pub fn own_menu_in(own: Own, style: crate::theme::BarStyle) -> Menu {
     m
 }
 
-/// The Toolbars submenu under a bar style: under 7 its Quick Launch is greyed (7 has no band;
-/// its pinned programs are Quick Launch's shortcuts); under XP it switches XP's own band.
+/// The Toolbars submenu under a bar style: under 7 Windows 7's own (`seven_toolbars_menu`: 7 has
+/// no Quick Launch band; its pinned programs are Quick Launch's shortcuts); under XP it switches
+/// XP's own band.
 pub fn toolbars_menu_in(quick_launch: bool, style: crate::theme::BarStyle) -> Menu {
-    let mut m = toolbars_menu(quick_launch);
-    m.entries[TOOLBARS_QUICK_LAUNCH].disabled |= style == crate::theme::BarStyle::Seven;
-    m
+    if style == crate::theme::BarStyle::Seven {
+        return seven_toolbars_menu();
+    }
+    toolbars_menu(quick_launch)
 }
 
 /// What entry `index` of `own_menu(own)` does (`None` for a separator).
@@ -306,6 +335,124 @@ pub fn menu_for(era: Era, clock: bool, newer: bool) -> Menu {
         m.entries[0].bold = true;
     }
     m
+}
+
+/// Windows 7's arrangements of the bar's windows (its menu's Cascade windows, Show windows stacked,
+/// Show windows side by side), which its Undo names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Arrange {
+    Cascade,
+    Stacked,
+    SideBySide,
+}
+
+/// What Windows 7's bar menu shows that changes, as it was when the menu opened.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Seven {
+    /// The last arrangement, which Undo (after Show the desktop) puts back.
+    pub undo: Option<Arrange>,
+    /// Every window on the bar is minimized: Show the desktop reads Show open windows.
+    pub desktop_shown: bool,
+}
+
+/// The entries of Windows 7's bar menu (its explorer.exe.mui, menu 205, the Toolbars submenu
+/// before it and the clock's two entries only on the clock or the notification area, as Windows 7
+/// shows them), Bevel95's entry right above Properties.
+fn seven_entries(clock: bool, newer: bool, seven: Seven) -> Vec<Entry> {
+    use BarCommand::*;
+    let command = |label, c| Some((label, BarEntry::Command(c)));
+    let mut e = Vec::new();
+    if newer {
+        e.extend(UPDATE_ENTRIES);
+    }
+    e.extend(TOOLBARS_ENTRIES);
+    if clock {
+        e.extend([command("&Adjust date/time", AdjustDateTime), command("&Customize notification icons", CustomizeIcons), None]);
+    }
+    e.extend([
+        command("Casca&de windows", Cascade),
+        command("Show windows s&tacked", ShowStacked),
+        command("Show windows s&ide by side", ShowSideBySide),
+        command(if seven.desktop_shown { "&Show open windows" } else { "&Show the desktop" }, ShowDesktop),
+    ]);
+    // ("&Undo %s", 534, with 535, 538 and 536)
+    if let Some(arranged) = seven.undo {
+        let label = match arranged {
+            Arrange::Cascade => "&Undo Cascade",
+            Arrange::Stacked => "&Undo Show stacked",
+            Arrange::SideBySide => "&Undo Show side by side",
+        };
+        e.push(command(label, UndoArrange));
+    }
+    e.extend([
+        None,
+        command("Start Tas&k Manager", TaskManager),
+        None,
+        Some(("&Lock the taskbar", BarEntry::LockTaskbar)),
+        Some(("Bevel95", BarEntry::Bevel95)),
+        command("P&roperties", Properties),
+    ]);
+    e
+}
+
+/// The bar's menu: `menu_for`'s under the classic looks and XP (`seven` None), Windows 7's under
+/// its style, as it was when the menu opened.
+pub fn menu_in(era: Era, clock: bool, newer: bool, seven: Option<Seven>) -> Menu {
+    let Some(seven) = seven else {
+        return menu_for(era, clock, newer);
+    };
+    let entries = seven_entries(clock, newer, seven);
+    let mut m = menu_of(entries.iter());
+    for (entry, e) in entries.iter().zip(m.entries.iter_mut()) {
+        if matches!(entry, Some((_, BarEntry::LockTaskbar))) {
+            e.mark = Some(Mark::Check);
+            e.disabled = true;
+        }
+    }
+    if newer {
+        m.entries[0].bold = true;
+    }
+    m
+}
+
+/// What entry `index` of `menu_in(era, clock, newer, seven)` does.
+pub fn entry_in(era: Era, clock: bool, newer: bool, seven: Option<Seven>, index: usize) -> Option<BarEntry> {
+    match seven {
+        Some(seven) => seven_entries(clock, newer, seven).get(index).copied().flatten().map(|(_, entry)| entry),
+        None => entry_for(era, clock, newer, index),
+    }
+}
+
+/// Windows 7's Toolbars submenu (explorerframe.dll.mui, menu 268, with the bands of Windows 7
+/// Ultimate's own capture: Address, Links, Tablet PC Input Panel, Desktop): none is built, so all
+/// grayed.
+pub fn seven_toolbars_menu() -> Menu {
+    let gray = |label: &str| MenuEntry { disabled: true, ..MenuEntry::item(label, None) };
+    Menu::new(vec![gray("&Address"), gray("&Links"), gray("Tablet PC Input Panel"), gray("&Desktop"), MenuEntry::separator(), gray("&New toolbar...")])
+}
+
+/// The Start orb's right-click menu under Windows 7's style (explorer.exe.mui, menu 211, whose
+/// hidden Exit Explorer Bevel95 has no use for, and string 719).
+pub fn seven_orb_menu() -> Menu {
+    Menu::new(vec![MenuEntry::item("P&roperties", None), MenuEntry::item("O&pen Windows Explorer", None)])
+}
+
+/// What entry `index` of `seven_orb_menu` does.
+pub fn seven_orb_entry(index: usize) -> Option<BarCommand> {
+    [BarCommand::StartMenuProperties, BarCommand::OpenWindowsExplorer].get(index).copied()
+}
+
+/// Windows 7's Show desktop button's right-click menu (explorer.exe.mui, menu 213): Show desktop,
+/// its default, in bold; Peek at desktop grayed, as Bevel95 has no Aero Peek.
+pub fn seven_show_desktop_menu() -> Menu {
+    let mut show = MenuEntry::item("&Show desktop", None);
+    show.bold = true;
+    Menu::new(vec![show, MenuEntry { disabled: true, ..MenuEntry::item("&Peek at desktop", None) }])
+}
+
+/// What entry `index` of `seven_show_desktop_menu` does.
+pub fn seven_show_desktop_entry(index: usize) -> Option<BarCommand> {
+    (index == 0).then_some(BarCommand::ShowDesktop)
 }
 
 /// What entry `index` of `menu(era, clock)` does (`None` for a separator).
@@ -870,6 +1017,47 @@ mod tests {
         }
         assert!(!toolbars_menu_in(true, BarStyle::Classic).entries[TOOLBARS_QUICK_LAUNCH].disabled);
         assert!(!toolbars_menu_in(false, BarStyle::Xp).entries[TOOLBARS_QUICK_LAUNCH].disabled, "XP switches its own band");
-        assert!(toolbars_menu_in(true, BarStyle::Seven).entries[TOOLBARS_QUICK_LAUNCH].disabled);
+        assert!(toolbars_menu_in(true, BarStyle::Seven).entries.iter().all(|e| !e.choosable()), "7's own list, none built");
+    }
+
+    /// Windows 7's own menus (its explorer.exe.mui, menus 205, 211 and 213; the captures of
+    /// 2026-12-08 on Windows 7 Ultimate SP1): the bar's, the clock's with its two entries, Undo
+    /// after an arrangement, Show open windows while every window is minimized, Lock the taskbar
+    /// ticked and grayed, Bevel95's entry above Properties.
+    #[test]
+    fn windows_7s_menus_are_its_own() {
+        let bar = menu_in(Era::Win2000, false, false, Some(Seven::default()));
+        assert_eq!(
+            labels(&bar),
+            [
+                "&Toolbars>", "-", "Casca&de windows", "Show windows s&tacked", "Show windows s&ide by side", "&Show the desktop", "-",
+                "Start Tas&k Manager", "-", "&Lock the taskbar", "Bevel95>", "P&roperties"
+            ]
+        );
+        let lock = &bar.entries[9];
+        assert!(lock.mark == Some(Mark::Check) && lock.disabled);
+        assert_eq!(bar.entries.iter().filter(|e| e.disabled).count(), 1);
+        let seven = Some(Seven { undo: Some(Arrange::Stacked), desktop_shown: true });
+        let clock = menu_in(Era::Win2000, true, false, seven);
+        assert_eq!(labels(&clock)[2..5], ["&Adjust date/time", "&Customize notification icons", "-"]);
+        assert_eq!(labels(&clock)[8..10], ["&Show open windows", "&Undo Show stacked"]);
+        let command = |clock, seven, i| entry_in(Era::Win2000, clock, false, seven, i);
+        assert_eq!(command(true, seven, 3), Some(BarEntry::Command(BarCommand::CustomizeIcons)));
+        assert_eq!(command(true, seven, 9), Some(BarEntry::Command(BarCommand::UndoArrange)));
+        assert_eq!(command(false, Some(Seven::default()), 0), Some(BarEntry::Toolbars));
+        assert_eq!(command(false, Some(Seven::default()), 10), Some(BarEntry::Bevel95));
+        assert_eq!(command(false, Some(Seven::default()), 11), Some(BarEntry::Command(BarCommand::Properties)));
+        assert_eq!(command(false, None, 0), entry(Era::Win2000, false, 0), "the classic menu without it");
+        let newer = menu_in(Era::Win2000, false, true, Some(Seven::default()));
+        assert!(newer.entries[0].bold && labels(&newer)[2..] == labels(&bar)[..]);
+        assert_eq!(labels(&seven_orb_menu()), ["P&roperties", "O&pen Windows Explorer"]);
+        assert_eq!(seven_orb_entry(1), Some(BarCommand::OpenWindowsExplorer));
+        let show = seven_show_desktop_menu();
+        assert!(show.entries[0].bold && show.entries[1].disabled);
+        assert_eq!(seven_show_desktop_entry(0), Some(BarCommand::ShowDesktop));
+        assert_eq!(seven_show_desktop_entry(1), None);
+        for c in BarCommand::ALL {
+            assert_eq!(BarCommand::from_code(c.code()), Some(c));
+        }
     }
 }

@@ -351,6 +351,13 @@ pub fn open_sound_settings() {
     window_list::launch(&bevel_winkit::shell::system_program("mmsys.cpl"));
 }
 
+/// Windows 7's Playback devices, Recording devices and Sounds: Windows' Sound window on that page
+/// (0, 1, 2).
+pub fn open_sound_page(page: u8) {
+    let sound = bevel_winkit::shell::system_program("mmsys.cpl");
+    window_list::launch_with(&bevel_winkit::shell::system_program("control.exe"), &format!("{sound},,{page}"));
+}
+
 pub unsafe extern "system" fn volume_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_ERASEBKGND => return 1,

@@ -33,6 +33,11 @@ pub fn coverage_of(width: i32, height: i32, paint: impl Fn(&mut Framebuffer)) ->
 /// see-through shares `coverage`, and puts it at `at` (screen pixels; the picture's size is the
 /// window's). False, logged, if Windows refused.
 pub fn present(hwnd: HWND, at: Rect, over_black: &Framebuffer, coverage: &[u8]) -> bool {
+    present_faded(hwnd, at, over_black, coverage, 255)
+}
+
+/// `present` with the whole window seen at `alpha` of 255 (a fade: `fade` changes only that).
+pub fn present_faded(hwnd: HWND, at: Rect, over_black: &Framebuffer, coverage: &[u8], alpha: u8) -> bool {
     let (w, h) = (over_black.width, over_black.height);
     if w <= 0 || h <= 0 || (at.w, at.h) != (w, h) {
         return false;
@@ -72,7 +77,7 @@ pub fn present(hwnd: HWND, at: Rect, over_black: &Framebuffer, coverage: &[u8]) 
         let place = POINT { x: at.x, y: at.y };
         let size = SIZE { cx: w, cy: h };
         let src = POINT { x: 0, y: 0 };
-        let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+        let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: alpha, AlphaFormat: AC_SRC_ALPHA as u8 };
         let ok = UpdateLayeredWindow(hwnd, screen, &place, &size, dc, &src, 0, &blend, ULW_ALPHA) != 0;
         if !ok {
             log_win32("UpdateLayeredWindow(layered window)");
@@ -88,10 +93,15 @@ pub fn present(hwnd: HWND, at: Rect, over_black: &Framebuffer, coverage: &[u8]) 
 /// Makes the layered window `hwnd` wholly see-through at once, its picture kept (a menu taken off
 /// the screen at a click before it is destroyed: `popup::vanish`); the pointer passes it by.
 pub fn vanish(hwnd: HWND) {
-    let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 0, AlphaFormat: AC_SRC_ALPHA as u8 };
+    fade(hwnd, 0);
+}
+
+/// Shows the layered window `hwnd` at `alpha` of 255, its picture kept.
+pub fn fade(hwnd: HWND, alpha: u8) {
+    let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: alpha, AlphaFormat: AC_SRC_ALPHA as u8 };
     // SAFETY: our own window; only its blend changes (no DC, place or size given).
     if unsafe { UpdateLayeredWindow(hwnd, null_mut(), std::ptr::null(), std::ptr::null(), null_mut(), std::ptr::null(), 0, &blend, ULW_ALPHA) } == 0 {
-        log_win32("UpdateLayeredWindow(vanish)");
+        log_win32("UpdateLayeredWindow(fade)");
     }
 }
 

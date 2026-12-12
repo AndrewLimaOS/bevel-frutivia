@@ -78,6 +78,8 @@ it says so and opens the folder for you to delete it.
 - `undo.txt`, `task-order.txt`, `run-history.txt`, `quick-search.txt`: the folder windows' list
   of recent file operations, the order of the task buttons, the commands typed into Run, the
   width of Quick Search's Name column.
+- `seven-order.txt`: the order you dragged the Windows 7 taskbar's buttons into (each named by its
+  shortcut or program file).
 - `often.txt`: the programs you start most often, for the Start menu of the Windows XP and
   Windows 7 styles (names and shortcuts only; counted only while one of those styles is in use).
 - `notification-icons.txt`: which other programs' notification icons you chose to show or hide

@@ -112,9 +112,14 @@ fn bar_scene(slots: Vec<Slot>, orb: Orb, arrow: Press, show: Press) -> SevenBar 
         arrow_open: false,
         show_desktop: show,
         pages: Press::Normal,
+        tray_boxes: Vec::new(),
+        clock_box: Press::Normal,
+        language: String::new(),
+        language_box: Press::Normal,
         time: String::new(),
         date: String::new(),
         clock_space: 70,
+        glass: None,
     }
 }
 
@@ -284,9 +289,9 @@ fn seven_tray_box_matches_the_owners_pc() {
     use bevel_core::seven::overflow;
     let mut wrong = Vec::new();
     let zone = seven::layout(1024, 0, 2, 70).zone;
-    let l = overflow::layout(seven::Dpi::P100, 2);
+    let l = overflow::layout(seven::Dpi::P100, 2, false);
     let mut fb = Framebuffer::new(l.width, l.height, 0);
-    overflow::paint(&mut fb, &l, &[None, None]);
+    overflow::paint(&mut fb, &l, &[None, None], &[]);
     let (x, y) = overflow::place(seven::overflow_centre(seven::Dpi::P100, zone), 728, l.width, l.height, Rect::new(0, 0, 1024, 768));
     // Windows' box (measured): columns 825..923, rows 637..727, its Customize band from row 684
     // (since GitHub issue 13 Bevel95's box has it too: the whole box is compared, the link's

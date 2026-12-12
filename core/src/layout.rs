@@ -40,6 +40,8 @@ pub struct BarLayout {
     /// Windows 7's page each task's slot is on (brief 116: the pages hold every slot in its order,
     /// pinned ones too, so a task's page is not its index over the page's size); empty elsewhere.
     pub task_pages: Vec<usize>,
+    /// Windows 7's language button (`paint::Bar::language`), while it shows.
+    pub language: Option<Rect>,
 }
 
 impl BarLayout {
@@ -48,7 +50,12 @@ impl BarLayout {
     /// number stands beside.
     pub fn tray_icon_at(&self, theme: &Theme, x: i32, y: i32) -> Option<usize> {
         let inside = self.well.inset(1, 1, 1, 1);
-        let icon = self.tray.iter().position(|r| Rect::new(r.x, inside.y, theme.tray.icon_step, inside.h).contains(x, y));
+        // (Windows 7's: the box the icon is in the middle of, half again as wide; brief 116's hover.)
+        let button = |r: &Rect| match theme.bar_style {
+            crate::theme::BarStyle::Seven => Rect::new(r.x - r.w / 4, inside.y, r.w * 3 / 2, inside.h),
+            _ => Rect::new(r.x, inside.y, theme.tray.icon_step, inside.h),
+        };
+        let icon = self.tray.iter().position(|r| button(r).contains(x, y));
         icon.or_else(|| {
             let (i, part) = self.number?;
             let from = self.tray.get(i)?.x;
@@ -143,6 +150,7 @@ pub fn bar_with(
         show_desktop: None,
         tray_arrow: None,
         task_pages: Vec::new(),
+        language: None,
     }
 }
 

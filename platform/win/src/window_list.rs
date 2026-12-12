@@ -10,6 +10,7 @@ use std::sync::OnceLock;
 use bevel_core::fb::Icon;
 use bevel_core::tasks::WindowInfo;
 use bevel_core::window_icons::{self, Places};
+use bevel_core::bar_menu::Arrange;
 use bevel_core::window_menu::{GroupCommand, WindowCommand, WindowState};
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::UI::Shell::Common::ITEMIDLIST;
@@ -26,7 +27,7 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::UI::Shell::{SHFILEINFOW, SHGFI_ICON, SHGFI_SMALLICON, SHGetFileInfoW, ShellExecuteW};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CS_NOCLOSE, CascadeWindows, DestroyIcon, EnumWindows, GA_ROOTOWNER, GCL_STYLE, GCLP_HICON,
+    CS_NOCLOSE, CascadeWindows, DestroyIcon, EnumWindows, GetWindowPlacement, IsHungAppWindow, SetWindowPlacement, WINDOWPLACEMENT, GA_ROOTOWNER, GCL_STYLE, GCLP_HICON,
     GCLP_HICONSM, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetClassLongPtrW, GetClassNameW, GetForegroundWindow,
     GetWindow, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, HICON,
     ICON_BIG,
@@ -766,10 +767,89 @@ pub fn group_command(windows: &[HWND], command: GroupCommand) {
     }
 }
 
+/// An arrangement, with where each window was before it.
+type Arranged = (Arrange, Vec<(u64, WINDOWPLACEMENT)>);
+
+thread_local! {
+    /// Windows 7's last arrangement of the bar's windows (its menu's Cascade windows, Show windows
+    /// stacked or side by side): its Undo puts them back.
+    static ARRANGED: std::cell::RefCell<Option<Arranged>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The arrangement Windows 7's Undo would put back (`arrange`), if any.
+pub fn arranged() -> Option<Arrange> {
+    ARRANGED.with(|a| a.borrow().as_ref().map(|a| a.0))
+}
+
+/// Windows 7's bar menu: the bar's windows cascaded, stacked or side by side, where each was kept
+/// for Undo. Minimized ones stay so, as Windows 7 left them; a hung one is left out (arranging
+/// waits on each window).
+pub fn arrange(windows: &[u64], how: Arrange) {
+    // SAFETY: plain queries on window handles (a closed one is refused, not touched).
+    let usable = |h: HWND| unsafe { IsWindow(h) != 0 && IsIconic(h) == 0 && IsHungAppWindow(h) == 0 };
+    let handles: Vec<HWND> = windows.iter().map(|&w| w as HWND).filter(|&h| usable(h)).collect();
+    let kept = handles
+        .iter()
+        .filter_map(|&h| {
+            let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+            // SAFETY: a correctly sized structure for a window just checked.
+            (unsafe { GetWindowPlacement(h, &mut p) } != 0).then_some((h as u64, p))
+        })
+        .collect();
+    let count = handles.len() as u32;
+    // SAFETY: the handle array outlives each call and its length is passed.
+    let done = unsafe {
+        match how {
+            Arrange::Cascade => CascadeWindows(null_mut(), 0, null(), count, handles.as_ptr()),
+            Arrange::Stacked => TileWindows(null_mut(), MDITILE_HORIZONTAL, null(), count, handles.as_ptr()),
+            Arrange::SideBySide => TileWindows(null_mut(), MDITILE_VERTICAL, null(), count, handles.as_ptr()),
+        }
+    };
+    if done == 0 {
+        log(&format!("{how:?} (the bar's menu): Windows arranged none of {count} windows"));
+    }
+    ARRANGED.with(|a| *a.borrow_mut() = Some((how, kept)));
+}
+
+/// Windows 7's Undo: each window arranged put back where it was (one closed or hung since is left
+/// out).
+pub fn undo_arrange() {
+    let Some((_, kept)) = ARRANGED.with(|a| a.borrow_mut().take()) else {
+        return;
+    };
+    for (w, p) in kept {
+        let h = w as HWND;
+        // SAFETY: a structure GetWindowPlacement filled, for a window checked just before.
+        unsafe {
+            if IsWindow(h) != 0 && IsHungAppWindow(h) == 0 && SetWindowPlacement(h, &p) == 0 {
+                log("Undo (the bar's menu): a window could not be put back");
+            }
+        }
+    }
+}
+
+/// Whether every one of these windows is minimized, and there is one (Show the desktop's doing):
+/// Windows 7's bar menu then offers Show open windows.
+pub fn all_minimized(windows: &[u64]) -> bool {
+    // SAFETY: a plain query (false for a closed window).
+    !windows.is_empty() && windows.iter().all(|&w| unsafe { IsIconic(w as HWND) } != 0)
+}
+
 /// Starts another copy of a program (middle-click on its button), a Windows page or a web
 /// address (a failure is logged).
 pub fn launch(path: &str) {
     start(path);
+}
+
+/// One of Windows' own programs with Bevel95's own arguments (never text from outside Bevel95:
+/// they are logged on a failure).
+pub fn launch_with(program: &str, params: &str) {
+    let (verb, file, args) = (wide("open"), wide(program), wide(params));
+    // SAFETY: valid null-terminated strings.
+    let result = unsafe { ShellExecuteW(null_mut(), verb.as_ptr(), file.as_ptr(), args.as_ptr(), null(), SW_SHOWNORMAL) };
+    if result as usize <= 32 {
+        log(&format!("could not start {} {params} (ShellExecute error {})", crate::log::typed_kind(program), result as usize));
+    }
 }
 
 /// `launch`, telling whether Windows took it.
