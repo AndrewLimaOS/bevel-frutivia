@@ -335,7 +335,7 @@ fn launch(job: Job) -> bool {
 pub fn open(n: Available, auto: bool) {
     // The key box's buffer is overwritten by volatile writes and a fence (`wifi::wipe`), which the
     // compiler keeps, before any key is typed.
-    bevel_core::secret::set_wiper(crate::wifi::wipe);
+    bevel_core::secret::set_wiper(crate::wifi::wipe, crate::wifi::wipe_words);
     if let Some(hwnd) = kit::hwnd::<KeyHost>() {
         take_focus(hwnd);
         return;

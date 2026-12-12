@@ -149,6 +149,12 @@ pub(crate) fn wipe(bytes: &mut [u8]) {
     std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
 }
 
+/// `wipe` over words (the pixels of a line that showed a key: `secret::Secret::paint`).
+pub(crate) fn wipe_words(words: &mut [u32]) {
+    // SAFETY: the slice's own initialised words, seen as their bytes (u8 has no alignment need).
+    wipe(unsafe { std::slice::from_raw_parts_mut(words.as_mut_ptr().cast::<u8>(), std::mem::size_of_val(words)) });
+}
+
 /// One entry per network name: the connected one, else one with a saved profile, else the
 /// strongest, each kept whole with its own adapter (with two adapters, Connect and Disconnect go to
 /// the one that is connected or has the profile); the connected first, then the strongest first;
@@ -720,6 +726,10 @@ mod tests {
         // SAFETY: the same buffer, all of it initialised by the wipe.
         let all = unsafe { std::slice::from_raw_parts(at, room) };
         assert!(wide.is_empty() && all.iter().all(|&c| c == 0));
+        // The words form (a painted line's pixels): every word zero, none past the slice touched.
+        let mut words = [0xFFFF_FFFFu32; 9];
+        wipe_words(&mut words[..8]);
+        assert_eq!((words[..8].iter().all(|&w| w == 0), words[8]), (true, 0xFFFF_FFFF));
     }
 
     /// A cancel undoes on the calling thread, at once (the session's end and the bar's end cannot

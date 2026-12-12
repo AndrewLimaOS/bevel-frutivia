@@ -158,10 +158,10 @@ impl Secret {
             line.fill(Rect::new(x + caret, 0, 1, font.height), ink);
         }
         fb.blit(&line, field.x, y);
-        // The line held the key's letters when shown: cleared before it goes.
+        // The line held the key's letters when shown: overwritten before it goes, through the
+        // platform's wipe as the key's own buffer is.
         if !hidden {
-            line.pixels.fill(0);
-            std::hint::black_box(&mut line.pixels);
+            overwrite_words(&mut line.pixels);
         }
     }
 }
@@ -190,23 +190,41 @@ fn zeroed(text: String) -> Vec<u8> {
 }
 
 /// The program's way to overwrite memory that held a secret so that the compiler keeps the writes
-/// (`set_wiper`: the platform's volatile writes and fence; the core forbids `unsafe`).
-static WIPER: std::sync::OnceLock<fn(&mut [u8])> = std::sync::OnceLock::new();
+/// (`set_wiper`: the platform's volatile writes and fence; the core forbids `unsafe`), for bytes
+/// (a key's buffer) and for words (a picture's pixels that showed the key).
+struct Wipers {
+    bytes: fn(&mut [u8]),
+    words: fn(&mut [u32]),
+}
 
-/// Gives the core the platform's wipe (volatile writes, then a compiler fence), used for every
-/// secret's buffer from then on. Set once; later calls change nothing.
-pub fn set_wiper(wipe: fn(&mut [u8])) {
-    let _ = WIPER.set(wipe);
+static WIPER: std::sync::OnceLock<Wipers> = std::sync::OnceLock::new();
+
+/// Gives the core the platform's wipe (volatile writes, then a compiler fence) in its two forms,
+/// over bytes and over words (the same wipe of the words' bytes), used for every secret's buffer
+/// and every line painted with a shown key from then on. Set once; later calls change nothing.
+pub fn set_wiper(bytes: fn(&mut [u8]), words: fn(&mut [u32])) {
+    let _ = WIPER.set(Wipers { bytes, words });
 }
 
 /// Overwrites `bytes` with zeros: through the platform's wipe when it gave one (a guaranteed
 /// write), else as far as safe Rust can (the zeros seen as read: not guaranteed, the tests' case).
 fn overwrite(bytes: &mut [u8]) {
     match WIPER.get() {
-        Some(wipe) => wipe(bytes),
+        Some(w) => (w.bytes)(bytes),
         None => {
             bytes.fill(0);
             std::hint::black_box(&mut *bytes);
+        }
+    }
+}
+
+/// `overwrite` for words (pixels).
+fn overwrite_words(words: &mut [u32]) {
+    match WIPER.get() {
+        Some(w) => (w.words)(words),
+        None => {
+            words.fill(0);
+            std::hint::black_box(&mut *words);
         }
     }
 }
@@ -290,6 +308,33 @@ mod tests {
         text.clear();
         wipe(&mut text);
         assert_eq!((text.len(), text.as_ptr()), (0, at));
+    }
+
+    /// Once the platform gave its wipe, the line a shown key was painted in goes through it (as the
+    /// key's own buffer does), and is zeros after; a hidden key's line held only dots.
+    #[test]
+    fn a_shown_keys_line_goes_through_the_installed_wipe() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static WORDS: AtomicUsize = AtomicUsize::new(0);
+        static LAST_ZERO: AtomicUsize = AtomicUsize::new(0);
+        fn bytes(b: &mut [u8]) {
+            b.fill(0);
+        }
+        fn words(w: &mut [u32]) {
+            w.fill(0);
+            WORDS.fetch_add(1, Ordering::SeqCst);
+            LAST_ZERO.store(usize::from(w.iter().all(|&p| p == 0)), Ordering::SeqCst);
+        }
+        set_wiper(bytes, words);
+        let font = crate::text::tahoma_cleartype(false);
+        let mut s = Secret::new(63);
+        typed(&mut s, "made-up");
+        let mut fb = Framebuffer::new(60, 20, 0xFFFF_FFFF);
+        let before = WORDS.load(Ordering::SeqCst);
+        s.paint(&mut fb, font, Rect::new(5, 0, 50, 20), 2, false, false, 0xFF00_0000, (0xFF33_99FF, 0xFFFF_FFFF));
+        assert_eq!((WORDS.load(Ordering::SeqCst) - before, LAST_ZERO.load(Ordering::SeqCst)), (1, 1));
+        s.paint(&mut fb, font, Rect::new(5, 0, 50, 20), 2, true, false, 0xFF00_0000, (0xFF33_99FF, 0xFFFF_FFFF));
+        assert_eq!(WORDS.load(Ordering::SeqCst) - before, 1, "hidden: dots only, nothing to wipe");
     }
 
     #[test]
