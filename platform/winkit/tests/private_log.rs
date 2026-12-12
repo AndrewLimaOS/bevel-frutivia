@@ -129,6 +129,97 @@ fn private_names_in(call: &str) -> Vec<String> {
     names_used(call).into_iter().filter(|n| PRIVATE_NAMES.contains(&n.as_str())).collect()
 }
 
+/// The files of the 7 style's Aero series where a common field name holds outside text, and those
+/// names (the follow-up review of 2026-12-12): `name` and `profile` in the Wi-Fi files (a network's
+/// name, `InRange::name`; a saved profile's, `Available::profile`), `label` where a running
+/// program's button is read (`Group::label`: its window's title). Refused there in every form, as
+/// the tray-choice names are; elsewhere these words mean other things.
+const OUTSIDE_TEXT_FILES: &[(&str, &[&str])] = &[
+    ("seven_network.rs", &["name", "profile"]),
+    ("wifi.rs", &["name", "profile"]),
+    ("key_dialog.rs", &["name", "profile"]),
+    ("bar.rs", &["label"]),
+    ("jump_list.rs", &["label"]),
+    ("preview.rs", &["label"]),
+];
+
+/// The files of the Aero series that read outside text (networks, windows' titles and pictures,
+/// Jump Lists' files, the Start menu's search, the screen): a log call there may hold a helper's
+/// answer only if the helper is on `HELPERS_ALLOWED`. (bar.rs, older and long, is guarded by the
+/// patterns and names above, `label` among them.)
+const HELPER_FILES: &[&str] = &[
+    "seven_network.rs",
+    "wifi.rs",
+    "key_dialog.rs",
+    "jump_list.rs",
+    "preview.rs",
+    "peek.rs",
+    "glass.rs",
+    "destinations.rs",
+    "start_search.rs",
+    "seven_volume.rs",
+    "language.rs",
+    "account_picture.rs",
+    "tray_drag.rs",
+    "progress.rs",
+    "window_anim.rs",
+    "frame.rs",
+];
+
+/// The only helpers whose answer a log call in `HELPER_FILES` may hold: they give counts, times,
+/// Bevel95's own words or Windows' error numbers, never outside text. Any other call there is
+/// refused (a helper could hand a network's name or a title through).
+const HELPERS_ALLOWED: &[&str] = &["elapsed", "as_millis", "ms", "is_null"];
+
+/// The outside-text names a log call of `file` uses (`OUTSIDE_TEXT_FILES`).
+fn outside_names_in(file: &Path, call: &str) -> Vec<String> {
+    let Some((_, names)) = OUTSIDE_TEXT_FILES.iter().find(|(f, _)| file.file_name().and_then(|n| n.to_str()) == Some(*f)) else {
+        return Vec::new();
+    };
+    names_used(call).into_iter().filter(|n| names.contains(&n.as_str())).collect()
+}
+
+/// The functions and methods a log call calls in its arguments (an identifier followed by `(`
+/// outside its string literals), its own name left out.
+fn helpers_called(call: &str) -> Vec<String> {
+    let Some(open) = call.find('(') else { return Vec::new() };
+    let args = &call[open + 1..];
+    let mut out = Vec::new();
+    let mut word = String::new();
+    let mut in_string = false;
+    let mut chars = args.chars().peekable();
+    while let Some(c) = chars.next() {
+        if in_string {
+            if c == '\\' {
+                chars.next();
+            } else if c == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        if c.is_alphanumeric() || c == '_' {
+            word.push(c);
+            continue;
+        }
+        if c == '(' && !word.is_empty() && !word.starts_with(|c: char| c.is_ascii_digit()) {
+            out.push(word.clone());
+        }
+        word.clear();
+        if c == '"' {
+            in_string = true;
+        }
+    }
+    out
+}
+
+/// The helpers a log call of `file` calls that are not allowed (only in `HELPER_FILES`).
+fn helpers_refused_in(file: &Path, call: &str) -> Vec<String> {
+    if !file.file_name().and_then(|n| n.to_str()).is_some_and(|f| HELPER_FILES.contains(&f)) {
+        return Vec::new();
+    }
+    helpers_called(call).into_iter().filter(|h| !HELPERS_ALLOWED.contains(&h.as_str())).collect()
+}
+
 /// The tray-choice names a log call of `file` uses.
 fn tray_choice_names_in(file: &Path, call: &str) -> Vec<String> {
     if !file.file_name().and_then(|f| f.to_str()).is_some_and(|f| TRAY_CHOICE_FILES.contains(&f)) {
@@ -227,6 +318,12 @@ fn log_calls_carry_no_private_text() {
             for name in private_names_in(&call) {
                 found.push(format!("{}:{line}: a class, title, network's or profile's name or key (`{name}`) in {call}", file.display()));
             }
+            for name in outside_names_in(file, &call) {
+                found.push(format!("{}:{line}: a network's or profile's name or a window's title (`{name}`) in {call}", file.display()));
+            }
+            for helper in helpers_refused_in(file, &call) {
+                found.push(format!("{}:{line}: a helper's answer not on the allow-list (`{helper}`) in {call}", file.display()));
+            }
         }
     }
     assert!(calls > 300, "the log calls were found ({calls})");
@@ -262,6 +359,35 @@ fn a_class_or_a_networks_name_is_refused_through_a_variable() {
         let calls = log_calls(line);
         assert!(private_names_in(&calls[0].1).is_empty(), "refused: {line}");
     }
+}
+
+/// In the Aero series' files a network's name (`name`), a saved profile's (`profile`) and a
+/// window's title (`label`) are refused in every form there only, and a helper's answer is refused
+/// unless the helper is allowed; counts, times and words of the text pass.
+#[test]
+fn the_aero_series_outside_text_and_helpers_are_refused() {
+    let (network, bar, other) = (Path::new("platform/win/src/seven_network.rs"), Path::new("platform/win/src/bar.rs"), Path::new("platform/win/src/popup.rs"));
+    for (file, line) in [
+        (network, "        log(&format!(\"wi-fi: {}\", n.name));\n"),
+        (network, "        log(&format!(\"wi-fi: {name:?}\"));\n"),
+        (Path::new("platform/win/src/wifi.rs"), "        log(&format!(\"wi-fi: profile {}\", a.profile));\n"),
+        (bar, "        log(&format!(\"Jump List: {label}\"));\n"),
+        (bar, "        log(&format!(\"button {}\", g.label));\n"),
+    ] {
+        let calls = log_calls(line);
+        assert!(!outside_names_in(file, &calls[0].1).is_empty(), "not refused: {line}");
+    }
+    let calls = log_calls("        log(&format!(\"menu: {label}\"));\n");
+    assert!(outside_names_in(other, &calls[0].1).is_empty(), "another file");
+    let calls = log_calls("        log(&format!(\"wi-fi: the network's name and profile are never logged\"));\n");
+    assert!(outside_names_in(network, &calls[0].1).is_empty(), "words of the text");
+    for line in ["        log(&format!(\"wi-fi: {}\", heard(n)));\n", "        log(&format!(\"wi-fi: {}\", n.name_of()));\n"] {
+        let calls = log_calls(line);
+        assert!(!helpers_refused_in(network, &calls[0].1).is_empty(), "not refused: {line}");
+        assert!(helpers_refused_in(other, &calls[0].1).is_empty(), "another file");
+    }
+    let calls = log_calls("        log(&format!(\"wi-fi: read in {} ms (\\\"name()\\\")\", began.elapsed().as_millis()));\n");
+    assert!(helpers_refused_in(network, &calls[0].1).is_empty(), "allowed helpers, a call inside the text");
 }
 
 /// The lines found on 2026-11-21 would now be refused, however they are written; what replaced
