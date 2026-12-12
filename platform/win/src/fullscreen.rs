@@ -4,7 +4,9 @@
 //! frame, its inside must), and it is not one of Windows' own see-through or full-screen
 //! helpers. One rule is Bevel95's own: a maximized window with a title bar never counts. With
 //! Auto hide the bar reserves no space, so maximized windows cover the whole screen, and
-//! browsers that draw their own title bar fill it with their inside too.
+//! browsers that draw their own title bar fill it with their inside too. Since GitHub issue 59
+//! neither does a maximized window that does not cover the whole screen, even when Windows
+//! announced it (`bevel_core::maximized::fullscreen`, which holds the rule).
 
 use std::collections::HashSet;
 use std::ptr::null_mut;
@@ -84,7 +86,7 @@ impl Fullscreen {
         unsafe {
             can_be_fullscreen(window)
                 && on_main_screen(window)
-                && (self.reported.contains(&(window as usize)) || fills(window, screen))
+                && bevel_core::maximized::fullscreen(seen(window, self.reported.contains(&(window as usize))), edges(*screen))
         }
     }
 }
@@ -99,9 +101,9 @@ unsafe fn on_main_screen(window: HWND) -> bool {
     }
 }
 
-/// Not hidden, minimized, maximized with a title bar, or ours, and not the desktop, a taskbar,
-/// or one of Windows' own full-screen helpers (Start, search) or see-through overlays (game
-/// overlays, recorders).
+/// Not hidden, minimized or ours, and not the desktop, a taskbar, or one of Windows' own
+/// full-screen helpers (Start, search) or see-through overlays (game overlays, recorders). (A
+/// maximized window is judged by `bevel_core::maximized::fullscreen`.)
 ///
 /// # Safety
 /// Only read-only queries; any window handle.
@@ -117,9 +119,7 @@ unsafe fn can_be_fullscreen(window: HWND) -> bool {
         if process == GetCurrentProcessId() || !GetPropW(window, wide("NonRudeHWND").as_ptr()).is_null() {
             return false;
         }
-        // A maximized window with a title bar never counts, even when Windows reports it.
-        let style = GetWindowLongPtrW(window, GWL_STYLE) as u32;
-        if is_cloaked(window) || (IsZoomed(window) != 0 && style & WS_CAPTION == WS_CAPTION) {
+        if is_cloaked(window) {
             return false;
         }
         let ex = GetWindowLongPtrW(window, GWL_EXSTYLE) as u32;
@@ -137,23 +137,34 @@ unsafe fn can_be_fullscreen(window: HWND) -> bool {
     }
 }
 
-/// Whether `window` covers the whole of `screen`: a window with a frame by its inside (so a
-/// maximized window's title bar keeps it from counting), any other by its outline.
+fn edges(r: RECT) -> bevel_core::start_failure::Edges {
+    bevel_core::start_failure::Edges { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
+}
+
+/// What the rule reads of `window` (`reported`: Windows announced it): maximized or not, Windows'
+/// title bar or not, its outline, and what must cover the screen: a window with a frame by its
+/// inside (so a maximized window's title bar keeps it from counting), any other by its outline.
 ///
 /// # Safety
 /// Only read-only queries; any window handle.
-unsafe fn fills(window: HWND, screen: &RECT) -> bool {
-    // SAFETY: as above; `r` is a RECT, which is two POINTs.
+unsafe fn seen(window: HWND, reported: bool) -> bevel_core::maximized::Seen {
+    // SAFETY: as above; `inside` is a RECT, which is two POINTs.
     unsafe {
         let style = GetWindowLongPtrW(window, GWL_STYLE) as u32;
         let has = |bits: u32| style & bits == bits;
-        let mut r = RECT::default();
+        let mut outline = RECT::default();
+        GetWindowRect(window, &mut outline);
+        let mut inside = outline;
         if has(WS_CAPTION | WS_THICKFRAME) || has(WS_POPUP | WS_THICKFRAME) || has(WS_POPUP | WS_BORDER) {
-            GetClientRect(window, &mut r);
-            MapWindowPoints(window, null_mut(), (&mut r as *mut RECT).cast::<POINT>(), 2);
-        } else {
-            GetWindowRect(window, &mut r);
+            GetClientRect(window, &mut inside);
+            MapWindowPoints(window, null_mut(), (&mut inside as *mut RECT).cast::<POINT>(), 2);
         }
-        r.left <= screen.left && r.top <= screen.top && r.right >= screen.right && r.bottom >= screen.bottom
+        bevel_core::maximized::Seen {
+            zoomed: IsZoomed(window) != 0,
+            caption: has(WS_CAPTION),
+            outline: edges(outline),
+            inside: edges(inside),
+            reported,
+        }
     }
 }

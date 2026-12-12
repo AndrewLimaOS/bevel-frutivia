@@ -53,7 +53,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_LBUTTONUP, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCLBUTTONDOWN,
     WM_PAINT, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFOCUS, WM_SETICON, WM_SIZE, WM_SYSCHAR,
     WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_TIMER, WM_APPCOMMAND, WM_XBUTTONUP, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MINIMIZEBOX,
-    WS_POPUP, WS_SYSMENU,
+    WS_POPUP, WS_SYSMENU, WM_WINDOWPOSCHANGING,
 };
 
 use crate::log::{log, log_win32};
@@ -596,10 +596,15 @@ impl<H: Hosted> Host<H> {
                     let monitor = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST);
                     let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
                     if GetMonitorInfoW(monitor, &mut info) != 0 {
-                        limits.ptMaxPosition.x = info.rcWork.left - info.rcMonitor.left;
-                        limits.ptMaxPosition.y = info.rcWork.top - info.rcMonitor.top;
-                        limits.ptMaxSize.x = info.rcWork.right - info.rcWork.left;
-                        limits.ptMaxSize.y = info.rcWork.bottom - info.rcWork.top;
+                        // The work area, never the whole screen (issue 59: `bevel_core::maximized`);
+                        // `keep_maximized_in_place` has the final word.
+                        let screen = edges(info.rcMonitor);
+                        let place = bevel_core::maximized::place(screen, edges(info.rcWork));
+                        let ((x, y), (w, h)) = bevel_core::maximized::min_max(place, screen);
+                        limits.ptMaxPosition.x = x;
+                        limits.ptMaxPosition.y = y;
+                        limits.ptMaxSize.x = w;
+                        limits.ptMaxSize.y = h;
                     }
                 }
                 (Some(0), Vec::new(), false)
@@ -2012,6 +2017,12 @@ pub unsafe extern "system" fn kit_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
     if msg == WM_NCCALCSIZE && unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32 & WS_THICKFRAME != 0 {
         return 0;
     }
+    // A maximized window with a sizing frame goes exactly to its screen's work area, never the
+    // whole screen (issue 59), whatever Windows made of WM_GETMINMAXINFO; handled on as before.
+    // SAFETY: read the style of the window whose procedure Windows is calling.
+    if msg == WM_WINDOWPOSCHANGING && unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32 & WS_THICKFRAME != 0 {
+        keep_maximized_in_place(hwnd, lparam);
+    }
     // Come forward among the windows (a click, a dialog shown): the bar's Monitor Lines go back
     // above it (`on_top`; brief 102). Handled on as before.
     if msg == windows_sys::Win32::UI::WindowsAndMessaging::WM_WINDOWPOSCHANGED {
@@ -2067,6 +2078,52 @@ pub unsafe extern "system" fn kit_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
     };
     // SAFETY: default handling for everything else.
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+/// A rectangle as the core's rules take it.
+fn edges(r: RECT) -> bevel_core::start_failure::Edges {
+    bevel_core::start_failure::Edges { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
+}
+
+/// WM_WINDOWPOSCHANGING (`lparam` its WINDOWPOS) for a kit window with a sizing frame: while it is
+/// maximized, any change of its place or size puts it at `bevel_core::maximized::place` for the
+/// screen it is going to (GitHub issue 59). Windows reads WM_GETMINMAXINFO's answer as if for the
+/// main screen and adjusts it for others, and a window whose state was busy at that moment got
+/// Windows' own default (the whole screen for a window without a caption); this is the one place
+/// that decides, in the screen's own pixels. A window being restored or minimized is not maximized
+/// any more when this comes, and a change of its place among the windows alone is left as it is.
+fn keep_maximized_in_place(hwnd: HWND, lparam: LPARAM) {
+    use windows_sys::Win32::Graphics::Gdi::MonitorFromRect;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SWP_NOMOVE, SWP_NOSIZE, WINDOWPOS};
+    if lparam == 0 {
+        return;
+    }
+    // SAFETY: Windows passes a WINDOWPOS with WM_WINDOWPOSCHANGING, valid and writable during the
+    // message; plain queries of our own window and of the screens.
+    unsafe {
+        if IsZoomed(hwnd) == 0 || IsIconic(hwnd) != 0 {
+            return;
+        }
+        let pos = &mut *(lparam as *mut WINDOWPOS);
+        if pos.flags & SWP_NOMOVE != 0 && pos.flags & SWP_NOSIZE != 0 {
+            return;
+        }
+        let mut now = RECT::default();
+        GetWindowRect(hwnd, &mut now);
+        let (x, y) = if pos.flags & SWP_NOMOVE != 0 { (now.left, now.top) } else { (pos.x, pos.y) };
+        let (w, h) = if pos.flags & SWP_NOSIZE != 0 { (now.right - now.left, now.bottom - now.top) } else { (pos.cx, pos.cy) };
+        let going = RECT { left: x, top: y, right: x + w.max(1), bottom: y + h.max(1) };
+        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if GetMonitorInfoW(MonitorFromRect(&going, MONITOR_DEFAULTTONEAREST), &mut info) == 0 {
+            return;
+        }
+        let place = bevel_core::maximized::place(edges(info.rcMonitor), edges(info.rcWork));
+        pos.x = place.left;
+        pos.y = place.top;
+        pos.cx = place.width();
+        pos.cy = place.height();
+        pos.flags &= !(SWP_NOMOVE | SWP_NOSIZE);
+    }
 }
 
 /// Whether `hwnd` is a window of this class (any program's).
