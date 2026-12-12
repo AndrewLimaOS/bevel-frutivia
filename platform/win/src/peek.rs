@@ -40,7 +40,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, EnumWindows, GW_HWNDNEXT, GWL_EXSTYLE, GWL_STYLE, GetTopWindow, GetWindow, GetWindowLongPtrW,
     HWND_TOPMOST, GetWindowRect, IsIconic, IsWindow, IsZoomed, IsWindowVisible, KillTimer, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE,
     SWP_NOSIZE, SetTimer, SetWindowPos, ShowWindow, WS_DLGFRAME, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, WS_THICKFRAME, PostMessageW, WM_APP,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, WS_THICKFRAME, PostMessageW,
 };
 
 use crate::log::{log, log_win32};
@@ -78,6 +78,9 @@ struct State {
     fading: HWND,
     began: Option<Instant>,
     fallback: usize,
+    /// When the read in `asked` was asked, and the windows in sight then (the peek's).
+    asked_at: Option<Instant>,
+    seen: Vec<usize>,
 }
 
 /// A peek read on the glass's thread: the screen before, the cover (the desktop and the sheets).
@@ -88,8 +91,12 @@ struct Read {
 }
 
 /// The glass's thread's word to the bar: a peek's read is done (`arrived`). It only shows what the
-/// bar asked for, so it keeps a number (`bar::WM_PICTURES_ARRIVED`'s kind).
-pub const WM_PEEK_READ: u32 = WM_APP + 63;
+/// bar asked for, so it keeps a number (`bar::WM_PICTURES_ARRIVED`'s kind). Registered by its name,
+/// as the bar's other private messages are.
+pub static WM_PEEK_READ: crate::util::Private = crate::util::Private::new("Bevel95.Bar.PeekRead");
+/// A read that comes back later than this after it was asked is not shown: the bar's thread was
+/// held meanwhile, and what it read is no longer what the screen shows.
+const STALE_MS: u128 = 1500;
 /// The number of the last read asked, and the read done with its number (None: it failed).
 static ASKS: AtomicU32 = AtomicU32::new(0);
 static DONE: Mutex<Option<(u32, Option<Read>)>> = Mutex::new(None);
@@ -109,6 +116,8 @@ thread_local! {
             fading: null_mut(),
             began: None,
             fallback: 0,
+            asked_at: None,
+            seen: Vec::new(),
         })
     };
 }
@@ -172,6 +181,18 @@ pub fn check() {
         _ => false,
     };
     if STATE.with_borrow(|s| gone(s.pending) || gone(s.asked.map(|a| a.1)) || gone(s.shown)) {
+        end();
+        return;
+    }
+    // A window that appeared since the peek was read (a program's new window, a message box) ends
+    // it: the cover would hide it, or show it over glass it was not read under.
+    let Some(t) = STATE.with_borrow(|s| s.shown) else { return };
+    let shown = match t {
+        Target::Window(w) => w,
+        Target::Desktop => null_mut(),
+    };
+    let seen = STATE.with_borrow(|s| s.seen.clone());
+    if hidden_windows(shown, &kept()).iter().any(|&w| !seen.contains(&(w as usize))) {
         end();
     }
 }
@@ -245,7 +266,13 @@ fn ask(t: Target) {
     let sheets: Vec<Sheet> =
         hidden.iter().filter(|k| framed(k.0)).filter_map(|&(w, rect)| rect.map(|rect| Sheet { rect, active: w == active, maximized: is_zoomed(w) })).collect();
     let n = ASKS.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
-    STATE.with_borrow_mut(|s| s.asked = Some((n, t)));
+    // Every window in sight now: one that appears later ends the peek (`check`).
+    let seen: Vec<usize> = hidden.iter().map(|k| k.0 as usize).chain(shown.map(|w| w as usize)).collect();
+    STATE.with_borrow_mut(|s| {
+        s.asked = Some((n, t));
+        s.asked_at = Some(Instant::now());
+        s.seen = seen;
+    });
     let (bar, began, what) = (bar() as usize, Instant::now(), if shown.is_none() { "the desktop" } else { "a window" });
     crate::glass::later(move || {
         // Asked again since: this read is not wanted.
@@ -265,7 +292,7 @@ fn ask(t: Target) {
         log(&format!("Aero Peek: {what}: {how}, read in {} ms", began.elapsed().as_millis()));
         *DONE.lock().unwrap_or_else(|e| e.into_inner()) = Some((n, read));
         // SAFETY: posting to the bar's window from any thread.
-        unsafe { PostMessageW(bar as HWND, WM_PEEK_READ, 0, 0) };
+        unsafe { PostMessageW(bar as HWND, WM_PEEK_READ.id(), 0, 0) };
     });
 }
 
@@ -273,12 +300,20 @@ fn ask(t: Target) {
 /// screen fading from how it was.
 pub fn arrived() {
     let Some((n, read)) = DONE.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
-    let Some(t) = STATE.with_borrow_mut(|s| s.asked.filter(|a| a.0 == n).map(|a| {
+    let Some((t, asked_at)) = STATE.with_borrow_mut(|s| s.asked.filter(|a| a.0 == n).map(|a| {
         s.asked = None;
-        a.1
+        (a.1, s.asked_at.take())
     })) else {
         return;
     };
+    // Late (the bar's thread was held), or the window peeked at went meanwhile: nothing shown.
+    let late = asked_at.is_none_or(|at| at.elapsed().as_millis() > STALE_MS);
+    // SAFETY: plain queries that accept any handle.
+    let gone = matches!(t, Target::Window(w) if unsafe { IsWindow(w) == 0 || IsWindowVisible(w) == 0 });
+    if late || gone {
+        log(if late { "Aero Peek: a read came too late and was not shown" } else { "Aero Peek: the window went before its peek showed" });
+        return;
+    }
     let (picture, cover) = (window(true), window(false));
     let shown = read.filter(|r| r.area == monitor_of(bar())).filter(|r| {
         crate::layered::present(picture, r.area, &r.before, &vec![255; r.before.pixels.len()])

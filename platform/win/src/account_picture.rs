@@ -33,10 +33,15 @@ static READING: AtomicBool = AtomicBool::new(false);
 /// Start menu opening.
 pub fn get() -> Option<Arc<Icon>> {
     if !READING.swap(true, Ordering::SeqCst) {
-        std::thread::spawn(|| {
+        // Through the workers' helper (a panic there ends the program the panic rule's way).
+        let spawned = bevel_winkit::worker::spawn("account picture", || {
             refresh();
             READING.store(false, Ordering::SeqCst);
         });
+        if let Err(e) = spawned {
+            crate::log::log(&format!("account picture: the thread could not start ({e})"));
+            READING.store(false, Ordering::SeqCst);
+        }
     }
     LAST.lock().ok()?.as_ref().and_then(|(.., icon)| icon.clone())
 }

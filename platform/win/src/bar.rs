@@ -4373,9 +4373,12 @@ fn fit_maximized(work: RECT, fullscreen: bool) {
             log(&format!("a maximized window ended at row {} of a work area to row {}: fitted again (time {n})", frame.bottom, work.bottom));
         }
         // SAFETY: another program's window, moved without waiting for it (it may be busy).
-        unsafe {
+        let moved = unsafe {
             SetWindowPos(h, null_mut(), rect.left, rect.top, rect_w(&rect), rect_h(&rect) + rows, SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS)
         };
+        if moved == 0 && (n <= 5 || n.is_multiple_of(100)) {
+            crate::log::log_win32("SetWindowPos(a maximized window fitted again)");
+        }
     }
 }
 
@@ -5901,7 +5904,7 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
             crate::peek::fade_step();
             return 0;
         }
-        crate::peek::WM_PEEK_READ => {
+        m if m == crate::peek::WM_PEEK_READ.id() => {
             crate::peek::arrived();
             return 0;
         }
