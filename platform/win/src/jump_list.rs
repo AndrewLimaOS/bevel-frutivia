@@ -137,6 +137,8 @@ struct Place {
 /// What the reading thread found of program files (`described`): whether the path is a file, and
 /// its description.
 static FILES: Mutex<Vec<(String, bool, Option<String>)>> = Mutex::new(Vec::new());
+/// The most program files `FILES` keeps.
+const FILES_MOST: usize = 64;
 
 /// `p` as the reading thread found its program file: not a file (nothing to pin), or named by its
 /// description (`window_list::file_description`) when it is not pinned.
@@ -181,7 +183,12 @@ fn places_now(program: &Program) -> Vec<Place> {
             if let Some(file) = program.file.clone().filter(|f| !FILES.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|k| k.0 == *f)) {
                 let is_file = std::path::Path::new(&file).is_file();
                 let description = is_file.then(|| window_list::file_description(&file)).flatten();
-                FILES.lock().unwrap_or_else(|e| e.into_inner()).push((file, is_file, description));
+                let mut files = FILES.lock().unwrap_or_else(|e| e.into_inner());
+                // At most `FILES_MOST` kept: the oldest goes (read again if asked again).
+                if files.len() >= FILES_MOST {
+                    files.remove(0);
+                }
+                files.push((file, is_file, description));
                 named = true;
             }
             // SAFETY: paired on this thread; a single-threaded apartment for the shell's items.
@@ -861,6 +868,8 @@ fn choose(i: usize) {
             (Some(link), ..) => launch_link(link.clone()),
             // shortcut: a recorded item opens in the program itself, given as its argument (Windows
             // asks the program's registered verb); upgrade if a program takes its files otherwise.
+            // A recorded path holding a quote is refused: it could end the argument and add others.
+            (None, false, Some(_)) if places[k].parsing.contains('"') => crate::log::log("jump list: a recorded item with a quote in its path was not opened"),
             (None, false, Some(file)) => {
                 let (file, item) = (file.clone(), places[k].parsing.clone());
                 off_bar("jump list item", move || {
@@ -1016,40 +1025,8 @@ mod tests {
         assert!(read.iter().all(|p| !p.name.is_empty() && !p.parsing.is_empty() && p.icon.is_some()));
     }
 
-    /// "pintohome" pins a scratch folder and then unpins it, Quick access as it was after
-    /// (`cargo test -p bevel95 pin_twice -- --ignored --nocapture`; changes Quick access for a moment).
-    #[test]
-    #[ignore]
-    fn pin_twice_puts_quick_access_back() {
-        let dir = std::env::temp_dir().join("bevel95-pin-test");
-        std::fs::create_dir_all(&dir).unwrap();
-        let parsing = dir.to_string_lossy().into_owned();
-        let read = || {
-            // SAFETY: paired on this thread.
-            unsafe {
-                CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32);
-                let read = read_places();
-                CoUninitialize();
-                read
-            }
-        };
-        let pinned = |r: &[Place]| r.iter().any(|p| p.pin == Some(true) && p.parsing.eq_ignore_ascii_case(&parsing));
-        let count = |r: &[Place]| r.iter().filter(|p| p.pin == Some(true)).count();
-        let before = read();
-        let pin = |what: &str| {
-            let explorer = Program { name: "Windows Explorer".into(), icon: None, start: "explorer.exe".into(), file: Some(r"C:\Windows\explorer.exe".into()), pinned: None, windows: Vec::new(), slot: Rect::new(0, 0, 0, 0) };
-            toggle_pin(parsing.clone(), explorer);
-            std::thread::sleep(std::time::Duration::from_millis(2500));
-            let now = read();
-            println!("after {what}: {} pinned", count(&now));
-            now
-        };
-        let once = pin("the first");
-        let twice = pin("the second");
-        let _ = std::fs::remove_dir(&dir);
-        assert!(!pinned(&before) && pinned(&once) && !pinned(&twice));
-        assert_eq!(count(&twice), count(&before));
-    }
+    // (The ignored test that pinned and unpinned a scratch folder in the person's real Quick access
+    // is gone: no test changes the person's Quick access, even for a moment.)
 
     /// The entries Windows 7 gives a program: its name, Pin or Unpin, Close window or Close all
     /// windows while it has windows; a window with no program file cannot be pinned.
