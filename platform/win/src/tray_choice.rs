@@ -271,7 +271,18 @@ fn change(changes: &[(Identity, String, Choice)], order: Option<&[Identity]>) ->
     saved
 }
 
-/// An icon dragged in Windows 7's notification area (GitHub issue 13): the icon with `key` (one of
+/// The icon with `key` (one of other programs, now present) set to `choice`: Windows 7 Basic's
+/// dragging between the bar and the box (GitHub issue 13), as before Aero came. Windows' volume icon
+/// is not among them.
+pub fn set_for_key(key: crate::tray::Key, choice: Choice) -> bool {
+    let Some(who) = crate::tray::shown().iter().find(|i| i.key() == key && !i.is_volume()).and_then(identity) else {
+        return false;
+    };
+    let name = name_of(&who.program);
+    set(&[(who, name, choice)])
+}
+
+/// Under Aero, an icon dragged in Windows 7's notification area (GitHub issue 13): the icon with `key` (one of
 /// other programs, now present) set to `choice` if it went between the bar and the box, and the
 /// icons in `order` (the bar's, then the box's) remembered in that order. Windows' volume icon and
 /// Bevel95's own icons too, as Windows 7's system icons.

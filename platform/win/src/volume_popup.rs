@@ -67,8 +67,9 @@ fn with_open<R>(f: impl FnOnce(&mut Open) -> R) -> Option<R> {
 /// it (`volume::place`).
 pub fn open(owner: HWND, at: POINT) {
     close(false);
-    // Under the 7 style, Windows 7's flyout instead.
-    if crate::seven_volume::open(owner) {
+    // Under Aero, Windows 7's flyout instead (Windows 7 Basic keeps this quicker volume control, as
+    // before Aero came).
+    if crate::aero_only::seven_speaker_and_network(crate::bar::aero_now()) && crate::seven_volume::open(owner) {
         return;
     }
     let Some(volume) = audio::Volume::open() else {

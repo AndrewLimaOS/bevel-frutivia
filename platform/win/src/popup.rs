@@ -247,8 +247,9 @@ pub fn open(bar: HWND, x: i32, y: i32, clock: bool) {
     // A newer version known (brief 125): its entry first, in bold. The menu keeps what it was
     // opened with, so a check answering meanwhile never shifts what an entry does.
     let newer = crate::update_check::newer().is_some();
+    // Windows 7's own entries under Aero only (Windows 7 Basic: main's bar menu).
     let seven = with_app(|app| {
-        (app.bar_style == bevel_core::theme::BarStyle::Seven).then(|| {
+        crate::aero_only::seven_bar_menu(app.aero_glass()).then(|| {
             let windows: Vec<u64> = app.groups.iter().flat_map(|g| g.windows.iter().copied()).collect();
             bar_menu::Seven { undo: window_list::arranged(), desktop_shown: window_list::all_minimized(&windows) }
         })
@@ -418,10 +419,11 @@ pub fn open_task_menu(bar: HWND, index: usize, x: i32, y: i32) {
 
 /// Opens the speaker's right-click menu for a click at screen point (x, y).
 pub fn open_speaker_menu(bar: HWND, x: i32, y: i32) {
-    let Some((era, style)) = with_app(|app| (app.era, app.bar_style)) else {
+    let Some((era, aero)) = with_app(|app| (app.era, app.aero_glass())) else {
         return;
     };
-    if style == bevel_core::theme::BarStyle::Seven {
+    // Windows 7's own speaker menu under Aero only (Windows 7 Basic: main's).
+    if crate::aero_only::seven_speaker_and_network(aero) {
         open_root(bar, Kind::SevenSpeaker, volume::seven_speaker_menu(), MenuStyle::Popup, At::Point(x, y));
         return;
     }
@@ -433,10 +435,11 @@ pub fn open_speaker_menu(bar: HWND, x: i32, y: i32) {
 /// screen point (x, y). The battery's opens where that look's speaker menu does (the same
 /// program drew both: SYSTRAY.EXE, 2000's STOBJECT.DLL); the network's at the pointer.
 pub fn open_status_menu(bar: HWND, network: bool, x: i32, y: i32) {
-    let Some((era, style)) = with_app(|app| (app.era, app.bar_style)) else {
+    let Some((era, aero)) = with_app(|app| (app.era, app.aero_glass())) else {
         return;
     };
-    if network && style == bevel_core::theme::BarStyle::Seven {
+    // Windows 7's own network menu under Aero only (Windows 7 Basic: main's).
+    if network && crate::aero_only::seven_speaker_and_network(aero) {
         open_root(bar, Kind::SevenNetwork, bevel_core::status::seven_network_menu(), MenuStyle::Popup, At::Point(x, y));
         return;
     }

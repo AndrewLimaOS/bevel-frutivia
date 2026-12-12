@@ -21,6 +21,7 @@
 
 mod about_window;
 mod add_shortcut;
+mod aero_only;
 mod appbar;
 mod apps;
 mod appwiz_window;

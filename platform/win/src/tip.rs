@@ -53,9 +53,9 @@ pub fn show_quick_launch(owner: HWND, text: &str, pointer: POINT, tool: Rect) {
     });
 }
 
-/// Shows one of Windows 7's bar tooltips (Start, a pinned program, Show desktop, the hidden icons'
-/// arrow, a button under Basic), a row lower than the clock's: its bottom edge on `tool`'s top,
-/// at the pointer's x, or `centred` over `tool` (a program's button). The Windows 7 VM, 2026-12-10.
+/// Shows one of Windows 7's bar tooltips under Aero (Start, a pinned program, Show desktop, the
+/// hidden icons' arrow), a row lower than the clock's: its bottom edge on `tool`'s top, at the
+/// pointer's x, or `centred` over `tool` (a pinned program's slot). The Windows 7 VM, 2026-12-10.
 pub fn show_seven(owner: HWND, text: &str, pointer: POINT, tool: Rect, centred: bool) {
     show_placed(owner, text, true, &|w, h, screen, work, _, _, scale| {
         let at = if centred { POINT { x: tool.x + (tool.w - w) / 2, y: pointer.y } } else { pointer };
@@ -129,7 +129,8 @@ fn show_placed(owner: HWND, text: &str, bar_tip: bool, place: &Placer) {
         let m = app.monitor;
         let screen = Rect::new(m.left, m.top, rect_w(&m), rect_h(&m));
         let work = Rect::new(m.left, m.top, rect_w(&m), app.bar_top_on_screen() - m.top);
-        (pic, coverage, screen, work, app.era, app.bar_top_on_screen(), app.scale, app.seven_menu_dpi().is_some())
+        // Windows 7's fade in: under Aero only (Windows 7 Basic's tooltips show at once, as before).
+        (pic, coverage, screen, work, app.era, app.bar_top_on_screen(), app.scale, app.aero_glass())
     }) else {
         return;
     };

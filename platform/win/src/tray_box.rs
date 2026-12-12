@@ -195,6 +195,7 @@ fn in_layout(o: &Open, x: i32, y: i32) -> (i32, i32) {
 /// Closes the box (if open; returns whether it was). With `give_back_focus`, the window that had
 /// the focus before gets it back (after Esc; not after a press elsewhere).
 pub fn close(give_back_focus: bool) -> bool {
+    forget_drag();
     let Some(open) = OPEN.with(|cell| cell.try_borrow_mut().ok().and_then(|mut o| o.take())) else {
         return false;
     };
@@ -343,8 +344,17 @@ fn press(x: i32, y: i32, button: Button, at: POINT) {
     };
     crate::bar::box_press();
     with_open(|o| o.pressed = Some((key, button)));
-    // Held with the left button it may be dragged (`tray_drag`): its program hears of the press
-    // only at the release.
+    // Windows 7 Basic, as before Aero came: its program hears of the press at once, and an icon
+    // held with the left button may be let go over the bar's notification area (`take_drag`).
+    if !crate::aero_only::icons_dragged(crate::bar::aero_now()) {
+        if button == Button::Left {
+            DRAGGED.with(|d| d.set(Some(key)));
+        }
+        tray::mouse_down(key, button, at);
+        return;
+    }
+    // Under Aero, held with the left button it may be dragged (`tray_drag`): its program hears of
+    // the press only at the release.
     if button == Button::Left
         && let Some((hwnd, (_, icons))) = with_open(|o| o.hwnd).zip(icons_on_screen())
         && let Some(&(_, icon)) = icons.iter().find(|(k, _)| *k == key)
@@ -361,19 +371,43 @@ fn press(x: i32, y: i32, button: Button, at: POINT) {
 /// A button came up at (x, y): if it went down on an icon and the pointer is still on that icon,
 /// its program hears of it (`tray::mouse_up`), as on the bar.
 fn release(x: i32, y: i32, button: Button, at: POINT) {
+    if button == Button::Left {
+        forget_drag();
+    }
     let Some((key, _)) = with_open(|o| o.pressed.take_if(|p| p.1 == button)).flatten() else {
         return;
     };
     if key_at(x, y) == Some(key) {
-        if crate::bar::own_click(key, button) {
-            close(false);
-            return;
-        }
-        if crate::tray_drag::take_held(key) {
-            tray::mouse_down(key, button, at);
+        // Under Aero Bevel95's own icons and Windows' volume icon may be in the box (dragged there),
+        // and a press held for a drag is told now. Basic's box holds other programs' icons only.
+        if crate::aero_only::icons_dragged(crate::bar::aero_now()) {
+            if crate::bar::own_click(key, button) {
+                close(false);
+                return;
+            }
+            if crate::tray_drag::take_held(key) {
+                tray::mouse_down(key, button, at);
+            }
         }
         tray::mouse_up(key, button, at);
     }
+}
+
+thread_local! {
+    /// Windows 7 Basic: an icon of the box held with the left button (GitHub issue 13): let go over
+    /// the bar's notification area it is dragged out of the box onto the bar (`take_drag`).
+    static DRAGGED: std::cell::Cell<Option<Key>> = const { std::cell::Cell::new(None) };
+}
+
+/// The icon held in the box, if the left button that went down on it has not come up in the box
+/// (the bar asks at a release over it; the press on the bar forgets it).
+pub fn take_drag() -> Option<Key> {
+    DRAGGED.with(|d| d.take())
+}
+
+/// The press on the bar: an icon held in the box earlier is no longer being dragged.
+pub fn forget_drag() {
+    DRAGGED.with(|d| d.set(None));
 }
 
 fn mouse_move(hwnd: HWND, x: i32, y: i32) {
@@ -400,6 +434,10 @@ fn hover_part(o: &Open) -> Option<PointerPart> {
 /// Moves the cells' fades on (`started`: the pointer just came or went) and repaints; the timer
 /// runs while one still moves.
 fn glow_step(hwnd: HWND, started: bool) {
+    // Windows 7 Basic's box, as before Aero came: its cells never light.
+    if !crate::aero_only::box_cells_lit(crate::bar::aero_now()) {
+        return;
+    }
     let moving = with_open(|o| {
         let ms = if started { 0.0 } else { o.glow_at.elapsed().as_secs_f32() * 1000.0 };
         o.glow_at = Instant::now();
@@ -427,8 +465,11 @@ fn repaint(hwnd: HWND) {
 }
 
 /// The cells' states now (as the bar's icons'), the one held with the left button pressed while
-/// the pointer is on it.
-fn cell_boxes(o: &Open) -> Vec<(bevel_core::seven::Press, u8)> {
+/// the pointer is on it; `lit` false (Windows 7 Basic): every cell plain, as before Aero came.
+fn cell_boxes(o: &Open, lit: bool) -> Vec<(bevel_core::seven::Press, u8)> {
+    if !lit {
+        return bevel_core::seven_bar::tray_boxes(o.keys.len(), None, false, &[]);
+    }
     let down = o.pressed.is_some_and(|(k, b)| b == Button::Left && o.hover == Some(k));
     bevel_core::seven_bar::tray_boxes(o.keys.len(), hover_part(o), down, &o.glow)
 }
@@ -439,7 +480,7 @@ fn present() {
     let picture = with_open(|o| {
         let a = o.aero.as_ref()?;
         let at = shadowed(o.rect);
-        let boxes = cell_boxes(o);
+        let boxes = cell_boxes(o, true);
         let draw = |fb: &mut Framebuffer| {
             let on_screen = (o.rect.x - a.monitor.x, o.rect.y - a.monitor.y);
             overflow::paint_aero(fb, a.dpi, &o.layout, &a.glass, on_screen, (a.monitor.w, a.monitor.h), &o.icons, &boxes);
@@ -459,12 +500,13 @@ fn paint(hwnd: HWND) {
     let mut ps = PAINTSTRUCT::default();
     // SAFETY: paired BeginPaint/EndPaint on our own window.
     let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
+    let lit = crate::aero_only::box_cells_lit(crate::bar::aero_now());
     with_open(|o| {
         if o.aero.is_some() {
             return;
         }
         let mut fb = Framebuffer::new(o.layout.width, o.layout.height, 0);
-        let boxes = cell_boxes(o);
+        let boxes = cell_boxes(o, lit);
         overflow::paint(&mut fb, &o.layout, &o.icons, &boxes);
         let big = o.factor.enlarge(&fb);
         blit(hdc, &big, big.width);
@@ -627,22 +669,24 @@ mod tests {
         });
         let at = POINT { x: 860, y: 700 };
         let heard = || HEARD.with(|h| std::mem::take(&mut *h.borrow_mut()));
-        // A click on the second icon: its number, the press, then the release, both at the release
-        // (as Windows 7: the press could have become a drag), as `box_proc` lets it go.
+        // Windows 7 Basic (no bar here: not Aero), as before Aero came. A click on the second icon:
+        // its number, the press at the press, then the release.
         super::press(second.x + 3, second.y + 3, Button::Left, at);
-        assert!(heard().is_empty());
-        assert!(!crate::tray_drag::release(at));
+        assert_eq!(heard(), [(CALLBACK, 2, WM_LBUTTONDOWN as LPARAM)]);
+        // Held: let go over the bar it would come out of the box (`take_drag`); let go in the box,
+        // not.
+        assert_eq!(super::DRAGGED.with(|d| d.get()), Some((hwnd as isize, 2)));
         super::release(second.x + 5, second.y + 5, Button::Left, at);
-        assert_eq!(heard(), [(CALLBACK, 2, WM_LBUTTONDOWN as LPARAM), (CALLBACK, 2, WM_LBUTTONUP as LPARAM)]);
+        assert_eq!(heard(), [(CALLBACK, 2, WM_LBUTTONUP as LPARAM)]);
+        assert_eq!(super::take_drag(), None);
         // The right button on the first.
         super::press(first.x, first.y, Button::Right, at);
         super::release(first.x, first.y, Button::Right, at);
         assert_eq!(heard(), [(CALLBACK, 1, WM_RBUTTONDOWN as LPARAM), (CALLBACK, 1, WM_RBUTTONUP as LPARAM)]);
-        // Pressed on the first, let go over the second: nothing.
+        // Pressed on the first, let go over the second: the press only.
         super::press(first.x, first.y, Button::Left, at);
-        assert!(!crate::tray_drag::release(at));
         super::release(second.x, second.y, Button::Left, at);
-        assert!(heard().is_empty());
+        assert_eq!(heard().len(), 1);
         // On the face (the frame's corner): nothing.
         super::press(1, 1, Button::Left, at);
         super::release(1, 1, Button::Left, at);
