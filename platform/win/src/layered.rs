@@ -8,6 +8,7 @@
 use std::ptr::null_mut;
 
 use bevel_core::fb::{self, Framebuffer, Rect};
+use bevel_core::scale::Scale;
 use windows_sys::Win32::Foundation::{HWND, POINT, SIZE};
 use windows_sys::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, CreateCompatibleDC, CreateDIBSection,
@@ -27,6 +28,31 @@ pub fn coverage_of(width: i32, height: i32, paint: impl Fn(&mut Framebuffer)) ->
     let mut white = Framebuffer::new(width, height, 0xFFFF_FFFF);
     paint(&mut white);
     fb::coverage(&black, &white)
+}
+
+/// A layered window's picture made at its 1x pixels (`over_black`, with the see-through shares
+/// `coverage`) enlarged by `factor` for the screen (Windows 7's menus and flyouts on glass above
+/// size 2): whole factors in blocks, between them the even way, the shares alike (over black the
+/// colours are already times their share, so both enlarge the same way). At 1x as given.
+pub fn enlarged(factor: Scale, over_black: &Framebuffer, coverage: &[u8]) -> (Framebuffer, Vec<u8>) {
+    if factor.quarters() == 4 {
+        return (over_black.clone(), coverage.to_vec());
+    }
+    let big = factor.enlarge_premultiplied(over_black);
+    let shares = Framebuffer {
+        width: over_black.width,
+        height: over_black.height,
+        pixels: (0..(over_black.width * over_black.height).max(0) as usize).map(|i| 0xFF00_0000 | (u32::from(coverage.get(i).copied().unwrap_or(0)) * 0x01_0101)).collect(),
+    };
+    let big_shares = factor.enlarge_premultiplied(&shares).pixels.iter().map(|p| (p & 255) as u8).collect();
+    (big, big_shares)
+}
+
+/// A layered window with DWM's shadow (`flyout::SHADOW`, in its 1x pixels) round its face at `r`
+/// (screen pixels), its picture enlarged by `factor`.
+pub fn shadowed(r: Rect, factor: Scale) -> Rect {
+    let [left, top, right, bottom] = bevel_core::seven::flyout::SHADOW.map(|s| factor.len(s));
+    Rect::new(r.x - left, r.y - top, r.w + left + right, r.h + top + bottom)
 }
 
 /// Gives the layered window `hwnd` the picture `over_black` (painted over black) with the

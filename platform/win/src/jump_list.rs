@@ -600,13 +600,17 @@ fn build(owner: HWND, program: Program, places: Vec<Place>, previous: HWND, moti
     let listed: Vec<jump::Listed> = places.iter().map(|p| (p.title.as_str(), p.name.as_str(), p.pin)).collect();
     let centre = program.slot.x + program.slot.w / 2;
     // The glass is asked once the window is made (`WM_GLASS` brings it); the opaque colour first.
+    // Above size 2 the list on glass is drawn at its 1x pixels, its glass read at them, and enlarged
+    // by the factor as the Basic list is (`picture`).
     let aero_place = aero.then(|| jump::layout_with(dpi, &listed, &texts, flyout::border(dpi))).map(|l| {
-        let (x, y) = overflow::place(centre, bar_top - overflow::aero_gap(dpi), l.width, l.height, screen);
-        let rect = Rect::new(x, y, l.width, l.height);
-        (l, rect, Framebuffer::new(rect.w, rect.h, color.opaque()))
+        let (w, h) = (factor.len(l.width), factor.len(l.height));
+        let (x, y) = overflow::place(centre, bar_top - factor.len(overflow::aero_gap(dpi)), w, h, screen);
+        let rect = Rect::new(x, y, w, h);
+        let glass = Framebuffer::new(l.width, l.height, color.opaque());
+        (l, rect, glass)
     });
     let (layout, rect, aero, factor) = match aero_place {
-        Some((l, rect, glass)) => (l, rect, Some((glass, screen)), Scale::ONE),
+        Some((l, rect, glass)) => (l, rect, Some((glass, screen)), factor),
         None => {
             let l = jump::layout_with(dpi, &listed, &texts, 1);
             let (w, h) = (factor.len(l.width), factor.len(l.height));
@@ -615,7 +619,7 @@ fn build(owner: HWND, program: Program, places: Vec<Place>, previous: HWND, moti
         }
     };
     let lines = lines_of(&layout);
-    let at = window_rect(rect, aero.is_some());
+    let at = window_rect(rect, aero.is_some(), factor);
     let class = wide(JUMP_CLASS);
     // SAFETY: a registered class; owned by the bar so it stays above it.
     let hwnd = unsafe {
@@ -641,7 +645,7 @@ fn build(owner: HWND, program: Program, places: Vec<Place>, previous: HWND, moti
     crate::glass::leave_out(hwnd);
     LIST.store(hwnd as usize, Ordering::SeqCst);
     let aero = aero.map(|(opaque, screen)| {
-        let asked = crate::glass::glass_over(BAR_HWND.load(Ordering::SeqCst) as HWND, hwnd, WM_GLASS, rect, &monitor, color, clear);
+        let asked = crate::glass::glass_over(BAR_HWND.load(Ordering::SeqCst) as HWND, hwnd, WM_GLASS, rect, &monitor, color, clear, factor);
         (asked.map_or(opaque, |(g, _)| g), screen)
     });
     let shown = motion.map_or(1.0, |(opening, at)| jump::shown(opening, at.elapsed().as_secs_f32() * 1000.0));
@@ -691,13 +695,13 @@ fn entry_icon(entry: Entry, n: i32) -> Option<Icon> {
     Some(bevel_core::style_pictures::seven_jump(which, n))
 }
 
-/// The layered window of a list at `rect`: under Aero DWM's shadow round it.
-fn window_rect(rect: Rect, aero: bool) -> Rect {
+/// The layered window of a list at `rect`: under Aero DWM's shadow round it (enlarged by `factor`
+/// with the list).
+fn window_rect(rect: Rect, aero: bool, factor: Scale) -> Rect {
     if !aero {
         return rect;
     }
-    let [left, top, right, bottom] = flyout::SHADOW;
-    Rect::new(rect.x - left, rect.y - top, rect.w + left + right, rect.h + top + bottom)
+    crate::layered::shadowed(rect, factor)
 }
 
 /// The list closes as Windows 7's: it fades out as it sinks (a press elsewhere, Esc, an entry
@@ -726,7 +730,7 @@ fn glass_arrived() {
     let resting = with_open(|o| {
         let (_, screen) = o.aero.as_ref()?;
         let screen = *screen;
-        let (g, true) = crate::glass::glass_over(BAR_HWND.load(Ordering::SeqCst) as HWND, o.hwnd, WM_GLASS, o.rect, &monitor, color, clear)? else { return None };
+        let (g, true) = crate::glass::glass_over(BAR_HWND.load(Ordering::SeqCst) as HWND, o.hwnd, WM_GLASS, o.rect, &monitor, color, clear, o.factor)? else { return None };
         o.aero = Some((g, screen));
         o.picture = None;
         Some(o.motion.is_none())
@@ -775,28 +779,31 @@ fn step(hwnd: HWND) {
 /// Gives the list its picture at `alpha`, where it stands now (`Open::sunk` below its place).
 fn present(alpha: u8) {
     with_open(|o| {
-        let at = window_rect(o.rect, o.aero.is_some());
+        let at = window_rect(o.rect, o.aero.is_some(), o.factor);
         if o.picture.is_none() {
-            o.picture = Some(picture(o, at));
+            o.picture = Some(picture(o));
         }
         let Some((over_black, coverage)) = &o.picture else { return };
-        crate::layered::present_faded(o.hwnd, Rect::new(at.x, at.y + o.sunk, at.w, at.h), over_black, coverage, alpha);
+        crate::layered::present_faded(o.hwnd, Rect::new(at.x, at.y + o.sunk, over_black.width, over_black.height), over_black, coverage, alpha);
     });
 }
 
 /// The list's picture over black and its coverage: under Aero DWM's frame and shadow round the face
-/// (`layered::coverage_of`), under Basic the face enlarged by the factor, wholly the window's.
-fn picture(o: &Open, at: Rect) -> (Framebuffer, Vec<u8>) {
+/// (`layered::coverage_of`), at its 1x pixels and enlarged by the factor (above size 2), under Basic
+/// the face enlarged by the factor, wholly the window's.
+fn picture(o: &Open) -> (Framebuffer, Vec<u8>) {
     match &o.aero {
         Some((glass, screen)) => {
+            let f = o.factor;
+            let small = window_rect(Rect::new(0, 0, o.layout.width, o.layout.height), true, Scale::ONE);
             let draw = |fb: &mut Framebuffer| {
-                let on_screen = (o.rect.x - screen.x, o.rect.y - screen.y);
-                jump::paint_aero(fb, &o.layout, &o.lines, o.hot, o.pin_hot, glass, on_screen, (screen.w, screen.h));
+                let on_screen = (f.old(o.rect.x - screen.x), f.old(o.rect.y - screen.y));
+                jump::paint_aero(fb, &o.layout, &o.lines, o.hot, o.pin_hot, glass, on_screen, (f.old_cover(screen.w), f.old_cover(screen.h)));
             };
-            let coverage = crate::layered::coverage_of(at.w, at.h, draw);
-            let mut over_black = Framebuffer::new(at.w, at.h, 0xFF00_0000);
+            let coverage = crate::layered::coverage_of(small.w, small.h, draw);
+            let mut over_black = Framebuffer::new(small.w, small.h, 0xFF00_0000);
             draw(&mut over_black);
-            (over_black, coverage)
+            crate::layered::enlarged(f, &over_black, &coverage)
         }
         None => {
             let mut fb = Framebuffer::new(o.layout.width, o.layout.height, 0xFF00_0000);
@@ -811,7 +818,8 @@ fn picture(o: &Open, at: Rect) -> (Framebuffer, Vec<u8>) {
 /// A point of the list's window (pixels from its corner as it stands now) in its layout's pixels;
 /// `None` in the shadow.
 fn in_layout(o: &Open, x: i32, y: i32) -> Option<(i32, i32)> {
-    let (x, y) = if o.aero.is_some() { (x - flyout::SHADOW[0], y - flyout::SHADOW[1]) } else { (x, y) };
+    let shadow = |s: i32| o.factor.len(s);
+    let (x, y) = if o.aero.is_some() { (x - shadow(flyout::SHADOW[0]), y - shadow(flyout::SHADOW[1])) } else { (x, y) };
     let (x, y) = (o.factor.old_in(x, o.layout.width), o.factor.old_in(y - o.sunk, o.layout.height));
     Rect::new(0, 0, o.layout.width, o.layout.height).contains(x, y).then_some((x, y))
 }

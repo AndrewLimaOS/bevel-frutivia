@@ -111,7 +111,7 @@ pub fn open(owner: HWND) {
     let icons = pictures(&keys);
     let aero = crate::bar::with_app(|app| app.aero_glass()).unwrap_or(false);
     let (layout, rect, aero) = laid_out(dpi, keys.len(), factor, centre, bar_top, screen, aero);
-    let at = if aero.is_some() { shadowed(rect) } else { rect };
+    let at = if aero.is_some() { crate::layered::shadowed(rect, factor) } else { rect };
     let class = wide(TRAY_BOX_CLASS);
     // SAFETY: a registered class; owned by the bar so it stays above it; the previous foreground
     // window is only remembered.
@@ -162,13 +162,14 @@ fn placed(layout: &BoxLayout, factor: Scale, centre: i32, bottom: i32, screen: R
 }
 
 /// The box's layout and window (screen pixels) for `n` icons: with `aero`, DWM's frame and the
-/// glass behind it; else, or when the screen cannot be read, the Basic box.
+/// glass behind it (above size 2 both at the box's 1x pixels, enlarged with it: `present`); else,
+/// or when the screen cannot be read, the Basic box.
 fn laid_out(dpi: Dpi, n: usize, factor: Scale, centre: i32, bar_top: i32, screen: Rect, aero: bool) -> (BoxLayout, Rect, Option<Aero>) {
     if aero {
         let layout = overflow::layout(dpi, n, true);
-        let rect = placed(&layout, factor, centre, bar_top - overflow::aero_gap(dpi), screen);
+        let rect = placed(&layout, factor, centre, bar_top - factor.len(overflow::aero_gap(dpi)), screen);
         let glass = crate::bar::with_app(|app| (app.monitor, app.seven_color, app.seven_transparency)).and_then(|(monitor, color, clear)| {
-            crate::glass::bare_glass_at(BAR_HWND.load(Ordering::SeqCst) as HWND, rect, &monitor, color, clear)
+            crate::glass::bare_glass_at(BAR_HWND.load(Ordering::SeqCst) as HWND, rect, &monitor, color, clear, factor)
         });
         if let Some((glass, read)) = glass {
             return (layout, rect, Some(Aero { dpi, glass, read, monitor: screen }));
@@ -179,16 +180,11 @@ fn laid_out(dpi: Dpi, n: usize, factor: Scale, centre: i32, bar_top: i32, screen
     (layout, rect, None)
 }
 
-/// The Aero box's layered window: its window `r` and DWM's shadow round it.
-fn shadowed(r: Rect) -> Rect {
-    let [left, top, right, bottom] = flyout::SHADOW;
-    Rect::new(r.x - left, r.y - top, r.w + left + right, r.h + top + bottom)
-}
-
 /// A point of the box's window (pixels from its corner, the shadow's under Aero) in its layout's
 /// pixels.
 fn in_layout(o: &Open, x: i32, y: i32) -> (i32, i32) {
-    let (x, y) = if o.aero.is_some() { (x - flyout::SHADOW[0], y - flyout::SHADOW[1]) } else { (x, y) };
+    let shadow = |s: i32| o.factor.len(s);
+    let (x, y) = if o.aero.is_some() { (x - shadow(flyout::SHADOW[0]), y - shadow(flyout::SHADOW[1])) } else { (x, y) };
     (o.factor.old_in(x, o.layout.width), o.factor.old_in(y, o.layout.height))
 }
 
@@ -232,10 +228,10 @@ pub fn follow() {
         return;
     };
     // The glass read since the box opened (the bar is painted when it is ready).
-    let waiting = with_open(|o| o.aero.as_ref().is_some_and(|a| !a.read).then_some((o.hwnd, o.rect))).flatten();
-    if let Some((hwnd, rect)) = waiting
+    let waiting = with_open(|o| o.aero.as_ref().is_some_and(|a| !a.read).then_some((o.hwnd, o.rect, o.factor))).flatten();
+    if let Some((hwnd, rect, f)) = waiting
         && let Some((glass, true)) = crate::bar::with_app(|app| (app.monitor, app.seven_color, app.seven_transparency))
-            .and_then(|(monitor, color, clear)| crate::glass::bare_glass_at(BAR_HWND.load(Ordering::SeqCst) as HWND, rect, &monitor, color, clear))
+            .and_then(|(monitor, color, clear)| crate::glass::bare_glass_at(BAR_HWND.load(Ordering::SeqCst) as HWND, rect, &monitor, color, clear, f))
     {
         with_open(|o| {
             if let Some(a) = o.aero.as_mut() {
@@ -475,20 +471,24 @@ fn cell_boxes(o: &Open, lit: bool) -> Vec<(bevel_core::seven::Press, u8)> {
 }
 
 /// Gives the Aero box its picture: DWM's frame and shadow round the face, over black and over
-/// white for what shows through (`layered::coverage_of`), at its place.
+/// white for what shows through (`layered::coverage_of`), at its place; drawn at its 1x pixels and
+/// enlarged by its factor (above size 2; the glass is read at those pixels too).
 fn present() {
     let picture = with_open(|o| {
         let a = o.aero.as_ref()?;
-        let at = shadowed(o.rect);
+        let f = o.factor;
+        let at = crate::layered::shadowed(o.rect, f);
+        let small = crate::layered::shadowed(Rect::new(0, 0, o.layout.width, o.layout.height), Scale::ONE);
         let boxes = cell_boxes(o, true);
         let draw = |fb: &mut Framebuffer| {
-            let on_screen = (o.rect.x - a.monitor.x, o.rect.y - a.monitor.y);
-            overflow::paint_aero(fb, a.dpi, &o.layout, &a.glass, on_screen, (a.monitor.w, a.monitor.h), &o.icons, &boxes);
+            let on_screen = (f.old(o.rect.x - a.monitor.x), f.old(o.rect.y - a.monitor.y));
+            overflow::paint_aero(fb, a.dpi, &o.layout, &a.glass, on_screen, (f.old_cover(a.monitor.w), f.old_cover(a.monitor.h)), &o.icons, &boxes);
         };
-        let coverage = crate::layered::coverage_of(at.w, at.h, draw);
-        let mut over_black = Framebuffer::new(at.w, at.h, 0xFF00_0000);
+        let coverage = crate::layered::coverage_of(small.w, small.h, draw);
+        let mut over_black = Framebuffer::new(small.w, small.h, 0xFF00_0000);
         draw(&mut over_black);
-        Some((o.hwnd, at, over_black, coverage))
+        let (over_black, coverage) = crate::layered::enlarged(f, &over_black, &coverage);
+        Some((o.hwnd, Rect::new(at.x, at.y, over_black.width, over_black.height), over_black, coverage))
     })
     .flatten();
     if let Some((hwnd, at, over_black, coverage)) = picture {

@@ -31,6 +31,7 @@
 
 use crate::art::{Look, Pic};
 use crate::fb::Framebuffer;
+use crate::scale::Scale;
 
 /// The glass reflection (aero.msstyles' DWM atlas, DWMWindow part 40): 802 x 604, a grey and its
 /// alpha for each pixel.
@@ -238,9 +239,130 @@ pub fn glass(behind: &Framebuffer, x0: i32, y0: i32, w: i32, h: i32, c: &Coloriz
     out
 }
 
+/// How far the blur reaches on the screen round a picture drawn at 1x and enlarged by `factor`
+/// (`glass_enlarged`): `REACH_X` and `REACH_Y` of its 1x pixels, in whole screen pixels.
+pub const fn reach_on_screen(factor: Scale) -> (i32, i32) {
+    let q = factor.quarters();
+    ((REACH_X * q + 3) / 4, (REACH_Y * q + 3) / 4)
+}
+
+/// For each of `n` 1x pixels along one axis, the screen pixels it covers and how much of each (its
+/// share of the pixel, a quarter-pixel at a time): pixel `u` covers the quarter-pixels from `o4 + u
+/// * q` to `o4 + (u + 1) * q` (`q` the factor in quarters, `o4` where pixel 0 begins); a screen
+/// pixel past the picture `len` long is its edge pixel (as Windows repeats the screen's edge).
+fn taps(o4: i32, q: i32, n: i32, len: i32) -> Vec<Vec<(usize, f32)>> {
+    (0..n)
+        .map(|u| {
+            let (a, b) = (o4 + u * q, o4 + (u + 1) * q);
+            let mut t = Vec::new();
+            let mut j = a.div_euclid(4);
+            while 4 * j < b {
+                let share = (b.min(4 * j + 4) - a.max(4 * j)) as f32 / q as f32;
+                t.push((j.clamp(0, len - 1) as usize, share));
+                j += 1;
+            }
+            t
+        })
+        .collect()
+}
+
+/// The screen `src` reduced to the 1x pixels of a picture enlarged by `factor`: each of the `w` x
+/// `h` 1x pixels the average of the screen pixels it covers, by area (at a whole factor a plain box
+/// average of factor x factor pixels; between whole numbers the screen pixels it shares, by their
+/// share). 1x pixel (0, 0) begins at `origin` in quarter-pixels of `src` (it may lie outside: the
+/// edge pixels repeat). The work is one pass over the screen pixels read, as the read itself.
+pub fn reduce(src: &Framebuffer, factor: Scale, origin: (i32, i32), w: i32, h: i32) -> Framebuffer {
+    let mut out = Framebuffer::new(w.max(0), h.max(0), 0xFF00_0000);
+    if src.width <= 0 || src.height <= 0 || w <= 0 || h <= 0 {
+        return out;
+    }
+    let q = factor.quarters();
+    let (across, down) = (taps(origin.0, q, w, src.width), taps(origin.1, q, h, src.height));
+    // Each screen row used, reduced across once (a row serves the 1x rows it lies under).
+    let mut rows: Vec<Option<[Vec<f32>; 3]>> = vec![None; src.height as usize];
+    let across_row = |y: usize| -> [Vec<f32>; 3] {
+        [16, 8, 0].map(|shift| {
+            across
+                .iter()
+                .map(|t| t.iter().map(|&(x, s)| ((src.get(x as i32, y as i32) >> shift) & 255) as f32 * s).sum())
+                .collect()
+        })
+    };
+    for (v, t) in down.iter().enumerate() {
+        let mut sum = [vec![0f32; w as usize], vec![0f32; w as usize], vec![0f32; w as usize]];
+        for &(y, s) in t {
+            let row = rows[y].get_or_insert_with(|| across_row(y));
+            for (acc, ch) in sum.iter_mut().zip(row.iter()) {
+                for (a, &p) in acc.iter_mut().zip(ch) {
+                    *a += p * s;
+                }
+            }
+        }
+        let [r, g, b] = &sum;
+        for (u, ((r, g), b)) in r.iter().zip(g).zip(b).enumerate() {
+            // Rounded by adding a half (all of it is positive), as the glass rounds.
+            let ch = |s: f32| ((s + 0.5) as u32).min(255);
+            out.set(u as i32, v as i32, 0xFF00_0000 | ch(*r) << 16 | ch(*g) << 8 | ch(*b));
+        }
+    }
+    out
+}
+
+/// Aero's glass for a picture drawn at 1x and enlarged by `factor` (the 7 style above size 2): the
+/// screen `around`, read round it, reduced to the picture's own 1x pixels (`reduce`), with the
+/// blur's reach of 1x pixels round it, then blurred and coloured exactly as at 100% (`glass`), `w`
+/// x `h` 1x pixels, for the picture to be enlarged with the rest. The region's top-left is `at` in
+/// `around` (screen pixels). No blur runs at the screen's size: its cost does not grow with the
+/// factor. At 1x this is `glass` itself.
+pub fn glass_enlarged(around: &Framebuffer, at: (i32, i32), w: i32, h: i32, factor: Scale, c: &Colorization) -> Framebuffer {
+    let q = factor.quarters();
+    if q == 4 {
+        return glass(around, at.0, at.1, w, h, c);
+    }
+    let origin = (4 * at.0 - REACH_X * q, 4 * at.1 - REACH_Y * q);
+    let small = reduce(around, factor, origin, w + 2 * REACH_X, h + 2 * REACH_Y);
+    glass(&small, REACH_X, REACH_Y, w, h, c)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A picture made of 2x2 blocks (a 1x picture enlarged 2x) reduced at factor 2 and blurred is
+    /// the 100% glass of the 1x picture, pixel for pixel: in the middle and at the screen's edges
+    /// (where the edge pixels repeat).
+    #[test]
+    fn the_glass_reduced_at_factor_two_is_the_100_percent_glass() {
+        let mut small = Framebuffer::new(70, 40, 0);
+        for (i, p) in small.pixels.iter_mut().enumerate() {
+            *p = 0xFF00_0000 | ((i * 2654435761) as u32 & 0x00FF_FFFF);
+        }
+        let big = crate::scale::upscale(&small, 2);
+        let c = Colorization::default();
+        for (x, y, w, h) in [(14, 9, 33, 14), (0, 26, 70, 14), (0, 0, 21, 12)] {
+            let whole = glass(&small, x, y, w, h, &c);
+            let reduced = glass_enlarged(&big, (2 * x, 2 * y), w, h, Scale::whole(2), &c);
+            assert_eq!(reduced, whole, "region {x},{y} {w}x{h}");
+        }
+        // The reduction alone: the blocks give the 1x picture back.
+        assert_eq!(reduce(&big, Scale::whole(2), (0, 0), 70, 40), small);
+    }
+
+    /// Between whole numbers each 1x pixel is the screen pixels it covers by their share: a picture
+    /// of one colour stays that colour; at 1.5 a 1x pixel over a black and a white column half each
+    /// is their mean.
+    #[test]
+    fn a_quarter_factor_reduces_by_area() {
+        let plain = Framebuffer::new(30, 9, 0xFF40_80C0);
+        assert!(reduce(&plain, Scale::from_quarters(11), (0, 0), 10, 3).pixels.iter().all(|&p| p == 0xFF40_80C0));
+        // At 1.5 pixel 0 covers columns 0 and half of 1; pixel 1 the other half of 1 and 2.
+        let mut stripes = Framebuffer::new(3, 1, 0xFF00_0000);
+        stripes.set(1, 0, 0xFFFF_FFFF);
+        let r = reduce(&stripes, Scale::from_quarters(6), (0, 0), 2, 1);
+        assert_eq!((r.get(0, 0), r.get(1, 0)), (0xFF55_5555, 0xFF55_5555));
+        assert_eq!(reach_on_screen(Scale::ONE), (REACH_X, REACH_Y));
+        assert_eq!(reach_on_screen(Scale::from_quarters(11)), (28, 20));
+    }
 
     /// A window's frame strips blurred alone are the whole window's glass there, when each starts
     /// on a column of the same phase (`properties_window` blurs only the strips).

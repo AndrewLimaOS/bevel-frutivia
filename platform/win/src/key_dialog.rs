@@ -340,7 +340,7 @@ pub fn open(n: Available, auto: bool) {
         take_focus(hwnd);
         return;
     }
-    // Aero as the bar has it (`App::aero_glass`): above 100% the frame is Basic's, as the bar.
+    // Aero as the bar has it (`App::aero_glass`, at every size).
     let Some((m, color, aero)) = with_app(|app| (app.monitor, app.seven_color, app.aero_glass())) else {
         return;
     };

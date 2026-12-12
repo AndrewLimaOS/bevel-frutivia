@@ -332,7 +332,8 @@ fn open_sheet<const OWN: bool>() {
 /// Under the 7 style's Aero look the sheets wear Windows 7's look (`kit::sheet_look`) and its frame
 /// (`aero_controls::frame`): its glass, one colour, made at the window's size by `refresh_glass`.
 /// Windows 7 Basic keeps them as they were before Aero came: no frame, Windows' own animation.
-/// Aero is on as the bar has it (`App::aero_glass`: the bar at 100%).
+/// Aero is on as the bar has it (`App::aero_glass`, at every size: the sheets are enlarged by the
+/// size in force and their glass made at their 1x pixels, `made_glass`, as at sizes 1.25 to 2).
 fn seven_frame() -> Option<Glass> {
     with_app(|app| {
         app.aero_glass().then(|| Glass { glass: Framebuffer::new(1, 1, app.seven_color.opaque()), at: (0, 0), screen: (1, 1), basic: false, active: true })

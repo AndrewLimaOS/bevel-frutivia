@@ -738,11 +738,13 @@ impl App {
         if self.seven_factor().quarters() > 4 { Scale::ONE } else { self.bar_scale() }
     }
 
-    /// The bar is drawn over Aero's glass: the 7 style's Aero look.
-    /// shortcut: at sizes Windows 7 never had (the bar enlarged) it shows as Basic; upgrade by
-    /// blurring at the screen's size.
+    /// The bar is drawn over Aero's glass: the 7 style's Aero look, at every size (2026-12-12). Where
+    /// the bar is enlarged (above size 2) its glass is the 100% glass enlarged: the screen behind it
+    /// reduced to the bar's 1x pixels, blurred and coloured there (`glass::glass_enlarged`).
+    /// shortcut: enlarged glass is blurrier and blockier than Windows 7's; upgrade by blurring at
+    /// the screen's own size.
     pub fn aero_glass(&self) -> bool {
-        self.bar_style == bevel_core::theme::BarStyle::Seven && self.seven_aero && self.bar_scale().quarters() == 4
+        aero_glass_of(self.bar_style, self.seven_aero)
     }
 
     /// The bar's height in its own (`bar_scale`) pixels.
@@ -4868,7 +4870,7 @@ fn paint_bar(bar: HWND) {
             state.task_windows = app.groups.iter().map(|g| g.windows.len()).collect();
         }
         state.seven_glass = if app.aero_glass() {
-            crate::glass::glass_for(bar, &app.placed, &app.monitor, app.seven_color, app.seven_transparency)
+            crate::glass::glass_for(bar, &app.placed, &app.monitor, app.seven_color, app.seven_transparency, app.bar_scale())
         } else {
             crate::glass::unwatch();
             None
@@ -5508,9 +5510,15 @@ fn set_era(bar: HWND, era: Era, style: theme::BarStyle) {
 }
 
 /// Whether Aero is on now: the one meaning everywhere (`App::aero_glass`: the 7 style, Aero ticked,
-/// the bar at 100%). Not to be called inside `with_app`.
+/// at every size). Not to be called inside `with_app`.
 pub(crate) fn aero_now() -> bool {
     with_app(|app| app.aero_glass()).unwrap_or(false)
+}
+
+/// `App::aero_glass` from its two facts: the bar style and Aero ticked; never the size (since
+/// 2026-12-12 an enlarged bar has glass too).
+pub(crate) fn aero_glass_of(style: theme::BarStyle, aero_ticked: bool) -> bool {
+    style == theme::BarStyle::Seven && aero_ticked
 }
 
 /// Aero was on at the last `aero_check`.

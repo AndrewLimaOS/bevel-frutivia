@@ -24,6 +24,7 @@ use std::ptr::{null, null_mut};
 use std::time::Instant;
 
 use bevel_core::fb::{Framebuffer, Icon, Rect};
+use bevel_core::scale::Scale;
 use bevel_core::seven::preview::{self, Layout, Pointer, Shown};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
@@ -125,7 +126,7 @@ fn glass_arrived(hwnd: HWND) {
     let Some(at) = STATE.with(|s| s.borrow().open.as_ref().map(|o| o.glass_at)) else { return };
     let Some((monitor, color, clear)) = with_app(|app| (app.monitor, app.seven_color, app.seven_transparency)) else { return };
     let bar = crate::bar::BAR_HWND.load(std::sync::atomic::Ordering::SeqCst) as HWND;
-    let Some((glass, true)) = crate::glass::glass_over(bar, hwnd, WM_GLASS, at, &monitor, color, clear) else { return };
+    let Some((glass, true)) = crate::glass::glass_over(bar, hwnd, WM_GLASS, at, &monitor, color, clear, Scale::ONE) else { return };
     let glass = reflected(glass, at, &monitor);
     LAST_GLASS.set(Some((at, glass.clone())));
     STATE.with(|s| {
@@ -383,8 +384,10 @@ fn prepare(hwnd: HWND, task: usize, windows: Vec<HWND>) -> Option<Open> {
     let tallest = g.above + g.max_h + g.below;
     let glass_at = Rect::new(screen.x, bar_top - preview::GAP - tallest, screen.w, tallest + preview::sunk(g.dpi, 0));
     // Never waited for: until the glass's thread has read it (`WM_GLASS`), the last glass read
-    // for the same strip, else the opaque colour.
-    let Some((glass, ready)) = crate::glass::glass_over(bar, hwnd, WM_GLASS, glass_at, &monitor, color, clear) else {
+    // for the same strip, else the opaque colour. The previews are drawn at Windows 7's measured
+    // size in the screen's own pixels at every size (DWM lays the thumbnails there): above size 2
+    // they are not enlarged with the bar, and their glass is the screen's own (factor 1).
+    let Some((glass, ready)) = crate::glass::glass_over(bar, hwnd, WM_GLASS, glass_at, &monitor, color, clear, Scale::ONE) else {
         unregister(&thumbs);
         return None;
     };

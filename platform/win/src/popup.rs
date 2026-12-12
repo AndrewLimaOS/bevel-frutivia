@@ -1496,21 +1496,25 @@ fn create(owner: HWND, rect: Rect, submenu: bool, layered: bool) -> Option<HWND>
 /// plain colour stands in until then; the second element says whether it is the glass read.
 /// shortcut: read once as the menu opens (Windows' follows what changes behind it), read again on
 /// a change behind it if that shows.
+/// Above size 2 the menu is drawn at its 1x pixels and enlarged (`popup_scale`): its glass is read
+/// for its body on the screen, at those 1x pixels (`glass::glass_enlarged`), and laid under it
+/// there (`new_picture`).
 fn seven_glass(bar: HWND, hwnd: HWND, menu: &Menu, rect: Rect, colors: MenuColors) -> Option<((Framebuffer, Rect), bool)> {
-    let body = bevel_core::seven_start::glass_rect(menu)?;
+    let (monitor, color, clear, factor) = colors;
+    let body = factor.rect(bevel_core::seven_start::glass_rect(menu)?);
     let r = Rect::new(rect.x + body.x, rect.y + body.y, body.w, body.h);
-    let (monitor, color, clear) = colors;
-    let (glass, ready) = crate::glass::glass_over(bar, hwnd, WM_MENU_GLASS, r, &monitor, color, clear)
-        .or_else(|| crate::glass::glass_over(bar, hwnd, WM_MENU_GLASS, r, &monitor, color, false))?;
+    let (glass, ready) = crate::glass::glass_over(bar, hwnd, WM_MENU_GLASS, r, &monitor, color, clear, factor)
+        .or_else(|| crate::glass::glass_over(bar, hwnd, WM_MENU_GLASS, r, &monitor, color, false, factor))?;
     let m = Rect::new(monitor.left, monitor.top, monitor.right - monitor.left, monitor.bottom - monitor.top);
     Some(((glass, m), ready))
 }
 
-/// The bar's monitor and Aero's colour and transparency, as the menu's glass is read with them.
-type MenuColors = (windows_sys::Win32::Foundation::RECT, bevel_core::seven::glass::Colorization, bool);
+/// The bar's monitor, Aero's colour and transparency, and the factor 7's Start menu is enlarged by
+/// (1 up to size 2), as the menu's glass is read with them.
+type MenuColors = (windows_sys::Win32::Foundation::RECT, bevel_core::seven::glass::Colorization, bool, Scale);
 
 fn menu_colors() -> Option<MenuColors> {
-    with_app(|app| (app.monitor, app.seven_color, app.seven_transparency))
+    with_app(|app| (app.monitor, app.seven_color, app.seven_transparency, popup_scale(app, MenuStyle::SevenStart)))
 }
 
 /// The glass's thread read 7's Start menu's glass (`WM_MENU_GLASS`): laid under the menu, which
@@ -2931,6 +2935,10 @@ fn start_fade(level: usize) {
 fn new_picture(app: &mut crate::bar::App, hwnd: HWND) -> Option<(Rect, Framebuffer, Vec<u8>)> {
     let i = app.menus.iter().position(|p| p.hwnd == hwnd)?;
     app.menus[i].pending = false;
+    let scale = popup_scale(app, app.menus[i].style);
+    if app.menus[i].aero.is_some() && scale.quarters() != 4 {
+        return enlarged_on_glass(app, i, scale);
+    }
     let black = render(app, &app.menus[i], 0xFF00_0000);
     // (under Aero what the glass shows through changes with the part under the pointer)
     if app.menus[i].coverage.is_empty() || app.menus[i].aero.is_some() {
@@ -2950,6 +2958,42 @@ fn new_picture(app: &mut crate::bar::App, hwnd: HWND) -> Option<(Rect, Framebuff
     let mut exact = Framebuffer::new(popup.rect.w, popup.rect.h, 0xFF00_0000);
     exact.blit(&black, 0, 0);
     Some((popup.rect, exact, Vec::new()))
+}
+
+/// 7's Start menu on glass above size 2 (2026-12-12): drawn at its 1x pixels (its pictures at the
+/// measured size, as `render` draws them before enlarging), laid on its glass there as at 100%
+/// (`seven_start::on_glass`, the glass read at those pixels: `seven_glass`), then the picture and
+/// its see-through shares enlarged by `scale` together.
+fn enlarged_on_glass(app: &mut crate::bar::App, i: usize, scale: Scale) -> Option<(Rect, Framebuffer, Vec<u8>)> {
+    let small = |app: &crate::bar::App, back: u32| {
+        let popup = &app.menus[i];
+        let mut fb = Framebuffer::new(popup.layout.width, popup.layout.height, back);
+        paint::paint_menu(&mut fb, app.theme, &app.fonts(), &popup.menu, popup.style, &popup.layout);
+        for (r, icon) in &popup.finals {
+            paint::draw_final_icon(&mut fb, Scale::ONE, *r, icon);
+        }
+        fb
+    };
+    let (black, white) = (small(app, 0xFF00_0000), small(app, 0xFFFF_FFFF));
+    let coverage = bevel_core::fb::coverage(&black, &white);
+    let popup = &app.menus[i];
+    let (glass, m) = popup.aero.as_ref()?;
+    let at = (scale.old(popup.rect.x - m.x), scale.old(popup.rect.y - m.y));
+    let screen = (scale.old_cover(m.w), scale.old_cover(m.h));
+    let (picture, shares) = bevel_core::seven_start::on_glass(&popup.menu, &black, &coverage, glass, at, screen);
+    let (picture, shares) = crate::layered::enlarged(scale, &picture, &shares);
+    let rect = popup.rect;
+    app.menus[i].coverage = crate::layered::enlarged(scale, &black, &coverage).1;
+    if (picture.width, picture.height) == (rect.w, rect.h) {
+        return Some((rect, picture, shares));
+    }
+    // (the window's own size, as `layered::present` takes nothing else)
+    let mut exact = Framebuffer::new(rect.w, rect.h, 0xFF00_0000);
+    exact.blit(&picture, 0, 0);
+    let fit = (0..rect.h).flat_map(|y| (0..rect.w).map(move |x| (x, y))).map(|(x, y)| {
+        if x < picture.width && y < picture.height { shares[(y * picture.width + x) as usize] } else { 0 }
+    });
+    Some((rect, exact, fit.collect()))
 }
 
 /// Opens a menu entry's `target` (`Action::Open`, the 7 Start menu's search results): the menus go

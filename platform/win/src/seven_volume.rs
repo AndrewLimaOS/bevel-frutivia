@@ -107,7 +107,7 @@ pub fn open(owner: HWND) -> bool {
     };
     let aero = with_app(|app| app.aero_glass()).unwrap_or(false);
     let (layout, rect, aero) = laid_out(dpi, factor, centre, bar_top, screen, aero);
-    let at = if aero.is_some() { shadowed(rect) } else { rect };
+    let at = if aero.is_some() { crate::layered::shadowed(rect, factor) } else { rect };
     let class = wide(SEVEN_VOLUME_CLASS);
     // SAFETY: a registered class; owned by the bar so it stays above it; the previous foreground
     // window is only remembered.
@@ -177,10 +177,12 @@ fn laid_out(dpi: Dpi, factor: Scale, centre: i32, bar_top: i32, screen: Rect, ae
         Rect::new(x, y, w, h)
     };
     if aero {
+        // (above size 2 the frame, its gap and its glass at the flyout's 1x pixels, enlarged with
+        // it: `present`)
         let layout = volume::layout(dpi, flyout::border(dpi));
-        let rect = placed(&layout, bar_top - overflow::aero_gap(dpi));
+        let rect = placed(&layout, bar_top - factor.len(overflow::aero_gap(dpi)));
         let glass = with_app(|app| (app.monitor, app.seven_color, app.seven_transparency)).and_then(|(monitor, color, clear)| {
-            crate::glass::bare_glass_at(BAR_HWND.load(Ordering::SeqCst) as HWND, rect, &monitor, color, clear)
+            crate::glass::bare_glass_at(BAR_HWND.load(Ordering::SeqCst) as HWND, rect, &monitor, color, clear, factor)
         });
         if let Some((glass, read)) = glass {
             return (layout, rect, Some(Aero { glass, read, monitor: screen }));
@@ -191,15 +193,10 @@ fn laid_out(dpi: Dpi, factor: Scale, centre: i32, bar_top: i32, screen: Rect, ae
     (layout, rect, None)
 }
 
-/// The Aero flyout's layered window: its window `r` and DWM's shadow round it.
-fn shadowed(r: Rect) -> Rect {
-    let [left, top, right, bottom] = flyout::SHADOW;
-    Rect::new(r.x - left, r.y - top, r.w + left + right, r.h + top + bottom)
-}
-
 /// A point of the window (pixels from its corner, the shadow's under Aero) in the layout's pixels.
 fn in_layout(o: &Open, x: i32, y: i32) -> (i32, i32) {
-    let (x, y) = if o.aero.is_some() { (x - flyout::SHADOW[0], y - flyout::SHADOW[1]) } else { (x, y) };
+    let shadow = |s: i32| o.factor.len(s);
+    let (x, y) = if o.aero.is_some() { (x - shadow(flyout::SHADOW[0]), y - shadow(flyout::SHADOW[1])) } else { (x, y) };
     (o.factor.old_in(x, o.layout.width), o.factor.old_in(y, o.layout.height))
 }
 
@@ -223,11 +220,11 @@ pub fn close(give_back_focus: bool) -> bool {
 /// The bar was painted: the glass asked for when the flyout opened is taken once it is read (the
 /// glass's thread repaints the bar then; the bar's thread never waits for it).
 pub fn follow() {
-    let Some((hwnd, rect)) = with_open(|o| o.aero.as_ref().is_some_and(|a| !a.read).then_some((o.hwnd, o.rect))).flatten() else {
+    let Some((hwnd, rect, f)) = with_open(|o| o.aero.as_ref().is_some_and(|a| !a.read).then_some((o.hwnd, o.rect, o.factor))).flatten() else {
         return;
     };
     let glass = with_app(|app| (app.monitor, app.seven_color, app.seven_transparency))
-        .and_then(|(monitor, color, clear)| crate::glass::bare_glass_at(BAR_HWND.load(Ordering::SeqCst) as HWND, rect, &monitor, color, clear));
+        .and_then(|(monitor, color, clear)| crate::glass::bare_glass_at(BAR_HWND.load(Ordering::SeqCst) as HWND, rect, &monitor, color, clear, f));
     if let Some((glass, true)) = glass {
         with_open(|o| {
             if let Some(a) = o.aero.as_mut() {
@@ -471,20 +468,24 @@ fn repaint(hwnd: HWND) {
 }
 
 /// Gives the Aero flyout its picture: DWM's frame and shadow round the face, over black and over
-/// white for what shows through (`layered::coverage_of`), at its place.
+/// white for what shows through (`layered::coverage_of`), at its place; drawn at its 1x pixels and
+/// enlarged by its factor (above size 2; the glass is read at those pixels too).
 fn present() {
     let picture = with_open(|o| {
         let a = o.aero.as_ref()?;
-        let at = shadowed(o.rect);
+        let f = o.factor;
+        let at = crate::layered::shadowed(o.rect, f);
+        let small = crate::layered::shadowed(Rect::new(0, 0, o.layout.width, o.layout.height), Scale::ONE);
         let s = state(o);
         let draw = |fb: &mut Framebuffer| {
-            let on_screen = (o.rect.x - a.monitor.x, o.rect.y - a.monitor.y);
-            volume::paint_aero(fb, &o.layout, &a.glass, on_screen, (a.monitor.w, a.monitor.h), &s);
+            let on_screen = (f.old(o.rect.x - a.monitor.x), f.old(o.rect.y - a.monitor.y));
+            volume::paint_aero(fb, &o.layout, &a.glass, on_screen, (f.old_cover(a.monitor.w), f.old_cover(a.monitor.h)), &s);
         };
-        let coverage = crate::layered::coverage_of(at.w, at.h, draw);
-        let mut over_black = Framebuffer::new(at.w, at.h, 0xFF00_0000);
+        let coverage = crate::layered::coverage_of(small.w, small.h, draw);
+        let mut over_black = Framebuffer::new(small.w, small.h, 0xFF00_0000);
         draw(&mut over_black);
-        Some((o.hwnd, at, over_black, coverage))
+        let (over_black, coverage) = crate::layered::enlarged(f, &over_black, &coverage);
+        Some((o.hwnd, Rect::new(at.x, at.y, over_black.width, over_black.height), over_black, coverage))
     })
     .flatten();
     if let Some((hwnd, at, over_black, coverage)) = picture {

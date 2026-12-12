@@ -16,6 +16,10 @@
 //! then at a 60 Hz screen's pace until the screen behind stays still, and never while the bar is
 //! hidden, auto-hidden or behind a fullscreen program (`may_read`). Once started the thread stays,
 //! asleep on its queue: Windows' magnifier serves only the first thread that used it.
+//! Above size 2 under the 7 style the bar (and Windows 7's menus and flyouts) is a 1x picture
+//! enlarged: its glass is the screen read as always, reduced to those 1x pixels, blurred and
+//! coloured as at 100% and enlarged with the rest (`glass::glass_enlarged`): the blur's work does
+//! not grow with the factor, only the read does.
 //! shortcut: Bevel95's own windows by the bar (a tooltip, the Start menu) are blurred into its top
 //! rows, where Windows 7 left windows above the bar out; upgrade by leaving them out too.
 
@@ -26,7 +30,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use bevel_core::fb::{Framebuffer, Rect};
-use bevel_core::seven::glass::{self, Colorization, REACH_X, REACH_Y};
+use bevel_core::scale::Scale;
+use bevel_core::seven::glass::{self, Colorization};
 use windows_sys::Win32::Foundation::{HWND, RECT, WAIT_TIMEOUT};
 use windows_sys::Win32::System::Threading::{GetCurrentThreadId, INFINITE};
 use windows_sys::Win32::Graphics::Gdi::{HRGN, InvalidateRect};
@@ -48,13 +53,15 @@ use crate::log::log;
 use crate::util::wide;
 
 /// What the bar's glass is made for: the bar window, its place and monitor (screen pixels), the
-/// colour.
+/// colour, and the factor the bar's 1x picture is enlarged by (`App::bar_scale`: 1 but above size 2
+/// under the 7 style, where the glass is made at the bar's 1x pixels: `glass::glass_enlarged`).
 #[derive(Clone, Copy, PartialEq)]
 struct Watch {
     hwnd: usize,
     bar: Rect,
     monitor: Rect,
     color: Colorization,
+    factor: Scale,
 }
 
 /// The bar's glass last made, and what it was made for and from.
@@ -90,10 +97,27 @@ fn rect(r: &RECT) -> Rect {
 
 /// The screen the blur reads around `bar`, kept on `monitor` (Windows repeats the edge pixels).
 fn reach(bar: Rect, monitor: Rect) -> Rect {
-    let (x, y) = ((bar.x - REACH_X).max(monitor.x), (bar.y - REACH_Y).max(monitor.y));
-    let (right, bottom) =
-        ((bar.right() + REACH_X).min(monitor.right()), (bar.bottom() + REACH_Y).min(monitor.bottom()));
+    reach_by(bar, monitor, Scale::ONE)
+}
+
+/// `reach` for a picture enlarged by `factor`: the blur's reach of its 1x pixels, on the screen.
+fn reach_by(bar: Rect, monitor: Rect, factor: Scale) -> Rect {
+    let (rx, ry) = glass::reach_on_screen(factor);
+    let (x, y) = ((bar.x - rx).max(monitor.x), (bar.y - ry).max(monitor.y));
+    let (right, bottom) = ((bar.right() + rx).min(monitor.right()), (bar.bottom() + ry).min(monitor.bottom()));
     Rect::new(x, y, right - x, bottom - y)
+}
+
+/// The size, in its 1x pixels, of a picture covering `r` on the screen enlarged by `factor`.
+fn small_size(r: Rect, factor: Scale) -> (i32, i32) {
+    (factor.old_cover(r.w.max(0)), factor.old_cover(r.h.max(0)))
+}
+
+/// The glass of `r` (screen pixels) from the screen `around` read at `at` (`reach_by`), at the 1x
+/// pixels of a picture enlarged by `factor` (at 1x the screen's own), without the reflection.
+fn glass_of(around: &Framebuffer, at: Rect, r: Rect, factor: Scale, color: &Colorization) -> Framebuffer {
+    let (w, h) = small_size(r, factor);
+    glass::glass_enlarged(around, (r.x - at.x, r.y - at.y), w, h, factor, color)
 }
 
 thread_local! {
@@ -371,14 +395,16 @@ fn read_behind(bar: HWND, r: Rect) -> Option<Framebuffer> {
 }
 
 /// The glass behind the bar window `hwnd` at `bar` on `monitor` (screen pixels), as the glass's
-/// thread last made it; with Enable transparency cleared (`clear` false) one opaque colour, nothing
-/// read. Never waits: while a new glass is read, the last one made (at the bar's size) or the
-/// opaque colour stands in, and the bar is painted again once it is ready. None: the screen could
-/// not be read, and the bar is drawn as Basic.
-pub fn glass_for(hwnd: HWND, bar: &RECT, monitor: &RECT, color: Colorization, clear: bool) -> Option<Framebuffer> {
-    let watch = Watch { hwnd: hwnd as usize, bar: rect(bar), monitor: rect(monitor), color };
+/// thread last made it, at the bar's 1x pixels when its picture is enlarged by `factor` (above size
+/// 2 under the 7 style; else the screen's own); with Enable transparency cleared (`clear` false)
+/// one opaque colour, nothing read. Never waits: while a new glass is read, the last one made (at
+/// the bar's size) or the opaque colour stands in, and the bar is painted again once it is ready.
+/// None: the screen could not be read, and the bar is drawn as Basic.
+pub fn glass_for(hwnd: HWND, bar: &RECT, monitor: &RECT, color: Colorization, clear: bool, factor: Scale) -> Option<Framebuffer> {
+    let watch = Watch { hwnd: hwnd as usize, bar: rect(bar), monitor: rect(monitor), color, factor };
+    let size = small_size(watch.bar, factor);
     let opaque = || {
-        let mut g = Framebuffer::new(watch.bar.w.max(0), watch.bar.h.max(0), color.opaque());
+        let mut g = Framebuffer::new(size.0, size.1, color.opaque());
         reflect(&mut g, &watch);
         g
     };
@@ -396,7 +422,7 @@ pub fn glass_for(hwnd: HWND, bar: &RECT, monitor: &RECT, color: Colorization, cl
         if let Some(m) = made.as_ref().filter(|m| m.watch == watch && !changed) {
             return Some(m.glass.clone());
         }
-        made.as_ref().filter(|m| (m.glass.width, m.glass.height) == (watch.bar.w, watch.bar.h)).map(|m| m.glass.clone())
+        made.as_ref().filter(|m| (m.glass.width, m.glass.height) == size).map(|m| m.glass.clone())
     };
     if changed {
         wake();
@@ -441,15 +467,17 @@ fn unhook() {
     });
 }
 
-/// DWM's reflection over the glass, stretched over the bar's screen.
+/// DWM's reflection over the glass, stretched over the bar's screen (at the bar's 1x pixels, the
+/// screen counted in them, when its picture is enlarged).
 fn reflect(g: &mut Framebuffer, w: &Watch) {
-    glass::reflect(g, w.bar.x - w.monitor.x, w.bar.y - w.monitor.y, w.monitor.w, w.monitor.h);
+    let f = w.factor;
+    glass::reflect(g, f.old(w.bar.x - w.monitor.x), f.old(w.bar.y - w.monitor.y), f.old_cover(w.monitor.w), f.old_cover(w.monitor.h));
 }
 
 /// The bar's glass from the screen `around` it.
 fn make(w: &Watch, around: &Framebuffer) -> Framebuffer {
-    let at = reach(w.bar, w.monitor);
-    let mut g = glass::glass(around, w.bar.x - at.x, w.bar.y - at.y, w.bar.w, w.bar.h, &w.color);
+    let at = reach_by(w.bar, w.monitor, w.factor);
+    let mut g = glass_of(around, at, w.bar, w.factor, &w.color);
     reflect(&mut g, w);
     g
 }
@@ -615,7 +643,7 @@ fn serve(jobs: &mpsc::Receiver<Job>) {
             changes = now_changes;
             forget_readers();
         }
-        let Some(around) = read_behind(w.hwnd as HWND, reach(w.bar, w.monitor)) else {
+        let Some(around) = read_behind(w.hwnd as HWND, reach_by(w.bar, w.monitor, w.factor)) else {
             (left, since) = (0, None);
             if !FAILED.swap(true, Ordering::SeqCst) {
                 // SAFETY: the bar's window, only a repaint queued (from any thread): drawn as Basic.
@@ -657,29 +685,33 @@ fn forget_readers() {
     MAGNIFIER.set(m);
 }
 
-/// The glasses read for windows over the bar (`glass_over`), not taken yet: place, colour, glass.
-static OVER: Mutex<Vec<(Rect, Colorization, Framebuffer)>> = Mutex::new(Vec::new());
+/// The glasses read for windows over the bar (`glass_over`), not taken yet: place, colour, factor,
+/// glass.
+static OVER: Mutex<Vec<(Rect, Colorization, Scale, Framebuffer)>> = Mutex::new(Vec::new());
 
 /// The glass behind `r` (screen pixels) on `monitor`, the bar `bar` and the windows `leave_out`
-/// was given unseen, without the reflection (a flyout's frame lays its own: `seven::flyout`); with
-/// Enable transparency cleared (`clear` false) one opaque colour. Never waits: until the glass's
-/// thread has read it, the opaque colour, and `false`; once read, the bar is painted again (its
-/// paint asks again: `tray_box::follow`). None: the screen could not be read.
-pub fn bare_glass_at(bar: HWND, r: Rect, monitor: &RECT, color: Colorization, clear: bool) -> Option<(Framebuffer, bool)> {
-    glass_over(bar, bar, 0, r, monitor, color, clear)
+/// was given unseen, without the reflection (a flyout's frame lays its own: `seven::flyout`), at
+/// the 1x pixels of a window whose picture is enlarged by `factor` (`glass_enlarged`; 1: the
+/// screen's own); with Enable transparency cleared (`clear` false) one opaque colour. Never waits:
+/// until the glass's thread has read it, the opaque colour, and `false`; once read, the bar is
+/// painted again (its paint asks again: `tray_box::follow`). None: the screen could not be read.
+pub fn bare_glass_at(bar: HWND, r: Rect, monitor: &RECT, color: Colorization, clear: bool, factor: Scale) -> Option<(Framebuffer, bool)> {
+    glass_over(bar, bar, 0, r, monitor, color, clear, factor)
 }
 
 /// `bare_glass_at` for our window `to` over the bar (a preview's frame, a Jump List): once read,
 /// `msg` is posted to it (0: it is painted again), and asked again it gets the glass.
-pub fn glass_over(bar: HWND, to: HWND, msg: u32, r: Rect, monitor: &RECT, color: Colorization, clear: bool) -> Option<(Framebuffer, bool)> {
-    let opaque = Framebuffer::new(r.w.max(0), r.h.max(0), color.opaque());
+#[allow(clippy::too_many_arguments)]
+pub fn glass_over(bar: HWND, to: HWND, msg: u32, r: Rect, monitor: &RECT, color: Colorization, clear: bool, factor: Scale) -> Option<(Framebuffer, bool)> {
+    let (w, h) = small_size(r, factor);
+    let opaque = Framebuffer::new(w, h, color.opaque());
     if !clear {
         return Some((opaque, true));
     }
     // (taken once: a window opened again reads afresh)
     let mut over = OVER.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(k) = over.iter().position(|o| o.0 == r && o.1 == color) {
-        return Some((over.swap_remove(k).2, true));
+    if let Some(k) = over.iter().position(|o| o.0 == r && o.1 == color && o.2 == factor) {
+        return Some((over.swap_remove(k).3, true));
     }
     drop(over);
     if FAILED.load(Ordering::SeqCst) {
@@ -687,16 +719,16 @@ pub fn glass_over(bar: HWND, to: HWND, msg: u32, r: Rect, monitor: &RECT, color:
     }
     let (bar, to, monitor) = (bar as usize, to as usize, rect(monitor));
     later(move || {
-        let at = reach(r, monitor);
+        let at = reach_by(r, monitor, factor);
         let Some(around) = read_behind(bar as HWND, at) else { return };
-        let g = glass::glass(&around, r.x - at.x, r.y - at.y, r.w, r.h, &color);
+        let g = glass_of(&around, at, r, factor, &color);
         let mut over = OVER.lock().unwrap_or_else(|e| e.into_inner());
         over.retain(|o| o.0 != r);
         // A few at most: one never taken (its window gone) does not stay for ever.
         if over.len() >= 4 {
             over.remove(0);
         }
-        over.push((r, color, g));
+        over.push((r, color, factor, g));
         drop(over);
         // SAFETY: our window, only a repaint queued or a word posted (from any thread).
         unsafe {

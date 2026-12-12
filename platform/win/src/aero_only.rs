@@ -1,5 +1,5 @@
 //! What of the Windows 7 Aero series acts only under Aero (`App::aero_glass`: the 7 style, Aero on,
-//! the bar at 100%). Under Windows 7 Basic, as in every other look, the bar does what it did before
+//! at every size since 2026-12-12). Under Windows 7 Basic, as in every other look, the bar does what it did before
 //! the series came (the person's rule: Basic 7 as on main). The accepted exceptions under Basic are
 //! file search in the Start menu's box, the account's own picture, the user tile's click (none of
 //! them here) and the running button's title tooltip (`tooltip`, `SevenTip::Running`: Windows 7
@@ -222,6 +222,25 @@ mod tests {
         };
         let other: Vec<&String> = found.iter().filter(|l| !allowed(l)).collect();
         assert!(other.is_empty(), "decided by seven_aero alone: {other:?}");
+    }
+
+    /// Aero is on at every size (2026-12-12: an enlarged bar has the 100% glass enlarged): the one
+    /// meaning hangs on the bar style and Aero ticked, never on the bar's scale.
+    #[test]
+    fn aero_glass_does_not_depend_on_the_bars_scale() {
+        use bevel_core::theme::BarStyle;
+        assert!(crate::bar::aero_glass_of(BarStyle::Seven, true));
+        assert!(!crate::bar::aero_glass_of(BarStyle::Seven, false));
+        for style in [BarStyle::Classic, BarStyle::Win31, BarStyle::Xp, BarStyle::Vista] {
+            assert!(!crate::bar::aero_glass_of(style, true), "{style:?}");
+        }
+        let bar = include_str!("bar.rs");
+        for head in ["pub fn aero_glass(&self)", "fn aero_glass_of("] {
+            let body = &bar[bar.find(head).unwrap()..];
+            let end = ["\n    }\n", "\n}\n"].iter().filter_map(|e| body.find(e)).min().unwrap();
+            let body = &body[..end];
+            assert!(!body.contains("scale"), "{head} reads a scale: {body}");
+        }
     }
 
     /// A switch to Windows' taskbar leaves nothing of Aero's over it: the peek's cover and the
