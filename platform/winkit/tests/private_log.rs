@@ -116,6 +116,19 @@ fn names_used(call: &str) -> Vec<String> {
     names
 }
 
+/// Names that hold another program's or the person's text wherever they are used (the 7 style's
+/// Aero series, 2026-12-12): a window's class or title, a network's name, a profile's, a key. In a
+/// log call they are refused in every form (`{ssid}`, `{class:?}`, an argument `title`, `n.ssid`),
+/// however they are passed through a variable; words of the text pass.
+/// (A window's title is refused by its own patterns above: `title()` is also the name of
+/// Bevel95's own looks and depths.)
+const PRIVATE_NAMES: &[&str] = &["ssid", "ssids", "class", "class_name", "classname", "window_class", "window_title", "profile_name", "passphrase", "password"];
+
+/// The private names a log call uses as code.
+fn private_names_in(call: &str) -> Vec<String> {
+    names_used(call).into_iter().filter(|n| PRIVATE_NAMES.contains(&n.as_str())).collect()
+}
+
 /// The tray-choice names a log call of `file` uses.
 fn tray_choice_names_in(file: &Path, call: &str) -> Vec<String> {
     if !file.file_name().and_then(|f| f.to_str()).is_some_and(|f| TRAY_CHOICE_FILES.contains(&f)) {
@@ -211,6 +224,9 @@ fn log_calls_carry_no_private_text() {
             for name in tray_choice_names_in(file, &call) {
                 found.push(format!("{}:{line}: another program's path or name (`{name}`, tray_choice) in {call}", file.display()));
             }
+            for name in private_names_in(&call) {
+                found.push(format!("{}:{line}: a class, title, network's or profile's name or key (`{name}`) in {call}", file.display()));
+            }
         }
     }
     assert!(calls > 300, "the log calls were found ({calls})");
@@ -221,6 +237,31 @@ fn log_calls_carry_no_private_text() {
 fn the_reader_finds_calls_and_their_arguments() {
     let calls = log_calls("fn log(text: &str) {}\n    log(&format!(\"Run: {text}\", f(x)));\n    catalog(1);\n");
     assert_eq!(calls, [(2, "log(&format!(\"Run: {text}\", f(x)))".to_string())]);
+}
+
+/// A class name or a network's name passed through a variable is refused in any file, in every
+/// form; words of the text pass.
+#[test]
+fn a_class_or_a_networks_name_is_refused_through_a_variable() {
+    for line in [
+        "        log(&format!(\"wi-fi: connected to {ssid}\"));\n",
+        "        log(&format!(\"wi-fi: {}\", n.ssid));\n",
+        "        log(&format!(\"peek: {x}\", x = class));\n",
+        "        log(&format!(\"peek: {class:?}\"));\n",
+        "        crate::log::counted(&N, &format!(\"window {}\", window_title));\n",
+        "        log(&format!(\"wi-fi: profile {}\", profile_name));\n",
+    ] {
+        let calls = log_calls(line);
+        assert_eq!(calls.len(), 1, "{line}");
+        assert!(!private_names_in(&calls[0].1).is_empty(), "not refused: {line}");
+    }
+    for line in [
+        "        log(\"wi-fi: the network's name and class are never logged\");\n",
+        "        log(&format!(\"Aero Peek: {} sheet(s)\", sheets.len()));\n",
+    ] {
+        let calls = log_calls(line);
+        assert!(private_names_in(&calls[0].1).is_empty(), "refused: {line}");
+    }
 }
 
 /// The lines found on 2026-11-21 would now be refused, however they are written; what replaced
