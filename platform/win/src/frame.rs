@@ -57,6 +57,24 @@ pub fn stop(hwnd: HWND, id: usize) {
     runs().retain(|r| r.hwnd != hwnd as usize || r.id != id);
 }
 
+/// Starts (`on`) or stops window `hwnd`'s `WM_TIMER` `id`: on the frame clock under Aero, else on
+/// Windows' plain 15 ms timer (Windows 7 Basic stays off the frame clock, as main has it).
+pub fn run(hwnd: HWND, id: usize, aero: bool, on: bool) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
+    match (aero, on) {
+        (true, true) => start(hwnd, id),
+        (true, false) => stop(hwnd, id),
+        // SAFETY: the caller's own window and timer.
+        (false, true) => {
+            unsafe { SetTimer(hwnd, id, 15, None) };
+        }
+        (false, false) => {
+            // SAFETY: as above.
+            unsafe { KillTimer(hwnd, id) };
+        }
+    }
+}
+
 /// The message loop took `WM_TIMER` `id` for `hwnd`: the next frame may post it again.
 pub fn took(hwnd: HWND, id: usize) {
     if let Some(r) = runs().iter_mut().find(|r| r.hwnd == hwnd as usize && r.id == id) {

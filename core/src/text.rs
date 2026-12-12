@@ -95,6 +95,26 @@ pub fn segoe(px: i32, italic: bool) -> &'static Font {
     })
 }
 
+const STORED_BOLD: [(i32, crate::art::Pic); 5] = [
+    (12, crate::art::pic("letters/segoe-ui-bold-12px-cleartype", crate::art::ANY)),
+    (15, crate::art::pic("letters/segoe-ui-bold-15px-cleartype", crate::art::ANY)),
+    (18, crate::art::pic("letters/segoe-ui-bold-18px-cleartype", crate::art::ANY)),
+    (21, crate::art::pic("letters/segoe-ui-bold-21px-cleartype", crate::art::ANY)),
+    (24, crate::art::pic("letters/segoe-ui-bold-24px-cleartype", crate::art::ANY)),
+];
+
+/// Windows 7's Segoe UI Bold with ClearType at `px` (as `segoe`: 12..24, the nearest lower size),
+/// printable ASCII only: drawn by the contributor's Windows 7 VM itself (GDI, CreateFont weight 700, white on
+/// black; 2026-12-09) and stored with their coverage levels as the regular ones.
+pub fn segoe_bold(px: i32) -> &'static Font {
+    static READ: [std::sync::OnceLock<Font>; 5] = [const { std::sync::OnceLock::new() }; 5];
+    let k = STORED_BOLD.iter().rposition(|&(p, _)| p <= px.max(12)).expect("12 px is stored");
+    READ[k].get_or_init(|| match Font::from_stored_smooth(&STORED_BOLD[k].1, "Segoe UI Bold") {
+        Ok(font) => font,
+        Err(e) => panic!("Bevel95's built-in letters cannot be read (a mistake in the program): {e}"),
+    })
+}
+
 /// Windows XP's caption letters (Luna's title bars, XP folder windows): Trebuchet MS bold 10 pt (13 px)
 /// with XP's "Standard" smoothing, as GDI draws them from the owner's XP's own trebucbd.ttf
 /// (bevel-winkit's `font::gdi::tests::regenerate_xp_caption_letters`), read once and kept.

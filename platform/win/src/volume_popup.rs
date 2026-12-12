@@ -67,6 +67,10 @@ fn with_open<R>(f: impl FnOnce(&mut Open) -> R) -> Option<R> {
 /// it (`volume::place`).
 pub fn open(owner: HWND, at: POINT) {
     close(false);
+    // Under the 7 style, Windows 7's flyout instead.
+    if crate::seven_volume::open(owner) {
+        return;
+    }
     let Some(volume) = audio::Volume::open() else {
         return;
     };
@@ -117,6 +121,9 @@ pub fn open(owner: HWND, at: POINT) {
 /// Closes the volume control (if open; returns whether it was). With `give_back_focus`, the
 /// window that had the focus before gets it back (after Esc; not after a click elsewhere).
 pub fn close(give_back_focus: bool) -> bool {
+    if crate::seven_volume::close(give_back_focus) {
+        return true;
+    }
     let Some(open) = OPEN.with(|cell| cell.try_borrow_mut().ok().and_then(|mut o| o.take())) else {
         return false;
     };

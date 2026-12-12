@@ -2705,6 +2705,48 @@ Dialog templates of each Windows' own SHELL32.DLL: 1041 a file, 1042 several ite
 - Not matched yet: the link's letters (Windows' ClearType fringes differ from Bevel95's Segoe UI on 259 to 556
   pixels of the link; its ink's place and size are Windows').
 
+## Windows 7's volume flyout (measured 2026-12-09 on Windows 7 Ultimate SP1, `core/src/seven/volume.rs`)
+
+- Sources: the contributor's Windows 7 VM's captures at 96, 120, 144, 168 and 192 DPI, the flyout in every state (at rest, the
+  pointer on the picture, on the mute button, on "Mixer", each pressed, muted, the volume at 0, 40, 60 and 100%),
+  films of its opening, closing and hover fades at 96 DPI, and at 96 DPI the meter with 1 kHz tones of known
+  loudness playing; mmres.dll 3010 (the device), SndVol.exe 110 and 111 (the speaker, muted), aero.msstyles 917,
+  918, 919 (the thumb) and 924 (the channel). The core's face equals the captures within a unit on every pixel but
+  about ten per shot (at most 5 off), out of the tooltips Windows left fading in two shots, the meter's "ding" in
+  the shots where the volume moved, and the link's letters (below).
+- The face (white, inside the flyouts' frame: `flyout::border`): 68x289, 78x385, 98x481, 117x578, 127x616 at the
+  five DPIs, with the link band (the box of hidden icons' colours) 43 / 53 / 65 / 75 / 86 rows at its bottom.
+  Centred on the speaker's picture, its window's bottom `aero_gap` (8 / 10 / 12 / 14 / 16) above the bar. It
+  opens and closes at once.
+- The device's button (x, y in the face; 8 q + 7 by 8 q + 4): (14, 12), (16, 16), (20, 20), (24, 24), (26, 25);
+  its picture 8 q square (32 / 40 / 48 / 56 / 64: 48 shrunk to 40 and enlarged to 56 and 64 by Windows), 3 in
+  and 2 down. The mute button (8 q by 8 q - 2): (18, 198), (20, 264), (25, 329), (30, 395), (33, 421); its
+  speaker 4 q square at (2 q, 2 q - 1). Under the pointer a button's box fades in four steps over about 200 ms
+  (its border 255, 236, 217, 197, 178), and out the same; pressed, the darker box at once and the picture one
+  column right (not down). The boxes are cut from the captures.
+- The slider: the channel (x, y, w, h) (23, 68, 6, 117), (29, 90, 7, 158), (34, 111, 9, 200), (39, 131, 10,
+  245), (39, 139, 12, 262), 924's nine-grid (top row 9B9C9C, B0B0B0..., EEEFEF; sides B0B0B0 and FDFDFD, inside
+  E7EAEA; bottom row EEEFEF, FCFCFC..., FDFDFD). The thumb (x, top at 100%, w, h, rows to 0%): (21, 64, 19, 11,
+  114), (24, 86, 24, 12, 153), (31, 106, 26, 14, 195), (36, 125, 26, 14, 242), (39, 132, 26, 14, 261); its top
+  `round((1 - volume) x travel)` rows down; the theme's images (premultiplied) area-averaged from their content
+  to the thumb's size: state 4 (focused) at rest, 2 under the pointer and while held, 1 at half its alpha when
+  muted (no hot look then), the muted one a column wider and a row higher from 120 DPI. The keys move it 1%
+  (arrows) and 20% (Page Up / Down), Home 100%, End 0. The wedge and ticks right of the channel are cut from the
+  captures: (29, 64) 17x125, (36, 86) 16x165, (43, 106) 23x209, (49, 126) 29x255, (51, 134) 33x273.
+- The meter, in the channel (inner rows `h - 2`), from GetPeakValue (`peak`, before the volume): silent, the
+  channel as at rest; playing, from the bottom `round(peak x volume x inner)` rows green (none when muted), its
+  green from CC on its top row to 9A on its bottom one (columns: left 84 G 85, middle 33 G 33, right 8D (G+231)/2
+  8D), the channel's bottom row then C1DAC1 / 8CBF8C / C2DBC2; above it up to `round(peak x inner)` rows grey
+  (D5D7D7, C3C5C5, E6E6E6). Read every 30 ms.
+- "Mixer": Segoe UI 9 pt in 0066CC, its ink centred (rounded right), its top 17 / 21 / 27 / 30 / 36 rows down
+  the band; under the pointer underlined across the letters' advances 27 / 33 / 42 / 48 / 55 rows down the band.
+  Its letters are the 7 style's ClearType letters as everywhere (Windows 7's ClearType blend, below).
+- Clicks: the picture opens the Sound window on Playback, the mute button mutes, "Mixer" the volume mixer. Its
+  tooltips ("Speakers: High Definition Audio Device", "Mute Speakers") are not drawn.
+- PROVISIONAL: the meter's colours at 120 to 192 DPI (measured at 96, assumed scaled with the channel); the
+  40-pixel device picture and the 28-pixel speakers (the shrinking filter is not known: from the captures, within
+  a few units); faint remains of the pictures in the device's box at 120 DPI and the mute box at 168.
+
 ## Windows 7's language button (measured 2026-12-09 on Windows 7 Ultimate SP1, `core/src/seven/mod.rs`, `platform/win/src/language.rs`)
 
 - Sources: the Windows 7 VM with French (France) and English (United States): the bar over black and white
@@ -2759,6 +2801,88 @@ Dialog templates of each Windows' own SHELL32.DLL: 1041 a file, 1042 several ite
   after about 5 s (ten double-click times) if it stays.
 - Not done: other DPIs (sizes scaled, PROVISIONAL); the Basic look's tooltip of a running button (its label,
   unmeasured); the shadow.
+
+## Windows 7's network flyout (measured 2026-12-09 on Windows 7 Ultimate SP1, `core/src/seven/network.rs`)
+
+- Sources: the contributor's Windows 7 VM's captures at 96, 120, 144, 168 and 192 DPI (wired, one network: at rest, the pointer
+  on the refresh button, the button pressed, the pointer on the link); VAN.dll's markup (UIFILE 1000: the
+  connected network's row, the refresh button, the links pane) and strings (2004 "Currently connected to:", 2100
+  "Open Network and Sharing Center", 3011 to 3015 the access lines), VAN.dll's icon group 6 (refresh) and
+  pnidui.dll 2400 (Home: a house), 2401 (Public: a park bench), 2402 (Work: office buildings), 2407 (unidentified).
+  Out of the letters (below), the core's face equals the captures within a unit; each text's ink box equals
+  Windows' within a column (the lighter fringes).
+- The face (white, inside the flyouts' frame, placed as the volume flyout's on the network icon): 264x114,
+  331x154, 397x177, 464x210, 530x232 with one network, the link band (the box of hidden icons' colours: CCD9EA,
+  D9E3F0, E8EEF7, EDF2F9, F0F4FA, then F1F5FB) 41 / 54 / 65 / 78 / 86 rows from 73 / 100 / 112 / 132 / 146; no
+  separator line. Each more network adds a row 48 / 68 / 74 / 88 / 96 high; with none the face keeps one row's
+  height.
+- "Currently connected to:" (Segoe UI 9 pt, 000000) its ink from (12, 12), (15, 16), (18, 18), (21, 22), (24, 25).
+  The refresh button 24 rp square, its right edge 3 rp in from the face's and 2 rp down: (237, 2, 24), (297, 3,
+  30), (356, 3, 36), (417, 4, 42), (476, 4, 48); its icon (SM_CXSMICON: 16 / 20 / 24 / 28 / 32, the 28 cut from
+  the 168 capture) 4 rp in. Under the pointer the whole hot button (cut from the captures, icon included)
+  replaces it; pressed, the same box with the icon one rp right and down (23 pixels at 144 DPI). A click reads the
+  networks again.
+- A network's row: its kind's picture (32 at 96 DPI, 48 above) at (10, 33), (13, 42), (15, 51), (18, 64), (20,
+  74); its name in Segoe UI 9 pt bold, ink from (50, 37), (71, 51), (76, 56), (81, 66), (85, 74); its access
+  ("Internet access", "No Internet access", "Internet and domain access", "Domain access only", "No network
+  access") in Segoe UI 9 pt, ink from (50, 52), (71, 71), (75, 82), (80, 97), (84, 107). From Windows' Network
+  List Manager: the connected networks, their category (Public, Private as Home, Domain) and connectivity.
+- "Open Network and Sharing Center": Segoe UI 9 pt in 0066CC, ink from 41 / 52 / 62 / 72 / 80 and 17 / 23 / 27 /
+  33 / 36 rows down the band; under the pointer underlined 27 / 35 / 43 / 51 / 56 rows down the band from its
+  first ink column to its last but one. A click opens the Network and Sharing Center.
+- The letters are the 7 style's ClearType letters (Windows 7's ClearType blend, below).
+- No network connected: "Not connected" for the header and, at the access line's place, "Connections are
+  available" or "No connections are available" (van.dll.mui 2005, 2002, 2001); Windows 7's picture beside it
+  (VAN.dll 3 and 4) and its Troubleshoot link are left out.
+- The Wi-Fi list (PROVISIONAL as a whole: the contributor's VM has no Wi-Fi adapter, so it is van.dll's markup (UIFILE 1000:
+  AvailableAdapterListEntry, AvailableNetworkListEntry, NetworkExpandoConnect and NetworkExpandoDisconnect) put
+  together with the pieces Windows 7 drew itself, never seen whole). Under the connected networks, when an adapter
+  sees networks (`wifi::available`, read on a thread of its own, after a scan when refresh is pressed): rp is
+  MulDiv(n, dpi, 96); T the letters' height (15 / 20 / 25 / 30 / 32).
+  - The adapter's entry, 32 / 41 / 51 / 60 / 66 high: a 1 rp line of CCCCCC (gtc(CONTROLPANEL, 17, 0)), then
+    "Wireless Network Connection" (Windows 7's name for it) in 575757 at 11 rp, 8 rp down, and LISTVIEW 9's
+    expanded expando button (15 / 19 / 23 / 23 / 23) 8 rp in from the right, centred on the letters.
+  - A network's row, 30 / 40 / 46 / 58 / 60 high (3 rp + max(24 rp, max(4 rp + T, I)) + 3 rp): its name in the
+    link colour (bold when connected) at 8 rp, (24 rp - T) / 2 below 3 rp; WlanMM.dll's signal picture (I = 24 /
+    32 / 32 / 48 / 48; 3132 + bars secured, 3142 + bars open) 10 rp in from the right; "Connected" (WlanMM 208)
+    6 rp left of it, 4 rp below the picture's top; the bars none at quality 0, else 5 x quality / 100 + 1, at
+    most 5. Explorer::LISTVIEW 1 under it: state 2 under the pointer, 3 selected, 6 selected under the pointer
+    (7x74 at every DPI, its 3-pixel edges kept, the middle sampled nearest at pixel centres; within a level of
+    Windows' stretch at 20 to 120 rows).
+  - The selected row opens 32 / 42 / 51 / 60 / 66 rows more: 3 rp down, Button 3's check box (13 / 16 / 20 / 20 /
+    20) at 9 rp and "Connect automatically" 3 rp right of it (not for the connected network), and Button 1 (state
+    5, default; 2 hot, 3 pressed) 10 rp in from the right, the words' width + 24 rp wide and T + 8 rp high (69x23
+    / 84x30 / 101x37 / 119x44 / 137x48 for Connect), its words centred; 6 rp below. Connect connects with the
+    network's saved profile; without one, an open network gets a profile at once and a secured one opens Windows 11's
+    own list (no "Connect to a Network" yet), the box giving the new profile's connectionMode (auto or
+    manual); an 802.1X network opens Windows 11's own list. Disconnect disconnects. Both close the flyout
+    (Windows 7 keeps it open); for a profile that exists the box is not written. A network two adapters hear is
+    one row: the connected adapter's, else the one with the profile, else the strongest, so Connect and
+    Disconnect go to that adapter.
+  - Folding: a click on the adapter's entry (van.dll's VanUiAdapterTileButton, the whole line below its rule;
+    the expando inside it is no button) folds its networks away, the entry alone left, and shows LISTVIEW 8 (the
+    collapsed expando); a second click unfolds (LISTVIEW 9). Under the pointer the line wears Explorer::LISTVIEW
+    1 state 2 and the expando state 2; held, state 6 and the expando state 3 (van.dll's AeroStyle). Folded until
+    the flyout closes (whether Windows 7 remembered it is not known). PROVISIONAL: the expando's hot and pressed
+    states following the line's (the markup gives the expando its own).
+  - The radio off (a deliberate addition, PROVISIONAL places): Windows 7 left an adapter with its radio off out
+    of the list, and offered "Turn on wireless capability" only from Network Diagnostics (WLanHC.dll.mui 1009,
+    1608), which Windows 11 has not. With every Wi-Fi radio off (`wifi::radio_off`, WlanQueryInterface's radio
+    state) the adapter's entry shows, then 8 rp down at its name's x "Wireless capability is turned off" in black
+    and, 4 rp under, "Turn on wireless capability" in the link colour, underlined under the pointer; 8 rp below.
+    The link turns the radio on with Windows' Radio Management API (Windows.Devices.Radios, RequestAccessAsync
+    then SetStateAsync; no administrator needed, unlike WlanSetInterface's radio state), then scans.
+  - Location access denied (Bevel95's own, PROVISIONAL places): Windows 11 counts the network list as location
+    use and refuses it (WlanGetAvailableNetworkList: access denied) while location is off for desktop apps. The
+    adapter's entry then shows, at the radio-off lines' places, "No list: location access is off" in black and
+    "Open Windows' network list" in the link colour, which opens Windows 11's own list.
+  - Shift+click on the network icon opens Windows 11's own list instead of the flyout.
+  - As many networks show as fit above the bar (Windows 7 scrolls the rest). Left out: the warning block of an
+    open network (van.dll.mui 2012), the connection's own name (Windows 11's "Wi-Fi").
+- PROVISIONAL: the Work, Public and unidentified pictures were not seen on the contributor's VM (only Home), and a domain
+  network wears Work's; the refresh button's hover switches at once (the captures are stills) and does not keep
+  its hot look while it holds the focus after a click, as Windows' does; the rows of several networks (the
+  markup's, not measured).
 
 ## Windows 7's ClearType blend (measured 2026-12-09 on Windows 7 Ultimate SP1, `core/src/cleartype.rs`)
 

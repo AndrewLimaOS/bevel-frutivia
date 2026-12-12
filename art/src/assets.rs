@@ -57,6 +57,12 @@ pub(crate) const ENTRIES: &[Entry] = &[
     file!("letters/segoe-ui-italic-18px-cleartype", EVERY_LOOK, TrueColor, "fonts/segoe-ui-italic-18px-cleartype.glyphs"),
     file!("letters/segoe-ui-italic-21px-cleartype", EVERY_LOOK, TrueColor, "fonts/segoe-ui-italic-21px-cleartype.glyphs"),
     file!("letters/segoe-ui-italic-24px-cleartype", EVERY_LOOK, TrueColor, "fonts/segoe-ui-italic-24px-cleartype.glyphs"),
+    // Its bold (the network flyout's names), drawn by the Windows 7 VM itself, printable ASCII.
+    file!("letters/segoe-ui-bold-12px-cleartype", EVERY_LOOK, TrueColor, "fonts/segoe-ui-bold-12px-cleartype.glyphs"),
+    file!("letters/segoe-ui-bold-15px-cleartype", EVERY_LOOK, TrueColor, "fonts/segoe-ui-bold-15px-cleartype.glyphs"),
+    file!("letters/segoe-ui-bold-18px-cleartype", EVERY_LOOK, TrueColor, "fonts/segoe-ui-bold-18px-cleartype.glyphs"),
+    file!("letters/segoe-ui-bold-21px-cleartype", EVERY_LOOK, TrueColor, "fonts/segoe-ui-bold-21px-cleartype.glyphs"),
+    file!("letters/segoe-ui-bold-24px-cleartype", EVERY_LOOK, TrueColor, "fonts/segoe-ui-bold-24px-cleartype.glyphs"),
     file!("letters/cleartype-blend", EVERY_LOOK, TrueColor, "fonts/cleartype-blend.bin"),    file!("letters/verdana-11px", EVERY_LOOK, TrueColor, "fonts/verdana-11px.glyphs"),
     file!("letters/verdana-11px-bold", EVERY_LOOK, TrueColor, "fonts/verdana-11px-bold.glyphs"),
     file!("letters/verdana-21px-bold", EVERY_LOOK, TrueColor, "fonts/verdana-21px-bold.glyphs"),

@@ -324,6 +324,76 @@ fn nlm_name(adapter: GUID) -> Option<String> {
     }
 }
 
+/// INetworkListManager::GetNetworks (7) with NLM_ENUM_NETWORK_CONNECTED; IEnumNetworks::Next (8);
+/// INetwork: GetDomainType (12), GetConnectivity (17), GetCategory (18).
+const GET_NETWORKS: usize = 7;
+const CONNECTED: u32 = 1;
+const GET_DOMAIN_TYPE: usize = 12;
+const GET_CONNECTIVITY: usize = 17;
+const GET_CATEGORY: usize = 18;
+/// NLM_CONNECTIVITY's IPv4 and IPv6 internet, local network and subnet flags.
+const INTERNET: u32 = 0x40 | 0x400;
+const LOCAL: u32 = 0x20 | 0x200 | 0x10 | 0x100;
+type GetFlags = unsafe extern "system" fn(*mut c_void, *mut u32) -> HRESULT;
+type GetNetworks = unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void) -> HRESULT;
+
+/// The networks this PC is connected to, as Windows 7's network flyout lists them: their names,
+/// kinds and access, from the Network List Manager. COM must be initialized on this thread.
+pub fn connected_networks() -> Vec<bevel_core::seven::network::Connected> {
+    use bevel_core::seven::network::{Access, Connected, Kind};
+    let mut found = Vec::new();
+    let mut manager: *mut c_void = null_mut();
+    // SAFETY: every object is used through its documented method table and released; strings
+    // returned as BSTR are freed.
+    unsafe {
+        let hr = CoCreateInstance(&CLSID_NETWORK_LIST_MANAGER, null_mut(), CLSCTX_ALL, &IID_NETWORK_LIST_MANAGER, &mut manager);
+        if hr < 0 || manager.is_null() {
+            return found;
+        }
+        let mut networks: *mut c_void = null_mut();
+        let hr = method::<GetNetworks>(manager, GET_NETWORKS)(manager, CONNECTED, &mut networks);
+        release(manager);
+        if hr < 0 || networks.is_null() {
+            return found;
+        }
+        loop {
+            let (mut network, mut fetched): (*mut c_void, u32) = (null_mut(), 0);
+            if method::<Next>(networks, NEXT)(networks, 1, &mut network, &mut fetched) != 0 || fetched == 0 {
+                break;
+            }
+            let mut name: BSTR = null_mut();
+            let mut label = String::new();
+            if method::<GetName>(network, GET_NAME)(network, &mut name) >= 0 && !name.is_null() {
+                let len = (0..).take_while(|&i| *name.add(i) != 0).count();
+                label = String::from_utf16_lossy(std::slice::from_raw_parts(name, len));
+                SysFreeString(name);
+            }
+            let (mut domain, mut connectivity, mut category) = (0u32, 0u32, 0u32);
+            method::<GetFlags>(network, GET_DOMAIN_TYPE)(network, &mut domain);
+            method::<GetFlags>(network, GET_CONNECTIVITY)(network, &mut connectivity);
+            method::<GetFlags>(network, GET_CATEGORY)(network, &mut category);
+            release(network);
+            let domain = domain != 0 || category == 2;
+            let access = match (connectivity & INTERNET != 0, domain, connectivity & LOCAL != 0) {
+                (true, true, _) => Access::InternetAndDomain,
+                (true, false, _) => Access::Internet,
+                (false, true, _) => Access::DomainOnly,
+                (false, false, true) => Access::NoInternet,
+                (false, false, false) => Access::None,
+            };
+            // Windows 11 keeps Public, Private and Domain; Windows 7's Home is today's Private.
+            let kind = match category {
+                0 => Kind::Public,
+                1 => Kind::Home,
+                _ => Kind::Domain,
+            };
+            found.push(Connected { name: label, kind, access });
+        }
+        release(networks);
+    }
+    found
+}
+
 fn same_guid(a: &GUID, b: &GUID) -> bool {
     (a.data1, a.data2, a.data3, a.data4) == (b.data1, b.data2, b.data3, b.data4)
 }

@@ -1,7 +1,8 @@
-//! The speakers' volume, for the classic volume control: Windows' Core Audio, the default
-//! output device's IAudioEndpointVolume. Called through the documented COM interfaces' method
-//! tables, like the shell's icon list in start_menu.rs (windows-sys has the class id and
-//! constants but no COM wrappers; no other crate is needed).
+//! The speakers' volume, for the volume controls: Windows' Core Audio, the default output
+//! device's IAudioEndpointVolume (and its IAudioMeterInformation, for Windows 7's meter). Called
+//! through the documented COM interfaces' method tables, like the shell's icon list in
+//! start_menu.rs (windows-sys has the class id and constants but no COM wrappers; no other crate
+//! is needed).
 
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
@@ -16,6 +17,8 @@ use crate::log::log;
 /// endpointvolume.h.
 const IID_DEVICE_ENUMERATOR: GUID = GUID::from_u128(0xA95664D2_9614_4F35_A746_DE8DB63617E6);
 const IID_ENDPOINT_VOLUME: GUID = GUID::from_u128(0x5CDF2C82_841E_4546_9722_0CF74078229A);
+/// IID_IAudioMeterInformation, from endpointvolume.h.
+const IID_METER: GUID = GUID::from_u128(0xC02216F6_8C67_4B5B_9D00_D008E73E0064);
 
 /// Method slots: every interface starts with IUnknown's QueryInterface, AddRef, Release.
 /// IMMDeviceEnumerator: EnumAudioEndpoints, GetDefaultAudioEndpoint. IMMDevice: Activate.
@@ -28,6 +31,8 @@ const SET_MASTER_SCALAR: usize = 7;
 const GET_MASTER_SCALAR: usize = 9;
 const SET_MUTE: usize = 14;
 const GET_MUTE: usize = 15;
+/// IAudioMeterInformation: GetPeakValue.
+const GET_PEAK: usize = 3;
 
 type GetDefaultAudioEndpoint = unsafe extern "system" fn(*mut c_void, i32, i32, *mut *mut c_void) -> HRESULT;
 type Activate = unsafe extern "system" fn(*mut c_void, *const GUID, u32, *const c_void, *mut *mut c_void) -> HRESULT;
@@ -46,6 +51,60 @@ pub fn init() {
     unsafe { CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32) };
 }
 
+/// The default output device's interface `iid` (`what` names it in the log), or `None`.
+fn activate(iid: &GUID, what: &str) -> Option<*mut c_void> {
+    // SAFETY: documented COM calls with valid in/out pointers; every reference obtained is released
+    // but the one returned (its owner releases it when dropped).
+    unsafe {
+        let mut enumerator: *mut c_void = null_mut();
+        let hr = CoCreateInstance(&MMDeviceEnumerator, null_mut(), CLSCTX_INPROC_SERVER, &IID_DEVICE_ENUMERATOR, &mut enumerator);
+        if hr != 0 || enumerator.is_null() {
+            log(&format!("volume: no audio device list (error {hr:#x})"));
+            return None;
+        }
+        let mut device: *mut c_void = null_mut();
+        let get_default = method::<GetDefaultAudioEndpoint>(enumerator, GET_DEFAULT_AUDIO_ENDPOINT);
+        let hr = get_default(enumerator, eRender, eMultimedia, &mut device);
+        release(enumerator);
+        if hr != 0 || device.is_null() {
+            log(&format!("volume: no default output device (error {hr:#x})"));
+            return None;
+        }
+        let mut out: *mut c_void = null_mut();
+        let hr = method::<Activate>(device, ACTIVATE)(device, iid, CLSCTX_INPROC_SERVER, null(), &mut out);
+        release(device);
+        if hr != 0 || out.is_null() {
+            log(&format!("volume: the output device has no {what} (error {hr:#x})"));
+            return None;
+        }
+        Some(out)
+    }
+}
+
+/// The default output device's peak meter: how loud what it plays is, before its volume.
+pub struct Meter(*mut c_void);
+
+impl Meter {
+    pub fn open() -> Option<Meter> {
+        activate(&IID_METER, "meter").map(Meter)
+    }
+
+    /// The loudest sample of the last moment, 0.0 to 1.0.
+    pub fn peak(&self) -> f32 {
+        let mut peak = 0.0;
+        // SAFETY: a live IAudioMeterInformation and a valid out-pointer.
+        unsafe { method::<GetScalar>(self.0, GET_PEAK)(self.0, &mut peak) };
+        peak
+    }
+}
+
+impl Drop for Meter {
+    fn drop(&mut self) {
+        // SAFETY: the reference Meter::open got.
+        unsafe { release(self.0) };
+    }
+}
+
 /// The default output device's volume control, as it is when opened (opened afresh each time
 /// it is needed, so a new default device is followed).
 pub struct Volume(*mut c_void);
@@ -53,32 +112,7 @@ pub struct Volume(*mut c_void);
 impl Volume {
     /// Opens the default output device's volume, or `None` if there is no such device.
     pub fn open() -> Option<Volume> {
-        // SAFETY: documented COM calls with valid in/out pointers; every reference obtained is
-        // released (the volume's when the `Volume` is dropped).
-        unsafe {
-            let mut enumerator: *mut c_void = null_mut();
-            let hr = CoCreateInstance(&MMDeviceEnumerator, null_mut(), CLSCTX_INPROC_SERVER, &IID_DEVICE_ENUMERATOR, &mut enumerator);
-            if hr != 0 || enumerator.is_null() {
-                log(&format!("volume: no audio device list (error {hr:#x})"));
-                return None;
-            }
-            let mut device: *mut c_void = null_mut();
-            let get_default = method::<GetDefaultAudioEndpoint>(enumerator, GET_DEFAULT_AUDIO_ENDPOINT);
-            let hr = get_default(enumerator, eRender, eMultimedia, &mut device);
-            release(enumerator);
-            if hr != 0 || device.is_null() {
-                log(&format!("volume: no default output device (error {hr:#x})"));
-                return None;
-            }
-            let mut volume: *mut c_void = null_mut();
-            let hr = method::<Activate>(device, ACTIVATE)(device, &IID_ENDPOINT_VOLUME, CLSCTX_INPROC_SERVER, null(), &mut volume);
-            release(device);
-            if hr != 0 || volume.is_null() {
-                log(&format!("volume: the output device has no volume control (error {hr:#x})"));
-                return None;
-            }
-            Some(Volume(volume))
-        }
+        activate(&IID_ENDPOINT_VOLUME, "volume control").map(Volume)
     }
 
     /// The volume, 0.0 to 1.0 (as Windows' own slider shows it).
