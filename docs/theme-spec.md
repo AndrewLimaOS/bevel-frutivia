@@ -3059,8 +3059,8 @@ Dialog templates of each Windows' own SHELL32.DLL: 1041 a file, 1042 several ite
     20) at 9 rp and "Connect automatically" 3 rp right of it (not for the connected network), and Button 1 (state
     5, default; 2 hot, 3 pressed) 10 rp in from the right, the words' width + 24 rp wide and T + 8 rp high (69x23
     / 84x30 / 101x37 / 119x44 / 137x48 for Connect), its words centred; 6 rp below. Connect connects with the
-    network's saved profile; without one, an open network gets a profile at once and a secured one opens Windows 11's
-    own list (no "Connect to a Network" yet), the box giving the new profile's connectionMode (auto or
+    network's saved profile; without one, an open network gets a profile at once and a WPA, WPA2, WPA3-SAE or
+    WEP one through "Connect to a Network" (below), the box giving the new profile's connectionMode (auto or
     manual); an 802.1X network opens Windows 11's own list. Disconnect disconnects. Both close the flyout
     (Windows 7 keeps it open); for a profile that exists the box is not written. A network two adapters hear is
     one row: the connected adapter's, else the one with the profile, else the strongest, so Connect and
@@ -3085,6 +3085,27 @@ Dialog templates of each Windows' own SHELL32.DLL: 1041 a file, 1042 several ite
   - Shift+click on the network icon opens Windows 11's own list instead of the flyout.
   - As many networks show as fit above the bar (Windows 7 scrolls the rest). Left out: the warning block of an
     open network (van.dll.mui 2012), the connection's own name (Windows 11's "Wi-Fi").
+- "Connect to a Network" (`core/src/seven/key_dialog.rs`, `platform/win/src/key_dialog.rs`; PROVISIONAL as a
+  whole: never shown by the contributor's VM, which has no Wi-Fi adapter). Words: VAN.dll.mui 4030 (title),
+  wlandlg.dll.mui 260 ("Type the network security key") and DIALOG 301 (a 226 x 55 page: "&Security key:" at 10,
+  10; the box 119 x 14 at 70, 10; "&Hide characters" at 70, 25), WLanConn.dll.mui 1001 ("Connecting to %1 . . ."),
+  1006 ("Windows was unable to connect to %1"), 1000 ("C&lose"). Dialog units of Segoe UI 9 pt; the 7 frame and
+  controls of `aero_controls`; the main instruction in 003399 (Segoe UI 12 pt; the stored 15-pixel letters), 7
+  units in, the page 7 units under it, a F0F0F0 command area with a DFDFDF line, OK and Cancel 50 x 14 units, 4
+  apart, 7 in. Hide characters starts ticked: the key shows as dots.
+  - The key passes through and is not kept: the box is `secret::Secret` (no Undo, no Cut or Copy, hidden or
+    not, its room reserved up front, wiped on drop, painted from its length when hidden); the IME is off on the
+    dialog; the dialog is left out of the glass reads (`glass::leave_out`), so the
+    magnifier never sees it, and it has no picture taken for the close animation (it shows and goes at once).
+  - OK (grey while empty) moves the key out of the box and starts one attempt (no other until it ends): the
+    profile (WLANProfile v1: the name XML-escaped, the SSID's bytes in hex, ESS, authentication and encryption
+    from what the adapter heard, sharedKey passPhrase or networkKey) is written for the current user only
+    (WLAN_PROFILE_USER), its XML and UTF-16 copy wiped once WlanSetProfile has them, then it connects; on failure
+    the profile is removed. Cancel or Close while connecting, the session's end or a change of look cancels the
+    attempt: WlanDisconnect, then WlanDeleteProfile, then the key's memory is wiped; an answer that comes after
+    is dropped (each answer belongs to its attempt). The key is never logged.
+  - Left out: the progress bar while connecting, the Troubleshoot link after a failure, the USB flash drive line
+    (wlandlg 270); Windows 7 had no WPS line.
 - PROVISIONAL: the Work, Public and unidentified pictures were not seen on the contributor's VM (only Home), and a domain
   network wears Work's; the refresh button's hover switches at once (the captures are stills) and does not keep
   its hot look while it holds the focus after a click, as Windows' does; the rows of several networks (the

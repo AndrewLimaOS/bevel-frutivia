@@ -46,6 +46,7 @@ mod glass;
 mod install;
 mod installed;
 mod jump_list;
+mod key_dialog;
 mod keys;
 mod kit;
 mod layered;

@@ -33,6 +33,7 @@
 pub mod flyout;
 pub mod glass;
 pub mod jump;
+pub mod key_dialog;
 pub mod menu;
 pub mod network;
 pub mod overflow;

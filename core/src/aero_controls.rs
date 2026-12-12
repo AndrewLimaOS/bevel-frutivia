@@ -168,7 +168,8 @@ pub fn focus(fb: &mut Framebuffer, r: Rect) {
 }
 
 /// Runs `f` (a box's painting at `at`) lit as Windows 7 lights a check box or radio button: hot
-/// while the pointer is anywhere on the control's `area`, its label too (measured on the contributor's VM).
+/// while the pointer is anywhere on the control's `area`, its label too (measured on the contributor's VM;
+/// the sheets' boxes, and Connect to a Network's Hide characters too).
 pub fn lit_by<R>(area: Option<Rect>, at: (i32, i32), f: impl FnOnce() -> R) -> R {
     match area {
         Some(a) => crate::luna_controls::with_hot(is_hot(a).then_some(at), f),

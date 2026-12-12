@@ -8,8 +8,8 @@
 //! flyout opens, and after a scan when the refresh button is pressed; the last list read shows
 //! meanwhile): a click selects one, Connect connects with its saved profile (Disconnect for the
 //! connected one); an open network without a profile gets one at once, "Connect automatically"
-//! its connection mode; a secured one without a profile, or an 802.1X one, opens Windows' own
-//! list. A click on the adapter's entry folds its networks away (until the flyout closes); with
+//! its connection mode; a secured one without a profile opens "Connect to a Network" (`key_dialog`),
+//! which asks for its key; an 802.1X one opens Windows' own list. A click on the adapter's entry folds its networks away (until the flyout closes); with
 //! the radio off, "Turn on wireless capability" turns it on (`wifi::radio`) and scans. When
 //! Windows refuses the list (location access off: Windows 11 counts it as location use), the
 //! flyout says so and links to Windows' own list. Shift+click on the icon opens Windows' own list
@@ -387,8 +387,9 @@ fn refresh_list(hwnd: HWND) {
     read_wifi(hwnd, true);
 }
 
-/// Connect (with the network's saved profile; a new one for an open network; Windows' own list for
-/// a secured network without a profile, which asks for its key there, or an 802.1X one) or
+/// Connect (with the network's saved profile; a new one for an open network; "Connect to a Network"
+/// for a secured network without a profile, which asks for its key, `key_dialog`; Windows' own list
+/// for an 802.1X one) or
 /// Disconnect (on the adapter it is connected through), on a worker thread; the flyout closes.
 fn connect_selected(hwnd: HWND) {
     let Some((n, auto)) = with_open(|o| o.selected.and_then(|k| o.found.get(k).cloned()).map(|n| (n, o.auto))).flatten() else {
@@ -402,9 +403,10 @@ fn connect_selected(hwnd: HWND) {
             let _ = crate::wifi::connect(&n);
         }),
         Some((_, _, None)) => on_worker(hwnd, "wi-fi connect", None, move || {
-            let _ = crate::wifi::connect_new(&n, "", auto);
+            let _ = crate::wifi::connect_new(&n, bevel_core::secret::Secret::new(0), auto, &crate::wifi::Progress::default());
         }),
-        Some(_) | None => window_list::launch(status::WIFI_LIST),
+        Some(_) => crate::key_dialog::open(n, auto),
+        None => window_list::launch(status::WIFI_LIST),
     }
     close(false);
 }

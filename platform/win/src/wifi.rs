@@ -8,11 +8,14 @@
 //! which the flyout explains, offering Windows' own list.
 //!
 //! A network without a profile gets one made here (`profile_xml`, from what the adapter heard of
-//! its security, as Windows 7's "Connect to a Network" made one: named after the network, for all
-//! users, "Connect automatically" as its connection mode), removed again when the connection fails.
+//! its security, as Windows 7's "Connect to a Network" made one: named after the network, here for
+//! the current user only, "Connect automatically" as its connection mode), removed again when the
+//! connection fails or is cancelled (`Progress`).
 //! A key passes through to Windows and is never saved, logged nor kept by Bevel95: it goes only
 //! into that XML, handed to Windows (which encrypts it in the profile), and the XML and its UTF-16
 //! copy are wiped from memory as soon as Windows has them (`connect_new`).
+
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 
 use std::ptr::{null, null_mut};
 
@@ -22,7 +25,7 @@ use windows_sys::Win32::NetworkManagement::WiFi::{
     dot11_radio_state_off, wlan_interface_state_authenticating, wlan_interface_state_associating, wlan_interface_state_connected,
     wlan_interface_state_disconnected, wlan_interface_state_discovering, wlan_intf_opcode_current_connection,
     wlan_intf_opcode_interface_state, wlan_intf_opcode_radio_state, WLAN_AVAILABLE_NETWORK_CONNECTED, WLAN_AVAILABLE_NETWORK_HAS_PROFILE, WLAN_AVAILABLE_NETWORK_LIST,
-    WLAN_CONNECTION_PARAMETERS, WLAN_INTERFACE_INFO, WLAN_INTERFACE_INFO_LIST, WlanCloseHandle, WlanConnect, WlanDisconnect,
+    WLAN_CONNECTION_PARAMETERS, WLAN_INTERFACE_INFO, WLAN_PROFILE_USER, WLAN_INTERFACE_INFO_LIST, WlanCloseHandle, WlanConnect, WlanDisconnect,
     WlanEnumInterfaces, WlanFreeMemory, WlanGetAvailableNetworkList, WlanOpenHandle, WlanScan, dot11_BSS_type_any,
     wlan_connection_mode_profile, wlan_interface_state_not_ready,
 };
@@ -113,6 +116,14 @@ pub fn profile_xml(n: &Available, key: &str, auto: bool) -> Option<String> {
     xml.push_str(close);
     xml.push_str(tail);
     Some(xml)
+}
+
+/// Overwrites a UTF-16 copy with zeros, its spare room too (as `wipe`).
+fn wipe_wide(wide: &mut Vec<u16>) {
+    wide.resize(wide.capacity(), 0);
+    // SAFETY: the vector's own initialised elements, seen as bytes.
+    wipe(unsafe { std::slice::from_raw_parts_mut(wide.as_mut_ptr().cast::<u8>(), wide.len() * 2) });
+    wide.clear();
 }
 
 /// Overwrites `bytes` with zeros in a way the compiler keeps (the memory a key passed through).
@@ -261,15 +272,62 @@ pub fn connect(n: &Available) -> bool {
     .unwrap_or(false)
 }
 
+/// What a connection's attempt (`connect_new`) shares with the dialog that started it: whether it
+/// was cancelled, whether its profile was written, and whether it was undone already.
+#[derive(Default)]
+pub struct Progress {
+    cancelled: AtomicBool,
+    made: AtomicBool,
+    undone: AtomicBool,
+}
+
+impl Progress {
+    /// Cancels the attempt on `n` (Cancel, Close, the session's end, a change of look): once its
+    /// profile is written, it is undone here; before, the attempt sees the flag and stops or undoes
+    /// it itself.
+    pub fn cancel(&self, n: &Available) {
+        self.cancelled.store(true, SeqCst);
+        self.undo(n);
+    }
+
+    fn cancelled(&self) -> bool {
+        self.cancelled.load(SeqCst)
+    }
+
+    /// Undoes a cancelled attempt, once, whichever thread comes first: WlanDisconnect on its
+    /// adapter, then WlanDeleteProfile of the profile made for it. (`made` is set before
+    /// `cancelled` is read, and `cancelled` before `made`: one of the two sides sees both.)
+    fn undo(&self, n: &Available) {
+        if !self.made.load(SeqCst) || self.undone.swap(true, SeqCst) {
+            return;
+        }
+        log("wi-fi: the connection was cancelled; its profile is removed");
+        disconnect(&n.interface);
+        remove_profile(n);
+    }
+}
+
+/// Removes the profile named after `n` from its adapter.
+fn remove_profile(n: &Available) {
+    let name: Vec<u16> = n.ssid.encode_utf16().chain(Some(0)).collect();
+    with_interfaces("remove profile", |handle, _| {
+        // SAFETY: a valid handle; the name lives until the call returns.
+        unsafe { WlanDeleteProfile(handle, &n.interface, name.as_ptr(), null()) }
+    });
+}
+
 /// Makes a profile for `n` (which has none) with `key` and connects with it, waiting for the
 /// answer (call it on a thread of its own): true once connected. On failure the profile made is
-/// removed again, as Windows 7 did.
+/// removed again, as Windows 7 did; once `progress` is cancelled, the attempt stops and is undone
+/// (`Progress::cancel`).
 ///
-/// The key passes through to Windows only: it is never saved, logged nor kept. The profile's XML
-/// and its UTF-16 copy (each made once, in room reserved up front) are wiped from memory right
-/// after WlanSetProfile has them; the caller wipes its own `key`.
-pub fn connect_new(n: &Available, key: &str, auto: bool) -> bool {
-    let Some(mut xml) = profile_xml(n, key, auto) else {
+/// The key passes through to Windows only: it is never saved, logged nor kept. It is wiped as soon
+/// as the profile's XML holds it (`key` dropped); the XML and its UTF-16 copy (each made once, in
+/// room reserved up front) are wiped right after WlanSetProfile has them, whatever it answered.
+pub fn connect_new(n: &Available, key: bevel_core::secret::Secret, auto: bool, progress: &Progress) -> bool {
+    let xml = profile_xml(n, key.expose(), auto);
+    drop(key);
+    let Some(mut xml) = xml else {
         return false;
     };
     let mut wide: Vec<u16> = Vec::with_capacity(xml.len() + 1);
@@ -278,40 +336,45 @@ pub fn connect_new(n: &Available, key: &str, auto: bool) -> bool {
     // SAFETY: zeros are valid UTF-8; the string is dropped right after.
     wipe(unsafe { xml.as_bytes_mut() });
     drop(xml);
-    let name: Vec<u16> = n.ssid.encode_utf16().chain(Some(0)).collect();
-    let made = with_interfaces("profile", |handle, _| {
-        let mut reason = 0;
-        // SAFETY: a valid handle; the XML lives until the call returns. Flags 0: for all users.
-        let e = unsafe { WlanSetProfile(handle, &n.interface, 0, wide.as_ptr(), null(), 0, null(), &mut reason) };
-        if e != 0 {
-            log(&format!("wi-fi: WlanSetProfile error {e}, reason {reason}"));
-        }
-        e == 0
+    let made = (!progress.cancelled()).then(|| {
+        with_interfaces("profile", |handle, _| {
+            let mut reason = 0;
+            // SAFETY: a valid handle; the XML lives until the call returns. For the current user only.
+            let e = unsafe { WlanSetProfile(handle, &n.interface, WLAN_PROFILE_USER, wide.as_ptr(), null(), 0, null(), &mut reason) };
+            if e != 0 {
+                log(&format!("wi-fi: WlanSetProfile error {e}, reason {reason}"));
+            }
+            e == 0
+        })
     });
-    // SAFETY: the vector's own initialised elements, seen as bytes.
-    wipe(unsafe { std::slice::from_raw_parts_mut(wide.as_mut_ptr().cast::<u8>(), wide.len() * 2) });
+    wipe_wide(&mut wide);
     drop(wide);
-    if made != Some(true) {
+    if made != Some(Some(true)) {
         return false;
     }
+    progress.made.store(true, SeqCst);
     let with_profile = Available { has_profile: true, profile: n.ssid.clone(), ..n.clone() };
-    if connect(&with_profile) && wait_connected(&n.interface, &n.ssid) {
-        return true;
+    let ok = !progress.cancelled() && connect(&with_profile) && wait_connected(&n.interface, &n.ssid, &progress.cancelled);
+    if progress.cancelled() {
+        progress.undo(n);
+        return false;
     }
-    log("wi-fi: the connection failed; the profile made for it is removed");
-    with_interfaces("remove profile", |handle, _| {
-        // SAFETY: a valid handle; the name lives until the call returns.
-        unsafe { WlanDeleteProfile(handle, &n.interface, name.as_ptr(), null()) }
-    });
-    false
+    if !ok {
+        log("wi-fi: the connection failed; the profile made for it is removed");
+        remove_profile(n);
+    }
+    ok
 }
 
 /// Waits (up to 30 s) for adapter `interface` to be connected with profile `profile`: false when it
-/// gives up (back to disconnected after trying) or the time runs out.
-fn wait_connected(interface: &GUID, profile: &str) -> bool {
+/// is cancelled, gives up (back to disconnected after trying) or the time runs out.
+fn wait_connected(interface: &GUID, profile: &str, cancelled: &AtomicBool) -> bool {
     let mut tried = false;
     for _ in 0..60 {
         std::thread::sleep(std::time::Duration::from_millis(500));
+        if cancelled.load(SeqCst) {
+            return false;
+        }
         let state = query::<i32>(interface, wlan_intf_opcode_interface_state).unwrap_or(wlan_interface_state_disconnected);
         if state == wlan_interface_state_connected {
             let now = query::<WLAN_CONNECTION_ATTRIBUTES>(interface, wlan_intf_opcode_current_connection);
@@ -592,14 +655,23 @@ mod tests {
         assert_eq!((list.len(), list[0].interface.data1, list[0].connected), (1, 1, true));
     }
 
-    /// The memory a key passed through is zeroed.
+    /// The memory a key passed through is zeroed: the XML (the key escaped straight into it, its
+    /// room reserved so it never moved) and its UTF-16 copy, spare room included.
     #[test]
     fn a_wiped_key_is_gone() {
-        let mut xml = profile_xml(&net("A", 50, false, ""), "secret", true).unwrap();
-        assert!(xml.contains("secret"));
+        let mut xml = profile_xml(&net("A", 50, false, ""), "s<&>\"'t", true).unwrap();
+        assert!(xml.contains("<keyMaterial>s&lt;&amp;&gt;&quot;&apos;t</keyMaterial>"));
+        assert!(xml.len() <= xml.capacity());
+        let mut wide: Vec<u16> = Vec::with_capacity(xml.len() + 8);
+        wide.extend(xml.encode_utf16());
         // SAFETY: zeros are valid UTF-8.
         wipe(unsafe { xml.as_bytes_mut() });
         assert!(xml.bytes().all(|b| b == 0));
+        let (at, room) = (wide.as_ptr(), wide.capacity());
+        wipe_wide(&mut wide);
+        // SAFETY: the same buffer, all of it initialised by the wipe.
+        let all = unsafe { std::slice::from_raw_parts(at, room) };
+        assert!(wide.is_empty() && all.iter().all(|&c| c == 0));
     }
 
     /// The radios on this PC, read through the Radio Management API without changing them.

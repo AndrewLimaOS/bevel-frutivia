@@ -69,6 +69,8 @@ windows-sys = { version = "=0.61.2", features = [
     "Win32_UI_Controls",
     "Win32_UI_Controls_Dialogs",
     "Win32_UI_HiDpi",
+    # ImmAssociateContextEx: the IME off on Connect to a Network's key box (`key_dialog`).
+    "Win32_UI_Input_Ime",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Magnification",
     "Win32_UI_Shell",
