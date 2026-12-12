@@ -242,6 +242,24 @@ pub fn glass(behind: &Framebuffer, x0: i32, y0: i32, w: i32, h: i32, c: &Coloriz
 mod tests {
     use super::*;
 
+    /// A window's frame strips blurred alone are the whole window's glass there, when each starts
+    /// on a column of the same phase (`properties_window` blurs only the strips).
+    #[test]
+    fn a_strip_of_glass_is_the_whole_glass_there() {
+        let mut behind = Framebuffer::new(90, 70, 0xFF20_4060);
+        for (i, p) in behind.pixels.iter_mut().enumerate() {
+            *p = 0xFF00_0000 | ((i * 2654435761) as u32 & 0x00FF_FFFF);
+        }
+        let c = Colorization::default();
+        let whole = glass(&behind, 12, 9, 60, 50, &c);
+        let strip = glass(&behind, 12 + 44, 9 + 20, 16, 10, &c);
+        for y in 0..10 {
+            for x in 0..16 {
+                assert_eq!(strip.get(x, y), whole.get(44 + x, 20 + y));
+            }
+        }
+    }
+
     fn plain(color: u32) -> Framebuffer {
         Framebuffer::new(60, 40, color)
     }

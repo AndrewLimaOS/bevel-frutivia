@@ -457,6 +457,33 @@ fn wake() {
     }
 }
 
+thread_local! {
+    /// What else is told when a window moves, shows, hides or comes to the front (`follow`).
+    static FOLLOWERS: std::cell::RefCell<Vec<fn()>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Has `f` called (on the bar's thread) at each window event the bar's glass hears: a window of
+/// Bevel95's with glass of its own reads it again then (`read_later`). Only while the bar has
+/// clear glass, as the hooks are.
+pub fn follow(f: fn()) {
+    FOLLOWERS.with_borrow_mut(|all| {
+        if !all.contains(&f) {
+            all.push(f);
+        }
+    });
+}
+
+/// Reads the screen round `r` on `monitor` (screen pixels; the bar `bar` and the windows
+/// `leave_out` was given unseen) on the glass's thread, never waiting for it: `done` gets it there
+/// with where it lies (None: it could not be read).
+pub fn read_later(bar: HWND, r: Rect, monitor: &RECT, done: impl FnOnce(Option<(Framebuffer, Rect)>) + Send + 'static) {
+    let (bar, monitor) = (bar as usize, rect(monitor));
+    later(move || {
+        let at = reach(r, monitor);
+        done(read_behind(bar as HWND, at).map(|fb| (fb, at)));
+    });
+}
+
 /// When a window first moved since the glass's thread last looked.
 static MOVED: Mutex<Option<Instant>> = Mutex::new(None);
 
@@ -464,6 +491,7 @@ unsafe extern "system" fn moved(_: HWINEVENTHOOK, _: u32, _: HWND, object: i32, 
     if object != OBJID_WINDOW || child != CHILDID_SELF as i32 || WATCH.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
         return;
     }
+    FOLLOWERS.with_borrow(|f| f.iter().for_each(|f| f()));
     if MAY_READ.load(Ordering::SeqCst) {
         wake();
     }

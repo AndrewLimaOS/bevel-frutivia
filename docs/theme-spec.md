@@ -3115,8 +3115,9 @@ kit windows keep the bar's look.
   DrawFocusRect's: every other pixel XORed with F0F0F0, one row taller than the text above and below. The lists: ListView's 828790 border with a white line
   inside. Hot states follow the pointer as under XP.
 - **Frame, Aero**: DWM's frame (`seven::flyout::paint_around`, the flyouts' measured nine-grid, round the client
-  rather than the frame's inside so the caption is glass too) over the glass, one colour (Enable
-  transparency's opaque colour; the screen behind is not read); the caption (rows 6 to 27) is glass as the frame's side is below its corner,
+  rather than the frame's inside so the caption is glass too) over the glass behind the window (with Enable
+  transparency, the screen behind it blurred and coloured, see "The glass follows" below; without, or until it
+  is read, one colour: the opaque colour); the caption (rows 6 to 27) is glass as the frame's side is below its corner,
   with the side's glow and the reflection, the top's two inner lines then just above the client (matched to 1 level
   over the contributor's VM's own desktop); the title in Segoe UI 9 pt ClearType black (the contributor's VM's GDI letters,
   `text::segoe_caption`, laid out at Segoe UI's unrounded design advances, 12 px to the em, each letter
@@ -3190,6 +3191,16 @@ kit windows keep the bar's look.
   turned off for the window (DWMWA_TRANSITIONS_FORCEDISABLED) under the 7 style only. Under Aero only:
   Windows 7 Basic had no such animation (its windows show and go at once), and other looks keep Windows' own.
   PROVISIONAL (few films at the contributor's VM's pace); minimizing not measured (the sheets have no minimize).
+- **The glass follows** (`platform/win/src/properties_window.rs` `ask_glass`): only under Aero with Enable
+  transparency (never under Basic, nor with transparency off). The screen round the window (the bar and the
+  window itself left out) is read on the bar's glass thread (`glass::read_later`), never waited for: the frame
+  keeps its last glass meanwhile. A read is asked when the window opens or moves, the look or colour changes,
+  or another window moves, shows, hides or comes to the front (the bar's window-event hooks, `glass::follow`);
+  one at a time, asked again meanwhile it reads once more. The glass is made again only when the screen, the
+  window's place or the colour changed, and then only the frame's four strips are blurred (the client covers
+  the rest: about a quarter of the window's area, each strip starting on a column of the blur's phase, so the
+  pixels are the whole blur's); a new glass is read once more, until two reads agree. Nothing changes: nothing
+  is read.
 - Other sizes: drawn at 96 DPI and enlarged with the window, as XP's skin is.
 - **Compared** (`core/tests/seven_sheets.rs`, ignored tests `compare_windows_7s_taskbar_page` with `VM_PAGE`
   and `VM_MODE`, and `compare_windows_7s_scroll_bar`: Windows 7's pages drawn with these painters at the contributor's VM's
