@@ -1307,8 +1307,12 @@ pub fn run() -> u32 {
     bevel_winkit::on_top::set(crate::monitor_lines::raise);
     let scale = settings.scale_of(settings.bar_style).map_or_else(|| "auto".to_string(), |s| s.label());
     log(&format!("started: {} look in {}, scale setting {scale}, {:?}", theme.slug, settings.colors.title(), settings.options));
-    // The account's picture read in the background now, for the Start menu's first opening.
-    crate::account_picture::get();
+    // The account's picture read in the background now, for the Start menu's first opening: only
+    // under the XP and 7 styles, whose Start menus show it (reading it loads GDI+, its thread and
+    // window, which the other looks never had).
+    if matches!(settings.bar_style, theme::BarStyle::Xp | theme::BarStyle::Seven) {
+        crate::account_picture::get();
+    }
 
     let shell_hook = wide("SHELLHOOK");
     // SAFETY: plain Win32 calls on our own window.

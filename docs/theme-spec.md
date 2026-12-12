@@ -3113,9 +3113,14 @@ Dialog templates of each Windows' own SHELL32.DLL: 1041 a file, 1042 several ite
 
 ## Windows 7's property sheets: Bevel95 Settings and Taskbar Properties under the 7 style (2026-12-09, `core/src/aero_controls.rs`)
 
-Under the 7 style both sheets wear Windows 7's look; 95, 98, 2000 and XP draw them as before (their goldens
-unchanged). The window host gives them `theme::WIN7_DIALOGS` (`platform/win/src/kit.rs` `sheet_look`); the other
-kit windows keep the bar's look.
+Under the 7 style's Aero look both sheets wear Windows 7's look; Windows 7 Basic, 95, 98, 2000 and XP draw them as
+before (their goldens unchanged). The window host gives them `theme::WIN7_DIALOGS` (`platform/win/src/kit.rs`
+`sheet_look`); the other kit windows keep the bar's look (Connect to a Network, which exists only under the 7 style,
+wears Windows 7's look under Aero and Basic alike: `open_seven_window`).
+
+Under Windows 7 Basic the bar stays as it was before Aero came (2026-12-12): the notification icons' wider boxes and
+the lit boxes over them, the clock and the language button, the language button itself, the parts' fading light and
+the Start menu's cross-fade are Aero's only.
 
 - **Layout**: 2000's, unchanged. Windows 7's own Taskbar and Start Menu Properties (explorer.exe.mui DIALOG 6,
   205, 10) are 252 x 218 dialog units in MS Shell Dlg 8 pt with DS_SHELLFONT, which Windows 7 maps to Tahoma 8 pt
