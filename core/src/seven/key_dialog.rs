@@ -279,11 +279,8 @@ impl Form for KeyDialog {
         }
         Vec::new()
     }
-    fn paste(&mut self, text: &str) {
-        if self.stage == Stage::Key {
-            self.key.paste(text);
-        }
-    }
+    // (No paste: the clipboard's text would be one more copy of the key in the program, which
+    // Bevel95 could not wipe; the key is typed.)
     fn access(&mut self, ch: char) -> Vec<Effect<Part>> {
         match (ch.to_ascii_lowercase(), self.stage) {
             ('s', Stage::Key) => self.set_focus(Part::Field),
@@ -387,7 +384,7 @@ mod tests {
             d.hide = hide;
             assert!(d.enabled(Part::Ok));
             let ctrl = Mods { ctrl: true, ..Mods::default() };
-            for &k in b"AXCZ" {
+            for &k in b"AXCVZ" {
                 assert_eq!(d.key(Key::Other(u16::from(k)), ctrl), Some(Vec::new()), "hide {hide}, Ctrl+{}", k as char);
             }
             assert_eq!(d.key.expose(), "s3cret");

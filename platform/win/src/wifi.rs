@@ -127,7 +127,7 @@ fn wipe_wide(wide: &mut Vec<u16>) {
 }
 
 /// Overwrites `bytes` with zeros in a way the compiler keeps (the memory a key passed through).
-fn wipe(bytes: &mut [u8]) {
+pub(crate) fn wipe(bytes: &mut [u8]) {
     for b in bytes.iter_mut() {
         // SAFETY: a valid, exclusive reference to the byte.
         unsafe { std::ptr::write_volatile(b, 0) };
@@ -290,6 +290,11 @@ impl Progress {
         self.undo(n);
     }
 
+    /// Only the flag (on the bar's thread, at once; the undoing follows on a worker).
+    pub fn mark_cancelled(&self) {
+        self.cancelled.store(true, SeqCst);
+    }
+
     fn cancelled(&self) -> bool {
         self.cancelled.load(SeqCst)
     }
@@ -302,7 +307,12 @@ impl Progress {
             return;
         }
         log("wi-fi: the connection was cancelled; its profile is removed");
-        disconnect(&n.interface);
+        // The adapter is disconnected only while its connection (or the one it is making) is the
+        // profile made for this attempt: never the network the person was on before.
+        let ours = query::<WLAN_CONNECTION_ATTRIBUTES>(&n.interface, wlan_intf_opcode_current_connection).is_some_and(|c| text(&c.strProfileName) == n.ssid);
+        if ours {
+            disconnect(&n.interface);
+        }
         remove_profile(n);
     }
 }

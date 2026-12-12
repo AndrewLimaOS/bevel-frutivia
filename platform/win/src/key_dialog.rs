@@ -12,7 +12,7 @@
 //! and no picture of it is taken for Windows 7's opening and closing animation.
 
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
 use bevel_core::aero_controls::Glass;
@@ -33,6 +33,8 @@ const ANSWERED: usize = 2;
 
 /// The next attempt's number.
 static NEXT: AtomicU64 = AtomicU64::new(1);
+/// An attempt's thread is running (until it has ended, a cancelled one included).
+static IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
 /// One connection's attempt: its number, what it shares with its thread, and its answer (true:
 /// connected), which its thread alone writes.
@@ -62,11 +64,18 @@ pub struct KeyHost {
 }
 
 impl KeyHost {
-    /// Cancels the attempt under way, if any: undone, and its answer no longer read.
+    /// Cancels the attempt under way, if any, and its answer is no longer read. It is undone on a
+    /// worker thread (WlanDisconnect and WlanDeleteProfile are calls to Windows' WLAN service, never
+    /// made on the bar's thread); the attempt's own thread also undoes it when it sees the flag
+    /// (after every step, at least every half second), and the undoing happens once.
     fn cancel(&mut self) {
         if let Some(a) = self.attempt.take() {
             log("Connect to a Network: attempt cancelled");
-            a.progress.cancel(&self.network);
+            let (progress, network) = (a.progress, self.network.clone());
+            progress.mark_cancelled();
+            if let Err(e) = bevel_winkit::worker::spawn("wi-fi cancel", move || progress.cancel(&network)) {
+                log(&format!("wi-fi: the cancel's thread could not start ({e})"));
+            }
         }
     }
 }
@@ -106,6 +115,9 @@ impl Hosted for KeyHost {
     fn session_ending(&mut self) {
         self.cancel();
     }
+    fn holds_secret() -> bool {
+        true
+    }
     fn request_close() {
         close();
     }
@@ -138,6 +150,12 @@ impl Hosted for KeyHost {
 
 /// OK: the key moves out of the box into a new attempt on a worker thread, unless one is under way.
 fn start() {
+    // One attempt's thread at a time in the whole program: a cancelled one still ending (undoing
+    // its profile) would otherwise meet the next attempt on the same network.
+    if IN_FLIGHT.load(Relaxed) {
+        log("Connect to a Network: the last attempt is still ending; OK waits for it");
+        return;
+    }
     let started = kit::with::<KeyHost, _>(|h| {
         if h.attempt.is_some() || h.form.key.is_empty() || h.form.stage != Stage::Key {
             return None;
@@ -153,12 +171,22 @@ fn start() {
         return;
     };
     log("Connect to a Network: attempt started");
+    IN_FLIGHT.store(true, Relaxed);
     let spawned = bevel_winkit::worker::spawn("wi-fi key", move || {
+        // (Cleared however the thread ends, a panic's unwinding included.)
+        struct Ended;
+        impl Drop for Ended {
+            fn drop(&mut self) {
+                IN_FLIGHT.store(false, Relaxed);
+            }
+        }
+        let _ended = Ended;
         let ok = crate::wifi::connect_new(&n, key, auto, &progress);
         *answer.lock().unwrap_or_else(|e| e.into_inner()) = Some(ok);
     });
     // (A thread not started dropped its key, wiped.)
     if let Err(e) = spawned {
+        IN_FLIGHT.store(false, Relaxed);
         log(&format!("wi-fi key: the thread could not start ({e})"));
         kit::update::<KeyHost>(|h| {
             h.attempt = None;
@@ -172,6 +200,9 @@ fn start() {
 /// Opens the dialog for network `n`, "Connect automatically" given by the flyout (if it is open
 /// already, it comes forward).
 pub fn open(n: Available, auto: bool) {
+    // The key box's buffer is overwritten by volatile writes and a fence (`wifi::wipe`), which the
+    // compiler keeps, before any key is typed.
+    bevel_core::secret::set_wiper(crate::wifi::wipe);
     if let Some(hwnd) = kit::hwnd::<KeyHost>() {
         take_focus(hwnd);
         return;

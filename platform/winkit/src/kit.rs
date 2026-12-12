@@ -112,6 +112,11 @@ pub trait Hosted: Sized + 'static {
     /// The window was made and is about to be shown for the first time (its picture can be had:
     /// `picture`).
     fn created(_hwnd: HWND) {}
+    /// The window may show a secret (a Wi-Fi key, its characters shown): every picture painted of
+    /// it is overwritten once it is on the screen, and none is kept (`scrub`).
+    fn holds_secret() -> bool {
+        false
+    }
     /// The window is about to go (it still exists: a program notes where it was).
     fn closing(&mut self, _hwnd: HWND) {}
     /// The window is gone (and with it anything it showed besides).
@@ -215,6 +220,16 @@ struct Host<H: Hosted> {
     kept: RefCell<Option<Framebuffer>>,
     parts: RefCell<Vec<bevel_core::fb::Rect>>,
     uses_parts: Cell<bool>,
+}
+
+/// Overwrites a picture's pixels with zeros in a way the compiler keeps (a window that showed a
+/// secret: `Hosted::holds_secret`).
+fn scrub(fb: &mut Framebuffer) {
+    for p in fb.pixels.iter_mut() {
+        // SAFETY: a valid, exclusive reference to the pixel.
+        unsafe { std::ptr::write_volatile(p, 0) };
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
 }
 
 /// Whether XP's frame goes around `form` painted with `look`, and the frame it paints: a dry
@@ -460,7 +475,13 @@ impl<H: Hosted> Host<H> {
         let laid_over = (masters && !ops.is_empty()) || !icons.is_empty() || !frame_icons.is_empty();
         if !laid_over && x1 > x0 && y1 > y0 && (x0, y0, x1, y1) != (0, 0, full_w, full_h) {
             let r = bevel_core::fb::Rect::new(x0, y0, x1 - x0, y1 - y0);
-            crate::util::blit_at(hdc, &s.enlarge_part(&fb, r), r.x, r.y);
+            let mut part = s.enlarge_part(&fb, r);
+            crate::util::blit_at(hdc, &part, r.x, r.y);
+            if H::holds_secret() {
+                scrub(&mut part);
+                scrub(&mut fb);
+                return;
+            }
             let plain = self.plain() && (fb.width, fb.height) == (w, h) && ops.is_empty();
             *self.kept.borrow_mut() = (self.uses_parts.get() && plain).then_some(fb);
             return;
@@ -476,6 +497,13 @@ impl<H: Hosted> Host<H> {
             bevel_core::luna::lay_icons(&mut big, &frame_icons, whole, (ox, oy));
         }
         blit(hdc, &big, big.width);
+        // A window that shows a secret (a Wi-Fi key, shown): its pictures are overwritten once on
+        // the screen, and none is kept.
+        if H::holds_secret() {
+            scrub(&mut big);
+            scrub(&mut fb);
+            return;
+        }
         // A window that paints in parts keeps its 1x picture for the next part.
         let plain = self.plain() && (fb.width, fb.height) == (w, h) && ops.is_empty() && icons.is_empty();
         *self.kept.borrow_mut() = (self.uses_parts.get() && plain).then_some(fb);

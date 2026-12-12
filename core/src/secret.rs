@@ -54,10 +54,12 @@ impl Secret {
         self.caret = self.text.len();
     }
 
-    /// Types `ch` at the caret, over the selection; false when refused (a control character, the
-    /// box full).
+    /// Types `ch` at the caret, over the selection; false when refused (anything but printable
+    /// ASCII, the box full). A Wi-Fi key is printable ASCII (WPA's passphrase: 32 to 126; a
+    /// hexadecimal key; WEP's ASCII key): so no letter of it ever needs a picture from Windows'
+    /// fonts (`text::extra`, which keeps every character it fetched for the program's life).
     pub fn type_char(&mut self, ch: char) -> bool {
-        if ch.is_control() {
+        if !(' '..='~').contains(&ch) {
             return false;
         }
         if self.all {
@@ -93,17 +95,22 @@ impl Secret {
             Key::Home => self.caret = 0,
             Key::End => self.caret = self.text.len(),
             Key::Delete | Key::Other(VK_BACK) if self.all => self.clear(),
-            Key::Delete => drop(self.text.drain(self.caret..self.caret + after)),
+            Key::Delete => {
+                drop(self.text.drain(self.caret..self.caret + after));
+                self.scrub_spare();
+            }
             Key::Other(VK_BACK) => {
                 self.caret -= before;
                 drop(self.text.drain(self.caret..self.caret + before));
+                self.scrub_spare();
             }
             Key::Other(k) if mods.ctrl && k == u16::from(b'A') => {
                 self.select_all();
                 return true;
             }
-            // Cut, Copy, Undo, Redo: swallowed (Ctrl+V is the host's paste).
-            Key::Other(k) if mods.ctrl && b"XCZY".iter().any(|&c| u16::from(c) == k) => return true,
+            // Cut, Copy, Paste, Undo, Redo: swallowed (nothing goes to or comes from the
+            // clipboard: a copy there would be one more the program could not wipe).
+            Key::Other(k) if mods.ctrl && b"XCVZY".iter().any(|&c| u16::from(c) == k) => return true,
             _ => return false,
         }
         self.all = false;
@@ -114,6 +121,17 @@ impl Secret {
     fn clear(&mut self) {
         wipe(&mut self.text);
         (self.caret, self.all) = (0, false);
+    }
+
+    /// Overwrites the buffer's spare room (where a deleted letter's byte was left), in place.
+    fn scrub_spare(&mut self) {
+        let mut bytes = std::mem::take(&mut self.text).into_bytes();
+        let len = bytes.len();
+        bytes.resize(bytes.capacity(), 0);
+        overwrite(&mut bytes[len..]);
+        bytes.truncate(len);
+        // (The letters left are printable ASCII: always a string again.)
+        self.text = String::from_utf8(bytes).unwrap_or_default();
     }
 
     /// Paints the box's text in `field` (its inside) from row `y`: dots when `hidden` (from its
@@ -140,6 +158,11 @@ impl Secret {
             line.fill(Rect::new(x + caret, 0, 1, font.height), ink);
         }
         fb.blit(&line, field.x, y);
+        // The line held the key's letters when shown: cleared before it goes.
+        if !hidden {
+            line.pixels.fill(0);
+            std::hint::black_box(&mut line.pixels);
+        }
     }
 }
 
@@ -161,11 +184,31 @@ pub fn wipe(text: &mut String) {
 fn zeroed(text: String) -> Vec<u8> {
     let mut bytes = text.into_bytes();
     let room = bytes.capacity();
-    bytes.fill(0);
     bytes.resize(room, 0);
-    // Seen as read, so the zeros are written though the buffer is dropped after.
-    std::hint::black_box(&mut bytes);
+    overwrite(&mut bytes);
     bytes
+}
+
+/// The program's way to overwrite memory that held a secret so that the compiler keeps the writes
+/// (`set_wiper`: the platform's volatile writes and fence; the core forbids `unsafe`).
+static WIPER: std::sync::OnceLock<fn(&mut [u8])> = std::sync::OnceLock::new();
+
+/// Gives the core the platform's wipe (volatile writes, then a compiler fence), used for every
+/// secret's buffer from then on. Set once; later calls change nothing.
+pub fn set_wiper(wipe: fn(&mut [u8])) {
+    let _ = WIPER.set(wipe);
+}
+
+/// Overwrites `bytes` with zeros: through the platform's wipe when it gave one (a guaranteed
+/// write), else as far as safe Rust can (the zeros seen as read: not guaranteed, the tests' case).
+fn overwrite(bytes: &mut [u8]) {
+    match WIPER.get() {
+        Some(wipe) => wipe(bytes),
+        None => {
+            bytes.fill(0);
+            std::hint::black_box(&mut *bytes);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -192,8 +235,10 @@ mod tests {
         s.key(Key::Home, NONE);
         s.key(Key::Delete, NONE);
         assert_eq!(s.expose(), "bce");
-        s.type_char('é');
-        assert_eq!((s.expose(), s.len()), ("ébce", 4));
+        // Printable ASCII only (a Wi-Fi key's letters).
+        assert!(!s.type_char('é'));
+        s.type_char('~');
+        assert_eq!((s.expose(), s.len()), ("~bce", 4));
         assert!(!s.type_char('\t'));
         s.key(Key::Other(u16::from(b'A')), CTRL);
         s.type_char('z');
@@ -206,7 +251,7 @@ mod tests {
     fn its_buffer_never_moves_nor_grows() {
         let mut s = Secret::new(63);
         let (at, room) = (s.text.as_ptr(), s.text.capacity());
-        typed(&mut s, &"\u{10348}".repeat(70));
+        typed(&mut s, &"W".repeat(70));
         assert_eq!((s.len(), s.text.as_ptr(), s.text.capacity()), (63, at, room));
     }
 
