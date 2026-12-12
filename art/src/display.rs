@@ -81,6 +81,11 @@ pub(crate) const ENTRIES: &[Entry] = &[
     // plain and as drawn selected in the list with the keyboard: "(None)"'s sign and a BMP file's
     // picture (98's `display-background` and the walk `w98walk-02`; 2000's `display-background`,
     // `w2kwalk-01` and `-02`; each list's inside at its PC's place, the picture 2 in).
+    // The Settings tab's colour bar under the colours' list (2026-12-12): one row of 153 pixels, RGB,
+    // the bar's 13 rows being alike; 95's and 98's the same pixels (`vm/win98-truecolor-display-settings`
+    // at 144,455; 95's at 100,345), 2000's its own (`vm/win2000-truecolor-display-settings` at 34,343).
+    file!("display/spectrum", NOT_2000, "display/win9x-spectrum.rgb"),
+    file!("display/spectrum", &[Win2000], "display/win2000-spectrum.rgb"),
     file!("display/none", &[Win98], "display/win98-none.rgb"),
     file!("display/none-selected", &[Win98], "display/win98-none-selected.rgb"),
     file!("display/bitmap", &[Win98], "display/win98-bitmap.rgb"),

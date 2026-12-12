@@ -615,6 +615,7 @@ fn cases() -> Vec<Case> {
     desktop_icon_cases(&mut out, &f95, &f2k);
     wallpaper_desktop_cases(&mut out, &f95, &f2k);
     display_window_cases(&mut out, &f95, &f2k);
+    display_settings_cases(&mut out, &f95, &f2k);
     desktop_menu_cases(&mut out, &f95, &f2k);
     desktop_move_cases(&mut out, &f95, &f2k);
     desktop_item_cases(&mut out, &f95, &f2k);
@@ -4166,6 +4167,52 @@ fn wallpaper_desktop_cases(out: &mut Vec<Case>, f95: &Fonts, f2k: &Fonts) {
         // The mouse pointer, left in the screen's top right corner.
         let masks = vec![Rect::new(799, 0, 1, 17)];
         out.push(Case { name: name.leak(), file: format!("vm/{file}.png").leak(), regions, ours, masks, vga: false });
+    }
+}
+
+/// Display Properties' Settings tab (2026-12-12) against the Reference PCs
+/// (`vm/<pc>-truecolor-display-settings`): the whole window where the PC shows it, True Color chosen,
+/// the list with the keyboard. Two cases each. `-settings`: masked the tabs (Bevel95 shows only the
+/// tabs that work), the monitor's screen (the PCs show a sample desktop of their Windows, Bevel95 the
+/// look's desktop color) and the controls Bevel95 grays on purpose where the PC had them usable
+/// (Display: and its line, the screen-area group's inside, the buttons; 95's Font size group's
+/// inside and its box): every other pixel must be the PC's (0 differ in all three, 2026-12-12).
+/// `-settings-all` (only with BEVEL95_GRAYED set): only the tabs and the monitor's screen masked, so
+/// the count says how much the graying changes (2026-12-12: 95 7,838, 98 2,280, 2000 2,119).
+fn display_settings_cases(out: &mut Vec<Case>, f95: &Fonts, f2k: &Fonts) {
+    use bevel_core::display::Choice;
+    use bevel_core::display::form::{DisplayProperties, Part};
+    type Shot = (&'static str, &'static str, Era, (i32, i32), &'static [(i32, i32, i32, i32)]);
+    let shots: &[Shot] = &[
+        ("display-win95-settings", "win95-truecolor-display-settings", Era::Win95, (66, 66), &[(210, 247, 166, 52), (27, 316, 351, 48), (24, 376, 220, 18), (238, 376, 141, 23)]),
+        ("display-win98-settings", "win98-truecolor-display-settings", Era::Win98, (110, 110), &[(24, 253, 300, 30), (210, 314, 166, 48), (301, 376, 78, 23)]),
+        ("display-win2000-settings", "win2000-truecolor-display-settings", Era::Win2000, (0, 0), &[(24, 253, 300, 30), (210, 309, 166, 52), (205, 376, 174, 23)]),
+    ];
+    for &(name, file, era, at, grayed) in shots {
+        let (theme, fonts) = look(era, f95, f2k);
+        let mut p = DisplayProperties::new(era, Choice::plain());
+        p.set_colors(bevel_core::theme::Depth::TrueColor);
+        let last = p.pages.len() - 1;
+        p.show_page(last);
+        p.focus = Part::ColorList;
+        // The captures show the access keys (the keyboard had been used).
+        p.show_keys = true;
+        let mut ours = Framebuffer::new(404, 448, 0);
+        p.paint(&mut ours, theme, fonts);
+        let screen = {
+            let l = bevel_core::display::settings::layout(era);
+            Rect::new(l.monitor.0 + 16, l.monitor.1 + 17, 152, 112)
+        };
+        // The tabs after Background (Bevel95's Settings tab stands where the PC's Screen Saver did),
+        // with the page's top lines under them (left out under the chosen tab).
+        let base = vec![Rect::new(79, 27, 316, 25), screen];
+        let with_grayed: Vec<Rect> = base.iter().copied().chain(grayed.iter().map(|&(x, y, w, h)| Rect::new(x, y, w, h))).collect();
+        // `BEVEL95_GRAYED=1` adds the `-all` cases (they differ on purpose: for the count only).
+        let all = std::env::var_os("BEVEL95_GRAYED").is_some().then(|| (format!("{name}-all"), base));
+        for (case, masks) in std::iter::once((name.to_string(), with_grayed)).chain(all) {
+            let masks = masks.into_iter().map(|m| Rect::new(m.x + at.0, m.y + at.1, m.w, m.h)).collect();
+            out.push(Case { name: case.leak(), file: format!("vm/{file}.png").leak(), regions: vec![whole(&ours, at)], ours: ours.clone(), masks, vga: false });
+        }
     }
 }
 

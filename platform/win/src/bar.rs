@@ -5675,6 +5675,18 @@ fn set_era_saving(bar: HWND, era: Era, style: theme::BarStyle, save: bool) {
     crate::welcome_window::look_changed();
 }
 
+/// Asks the bar for colour mode `depth` the way the Colors menu does (`WM_BAR_COLORS`, posted):
+/// Display Properties' Settings tab (2026-12-12).
+pub fn post_colors(depth: Depth) {
+    let bar = BAR_HWND.load(Ordering::SeqCst) as HWND;
+    let Some(index) = Depth::ALL.iter().position(|&d| d == depth) else { return };
+    // SAFETY: the bar's own window (or null, which PostMessageW refuses); the message carries no
+    // pointer.
+    if unsafe { PostMessageW(bar, WM_BAR_COLORS.id(), index, 0) } == 0 {
+        log("display: the colour mode could not be posted to the bar");
+    }
+}
+
 /// Colors menu: switches between True Color, 256 Colors and 16 Colors at once (the look's colors, patterns
 /// and pictures; sizes and font stay) and remembers it in settings.txt.
 fn set_colors(bar: HWND, depth: Depth) {
@@ -5704,7 +5716,8 @@ fn set_colors(bar: HWND, depth: Depth) {
     properties_window::look_changed();
     find_window::look_changed();
     about_window::look_changed();
-    crate::display_window::look_changed();
+    // Display Properties stays open in the new colours (its Settings tab's Apply came here).
+    crate::display_window::colors_changed();
     crate::welcome_window::look_changed();
 }
 

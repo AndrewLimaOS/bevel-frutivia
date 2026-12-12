@@ -490,6 +490,14 @@ pub fn open() {
     } else if let Some(now) = crate::desktop::own_icons() {
         props.set_icons(now.into_iter().filter(|&(_, _, available)| available).map(|(system, shown, _)| (system, shown)).collect());
     }
+    // The Settings tab (2026-12-12): the colour modes, under the classic style only (the looks
+    // that have them: 95, 98, 2000), showing the mode in effect and the main screen's size.
+    if let Some((colors, size)) =
+        with_app(|app| (app.bar_style == bevel_core::theme::BarStyle::Classic).then_some((app.colors, (app.monitor.right - app.monitor.left, app.monitor.bottom - app.monitor.top)))).flatten()
+    {
+        props.set_colors(colors);
+        props.screen_size = size;
+    }
     let Some(form) = with_app(|app| DisplayWindow::new(props, &app.fonts())) else { return };
     // Near the main screen's top left, as Bevel95's other property windows (Date/Time).
     let place = |w: i32, h: i32| {
@@ -544,6 +552,31 @@ pub fn look_changed() {
     }
 }
 
+/// The bar's colour mode changed (the Settings tab's Apply, or the Bevel95 menu's Colors with the
+/// window open): Display Properties stays open, drawn in the new colours where it stands, its
+/// Settings tab showing the mode in effect (a choice made on the tab and not applied stays only if
+/// it is the same). Its Pattern window and Desktop Items close applying nothing, as at a new look.
+pub fn colors_changed() {
+    kit::close::<PatternHost>();
+    kit::close::<ItemsHost>();
+    if let Some(hwnd) = kit::hwnd::<DisplayHost>()
+        && let Some(now) = with_app(|app| app.colors)
+    {
+        kit::update::<DisplayHost>(|h| {
+            let p = &mut h.form.props;
+            (p.colors, p.colors_applied) = (now, now);
+        });
+        let mut r = windows_sys::Win32::Foundation::RECT::default();
+        // SAFETY: our own window; a plain query into a local.
+        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut r) };
+        kit::retheme::<DisplayHost>(|_, _| (r.left, r.top));
+        log("display: Display Properties follows the new colours");
+    }
+    if drop_test() {
+        bar::sync_desktop();
+    }
+}
+
 /// Takes a live test's choice away; true if there was one.
 fn drop_test() -> bool {
     let gone = TEST.lock().ok().and_then(|mut t| t.take()).is_some();
@@ -558,12 +591,21 @@ fn drop_test() -> bool {
 fn apply() {
     let mut applied = None;
     let mut icons = (Vec::new(), Vec::new());
+    let mut colors = None;
     kit::update::<DisplayHost>(|h| {
         if h.form.props.background_changed() {
             applied = Some((h.form.props.xp, h.form.props.era, h.form.props.apply()));
         }
         icons = h.form.props.apply_icons();
+        colors = h.form.props.apply_colors();
     });
+    // The Settings tab's colour mode: through the bar's own message, as the Bevel95 menu's Colors
+    // (`bar::set_colors`: saved as `colors`, everything drawn anew). Posted, so that the window is
+    // not changed under its own button's handling.
+    if let Some(depth) = colors {
+        log(&format!("display: Settings puts {} into effect", depth.title()));
+        bar::post_colors(depth);
+    }
     match applied {
         Some((true, _, choice)) => put_in_effect_xp(choice),
         Some((false, era, choice)) => put_in_effect(era, choice),
@@ -681,6 +723,33 @@ pub fn test_message(wparam: usize, lparam: isize) {
                 *t = Some((era, c));
             }
             bar::sync_desktop();
+        }
+        // 7 (2026-12-12): the open window shows its Settings tab (where it has one), the colours'
+        // list with the keyboard, as a click on the tab does; nothing is chosen.
+        7 => kit::update::<DisplayHost>(|h| {
+            let p = &mut h.form.props;
+            if let Some(i) = p.pages.iter().position(|&pg| pg == bevel_core::display::form::Page::Settings) {
+                p.show_page(i);
+                p.focus = Part::ColorList;
+            }
+        }),
+        // 8 (2026-12-12): Bevel95 Settings opens on its Theme page (where the colours were), for
+        // photographing it; nothing is chosen.
+        8 => crate::properties_window::open_settings_on(bevel_core::properties::Page::Theme),
+        // 9 (2026-12-12): on the open window's Settings tab, entry lParam of the colours' list (0 16,
+        // 1 256, 2 True Color) chosen and Apply carried out, as the person's choice and Apply do (the
+        // mode is saved: for a scratch copy only).
+        9 => {
+            let chosen = kit::with::<DisplayHost, _>(|h| {
+                let p = &mut h.form.props;
+                p.pages.contains(&bevel_core::display::form::Page::Settings) && {
+                    p.choose_color(usize::try_from(lparam).unwrap_or(usize::MAX));
+                    true
+                }
+            });
+            if chosen == Some(true) {
+                activate(Part::Apply);
+            }
         }
         _ => {}
     }

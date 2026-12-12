@@ -3413,3 +3413,30 @@ orange over the fill).
 - **Unpin** of a pinned program that is not running: its slot goes at once (no fade), and the slots
   after it slide back to their places in about 250 ms, as after a drag (`SEVEN_SLIDE_MS`,
   `Motion::seed`).
+
+## Display Properties' Settings tab (measured 2026-12-12 on the 95, 98 and 2000 Reference PCs, True Color, 800x600; `core::display::settings`)
+
+In the 404x448 window's own pixels (the page's dialog template from 13,51; 1.5 pixels across and 1.625 down per
+dialog unit).
+
+| | 95 (measured) | 98 (dialog 159) | 2000 (dialog 157) |
+|---|---|---|---|
+| Monitor picture's corner | 110,60 | 110,76 | 110,64 |
+| "Display:" / its line | none | 24,253 / 24,269 | 24,253 / 24,269 |
+| Colours group (frame) | 24,241 173x59 "Color palette" | 24,307 173x59 "Colors" | 24,302 173x64 "Colors" |
+| List field | 33,251 155x21 | 33,318 155x21 | 33,313 155x21 |
+| Colour bar (sunken line) | 33,277 155x15 | 33,344 155x15 | 33,342 155x15 |
+| Screen-area group (frame) | 207,241 173x59 "Desktop area" | 207,307 173x59 "Screen area" | 207,302 173x64 "Screen area" |
+| Slider (control) | 247,251 87x24 | 247,318 87x24 | 247,313 87x28 |
+| Buttons | Advanced Properties 238,376 141x23 | Advanced... 301,376 78x23 | Troubleshoot... 205,376 84x23; Advanced... 295,376 84x23 |
+| Other | Font size group 24,309 356x59, its list 33,319 338x21, "Normal size (96 dpi)" at 33,348; box at 24,380 | grayed ticked box at 24,380 | - |
+
+- The slider: its channel a 2-pixel sunken line 71x4 at the control's +8,+9; the thumb 11 wide and 21 high at
+  +13,+2 (95, 98) or +12,+2 (2000): highlight top and left, light inside them, shadow and dark shadow right, its
+  point the last 5 rows; 2000 draws 18 ticks in black at +24 (3 rows, the two ends 4), at +13 + round(i x 60 / 17).
+  95 and 98 draw none.
+- The colour bar: 153x13 inside a 1-pixel sunken line (shadow top and left, highlight bottom and right), every row
+  alike; 95's and 98's the same pixels, 2000's its own (shifted one pixel).
+- The list's words, from each PC's desk.cpl string table: 98 "16 Color", "256 Color", "True Color (32 bit)";
+  2000 "16 Colors", "256 Colors", "True Color (32 bit)".
+- The list's focus: dots with black between, as on the Background page's Display list.

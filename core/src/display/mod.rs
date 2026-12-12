@@ -18,6 +18,7 @@ pub mod effects;
 pub mod form;
 pub mod items;
 pub mod pattern;
+pub mod settings;
 
 use crate::art::{self, Look};
 use crate::fb::{Framebuffer, Rect};

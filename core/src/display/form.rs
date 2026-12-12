@@ -25,7 +25,8 @@ use crate::kit::{self, Effect, Key, Mods, Press};
 use crate::properties::{group_box, tab};
 use crate::scroll::ScrollBar;
 use crate::text::{Font, Fonts};
-use crate::theme::{Era, Theme, rgb};
+use crate::display::settings;
+use crate::theme::{Depth, Era, Theme, rgb};
 
 /// The window's size, the same in all three.
 pub const SIZE: (i32, i32) = (404, 448);
@@ -61,6 +62,9 @@ pub enum Page {
     Effects,
     /// XP's Desktop tab (the XP style's only page: `xp`).
     Desktop,
+    /// The Settings tab (95, 98, 2000; 2026-12-12): the colour mode (`settings`), the last tab as in
+    /// every one of them.
+    Settings,
 }
 
 impl Page {
@@ -69,6 +73,7 @@ impl Page {
             Page::Background => "Background",
             Page::Effects => "Effects",
             Page::Desktop => "Desktop",
+            Page::Settings => "Settings",
         }
     }
 }
@@ -124,6 +129,10 @@ pub enum Part {
     /// Customize Desktop... (opens Desktop Items).
     ColorButton,
     CustomizeDesktop,
+    /// The Settings tab's colours' list (one stop for the keyboard) and an entry of it while open
+    /// (its number in `settings::MODES`).
+    ColorList,
+    ColorRow(usize),
     Ok,
     Cancel,
     Apply,
@@ -281,7 +290,7 @@ pub(crate) fn focus_dots(fb: &mut Framebuffer, theme: &Theme, r: Rect, origin: (
 
 /// The focus rectangle on a drop-down list's chosen entry (98's and 2000's Display lists on the
 /// Reference PCs): from its corner every other pixel of its edge inverted, the others black.
-fn combo_focus(fb: &mut Framebuffer, theme: &Theme, r: Rect) {
+pub(crate) fn combo_focus(fb: &mut Framebuffer, theme: &Theme, r: Rect) {
     for y in r.y..r.bottom() {
         for x in r.x..r.right() {
             let edge = x == r.x || y == r.y || x == r.right() - 1 || y == r.bottom() - 1;
@@ -418,6 +427,12 @@ pub struct DisplayProperties {
     pub xp: bool,
     /// Under XP: Bevel95's own icons whose program file is missing (Desktop Items grays their box).
     pub xp_missing: Vec<System>,
+    /// The Settings tab (`set_colors`): the colour mode the page shows, the one in effect, its list
+    /// open with the highlighted entry, the screen's size in pixels ("800 by 600 pixels").
+    pub colors: Depth,
+    pub colors_applied: Depth,
+    pub color_drop: Option<usize>,
+    pub screen_size: (i32, i32),
 }
 
 const NONE: &str = "(None)";
@@ -470,6 +485,10 @@ impl DisplayProperties {
             effects: None,
             xp: false,
             xp_missing: Vec::new(),
+            colors: Depth::TrueColor,
+            colors_applied: Depth::TrueColor,
+            color_drop: None,
+            screen_size: (800, 600),
         };
         d.sync_lists();
         d.applied = d.shown.clone();
@@ -529,8 +548,48 @@ impl DisplayProperties {
         }
         self.effects = Some(Effects::new(self.era, icons));
         if !self.pages.contains(&Page::Effects) {
-            self.pages.push(Page::Effects);
+            // After Background, before Settings (the last tab).
+            self.pages.insert(1, Page::Effects);
         }
+    }
+
+    /// Adds the Settings tab (95, 98, 2000; not XP's window) showing colour mode `now`, the one in
+    /// effect.
+    pub fn set_colors(&mut self, now: Depth) {
+        if self.xp {
+            return;
+        }
+        (self.colors, self.colors_applied) = (now, now);
+        if !self.pages.contains(&Page::Settings) {
+            self.pages.push(Page::Settings);
+        }
+    }
+
+    /// The Settings tab's list's entries, in the look's words.
+    pub fn color_choices(&self) -> Vec<&'static str> {
+        settings::MODES.iter().map(|&d| settings::mode_name(self.era, d)).collect()
+    }
+
+    /// The entry of the colours' list that shows the mode chosen on the page.
+    fn color_at(&self) -> usize {
+        settings::MODES.iter().position(|&d| d == self.colors).unwrap_or(settings::MODES.len() - 1)
+    }
+
+    /// Entry `i` of the colours' list chosen on the page (nothing changes before OK or Apply). True
+    /// if it is another mode.
+    pub fn choose_color(&mut self, i: usize) -> bool {
+        let Some(&d) = settings::MODES.get(i) else { return false };
+        let changed = d != self.colors;
+        self.colors = d;
+        changed
+    }
+
+    /// OK or Apply on the Settings tab: the colour mode to put into effect, if it changed.
+    pub fn apply_colors(&mut self) -> Option<Depth> {
+        (self.colors != self.colors_applied).then(|| {
+            self.colors_applied = self.colors;
+            self.colors
+        })
     }
 
     /// The page shown.
@@ -700,7 +759,7 @@ impl DisplayProperties {
 
     /// Apply is usable once a page shows something else than what is in effect.
     pub fn changed(&self) -> bool {
-        self.background_changed() || self.effects.as_ref().is_some_and(Effects::changed)
+        self.background_changed() || self.effects.as_ref().is_some_and(Effects::changed) || self.colors != self.colors_applied
     }
 
     /// OK or Apply: what the Background page shows is now in effect; returned for the host to save
@@ -808,6 +867,12 @@ impl DisplayProperties {
             stops.retain(|&p| self.enabled(p));
             return stops;
         }
+        if self.current_page() == Page::Settings {
+            // Everything else on the page is grayed: no stop.
+            stops.extend([Part::ColorList, Part::Ok, Part::Cancel, Part::Apply]);
+            stops.retain(|&p| self.enabled(p));
+            return stops;
+        }
         match self.era {
             Era::Win95 => {
                 stops.extend([Part::List(Which::Pattern), Part::EditPattern, Part::List(Which::Wallpaper), Part::Browse]);
@@ -851,6 +916,16 @@ impl DisplayProperties {
                 'c' => Part::ToggleIcon,
                 'o' => Part::ShowAll,
                 'a' => Part::Apply,
+                _ => return None,
+            };
+            return self.enabled(part).then_some(part);
+        }
+        if self.current_page() == Page::Settings {
+            // "&Colors" (2000), "&Color palette" (95); 98's "Colors" has no key; "&Apply". The grayed
+            // controls' keys do nothing.
+            let part = match (self.era, ch) {
+                (Era::Win95 | Era::Win2000, 'c') => Part::ColorList,
+                (_, 'a') => Part::Apply,
                 _ => return None,
             };
             return self.enabled(part).then_some(part);
@@ -970,6 +1045,27 @@ impl DisplayProperties {
         let o = ORIGIN;
         let font = dialog_font(self.era, fonts);
         let mut parts: Vec<(Part, Rect)> = Vec::new();
+        if self.current_page() == Page::Settings {
+            // The open list lies over everything under it: its rows first. The grayed controls take
+            // no clicks.
+            if self.color_drop.is_some() {
+                let frame = settings::drop_frame(self.era);
+                for i in 0..settings::MODES.len() {
+                    parts.push((Part::ColorRow(i), Rect::new(frame.x + 1, frame.y + 1 + i as i32 * DROP_ROW, frame.w - 2, DROP_ROW)));
+                }
+            }
+            let (help, close) = dialog::title_button_rects(SIZE.0);
+            parts.extend([(Part::TitleHelp, help), (Part::TitleClose, close)]);
+            for (i, t) in self.tabs(font).into_iter().enumerate() {
+                let r = if i == self.page { Rect::new(t.x - 2, t.y - 2, t.w + 4, t.h + 2) } else { t };
+                parts.push((Part::Tab(i), r));
+            }
+            parts.push((Part::ColorList, settings::layout(self.era).field));
+            for (part, x) in BUTTONS {
+                parts.push((part, Rect::new(x, BUTTONS_Y, 75, 23)));
+            }
+            return parts;
+        }
         if let Some(frame) = self.drop_frame() {
             for i in 0..self.show_choices().len() {
                 parts.push((Part::ShowRow(i), Rect::new(frame.x + 1, frame.y + 1 + i as i32 * DROP_ROW, frame.w - 2, DROP_ROW)));
@@ -1090,6 +1186,19 @@ impl DisplayProperties {
             button(fb, Part::ShowAll, effects::SHOW_ALL);
             for (part, label) in [(Part::Ok, "OK"), (Part::Cancel, "Cancel"), (Part::Apply, "&Apply")] {
                 button(fb, part, label);
+            }
+            return;
+        }
+        if self.current_page() == Page::Settings {
+            settings::paint(fb, theme, font, self.era, self.screen_size, keys);
+            let focused = self.focus == Part::ColorList && self.color_drop.is_none();
+            let text = settings::mode_name(self.era, self.colors);
+            settings::paint_field(fb, theme, font, settings::layout(self.era).field, text, focused, held(Part::ColorList), keys);
+            for (part, label) in [(Part::Ok, "OK"), (Part::Cancel, "Cancel"), (Part::Apply, "&Apply")] {
+                button(fb, part, label);
+            }
+            if let Some(hover) = self.color_drop {
+                settings::paint_drop(fb, theme, font, self.era, hover);
             }
             return;
         }
@@ -1328,6 +1437,47 @@ impl DisplayWindow {
         };
     }
 
+    /// Opens the colours' list on the chosen mode, or closes it as it was.
+    fn open_or_close_colors(&mut self) {
+        let p = &mut self.props;
+        p.color_drop = match p.color_drop {
+            Some(_) => None,
+            None => Some(p.color_at()),
+        };
+    }
+
+    /// A key in the Settings tab's colours' list, as in Windows' drop-down lists: closed, the
+    /// arrows, Home and End choose at once; open, they move the highlight, Enter takes it, Esc
+    /// leaves the choice as it was; F4 opens and closes it.
+    fn color_key(&mut self, key: Key) -> Option<Vec<Effect<Part>>> {
+        let p = &mut self.props;
+        let n = settings::MODES.len();
+        match (key, p.color_drop) {
+            (Key::Enter, Some(hover)) => {
+                p.color_drop = None;
+                p.choose_color(hover);
+            }
+            (Key::Escape, Some(_)) => p.color_drop = None,
+            (Key::F4, _) => self.open_or_close_colors(),
+            (Key::Up | Key::Down | Key::Left | Key::Right | Key::Home | Key::End, drop) => {
+                let at = drop.unwrap_or_else(|| p.color_at());
+                let to = match key {
+                    Key::Home => 0,
+                    Key::End => n - 1,
+                    Key::Up | Key::Left => at.saturating_sub(1),
+                    _ => (at + 1).min(n - 1),
+                };
+                if drop.is_some() {
+                    p.color_drop = Some(to);
+                } else {
+                    p.choose_color(to);
+                }
+            }
+            _ => return None,
+        }
+        Some(Vec::new())
+    }
+
     fn focused_list(&self) -> Option<Which> {
         match self.props.focus {
             Part::List(w) => Some(w),
@@ -1390,6 +1540,7 @@ impl kit::Form for DisplayWindow {
     fn set_focus(&mut self, part: Part) {
         self.props.focus = part;
         self.props.drop = None;
+        self.props.color_drop = None;
     }
     fn tab_stops(&self) -> Vec<Part> {
         self.props.tab_stops()
@@ -1408,6 +1559,9 @@ impl kit::Form for DisplayWindow {
     }
 
     fn key(&mut self, key: Key, _mods: Mods) -> Option<Vec<Effect<Part>>> {
+        if self.props.current_page() == Page::Settings && self.props.focus == Part::ColorList {
+            return self.color_key(key);
+        }
         if self.props.current_page() == Page::Effects {
             let p = &mut self.props;
             match (p.focus, key) {
@@ -1498,6 +1652,22 @@ impl kit::Form for DisplayWindow {
             return Vec::new();
         }
         self.props.show_keys = true;
+        // In the colours' list a letter or digit goes to the next entry that starts with it.
+        if self.props.current_page() == Page::Settings && self.props.focus == Part::ColorList {
+            let names = self.props.color_choices();
+            let from = self.props.color_drop.unwrap_or_else(|| self.props.color_at());
+            let n = names.len();
+            let found = (1..=n).map(|k| (from + k) % n).find(|&i| names[i].chars().next().is_some_and(|c| c.eq_ignore_ascii_case(&ch)));
+            if let Some(i) = found {
+                match self.props.color_drop.as_mut() {
+                    Some(h) => *h = i,
+                    None => {
+                        self.props.choose_color(i);
+                    }
+                }
+                return Vec::new();
+            }
+        }
         // In the Effects page's list a letter goes to the next icon whose name starts with it.
         if self.props.focus == Part::IconList {
             if let Some(e) = self.props.effects.as_ref() {
@@ -1537,12 +1707,13 @@ impl kit::Form for DisplayWindow {
     fn access(&mut self, ch: char) -> Vec<Effect<Part>> {
         let p = &mut self.props;
         p.drop = None;
+        p.color_drop = None;
         match p.access_key(ch) {
             Some(part @ (Part::Tile | Part::Center)) => {
                 p.focus = part;
                 p.choose(part);
             }
-            Some(part @ (Part::List(_) | Part::ShowList | Part::IconList)) => p.focus = part,
+            Some(part @ (Part::List(_) | Part::ShowList | Part::IconList | Part::ColorList)) => p.focus = part,
             Some(part @ (Part::ToggleIcon | Part::ShowAll)) => {
                 p.focus = part;
                 return self.act(part);
@@ -1577,7 +1748,18 @@ impl kit::Form for DisplayWindow {
             }
             return Press::Done;
         }
+        // So does the colours' list.
+        if self.props.color_drop.take().is_some() {
+            if let Some(Part::ColorRow(i)) = part {
+                self.props.choose_color(i);
+            }
+            return Press::Done;
+        }
         match part {
+            Some(Part::ColorList) => {
+                self.props.focus = Part::ColorList;
+                self.open_or_close_colors();
+            }
             Some(Part::ShowList) if self.props.enabled(Part::ShowList) => {
                 self.props.focus = Part::ShowList;
                 self.open_or_close_drop();
@@ -1588,6 +1770,9 @@ impl kit::Form for DisplayWindow {
                 // captures: its selected icon drawn selected); a page without icons keeps it on the tab.
                 self.props.focus = if self.props.current_page() == Page::Effects && self.props.enabled(Part::IconList) {
                     Part::IconList
+                } else if self.props.current_page() == Page::Settings {
+                    // The Reference PCs' captures: the list highlighted as the page came up.
+                    Part::ColorList
                 } else {
                     Part::Tab(i)
                 };
@@ -1693,6 +1878,15 @@ impl kit::Form for DisplayWindow {
     }
 
     fn alt_key(&mut self, key: Key) -> bool {
+        if self.props.focus == Part::ColorList && matches!(key, Key::Up | Key::Down) && self.props.current_page() == Page::Settings {
+            match self.props.color_drop.take() {
+                Some(hover) => {
+                    self.props.choose_color(hover);
+                }
+                None => self.open_or_close_colors(),
+            }
+            return true;
+        }
         if self.props.focus != Part::ShowList || !matches!(key, Key::Up | Key::Down) || !self.props.enabled(Part::ShowList) {
             return false;
         }
@@ -1706,6 +1900,15 @@ impl kit::Form for DisplayWindow {
     }
 
     fn hover(&mut self, x: i32, y: i32) -> bool {
+        if let Some(hover) = self.props.color_drop {
+            return match kit::Form::hit(self, x, y) {
+                Some(Part::ColorRow(i)) if i != hover => {
+                    self.props.color_drop = Some(i);
+                    true
+                }
+                _ => false,
+            };
+        }
         let Some(hover) = self.props.drop else { return false };
         match kit::Form::hit(self, x, y) {
             Some(Part::ShowRow(i)) if i != hover => {
@@ -1719,10 +1922,14 @@ impl kit::Form for DisplayWindow {
     fn set_active(&mut self, active: bool) {
         if !active {
             self.props.drop = None;
+            self.props.color_drop = None;
         }
     }
 
     fn wheel(&mut self, notches: i32) {
+        if self.props.current_page() == Page::Settings {
+            return;
+        }
         if self.props.current_page() == Page::Effects {
             self.props.scroll_icons(-3 * effects::LINE * notches);
             return;
@@ -1761,6 +1968,86 @@ mod tests {
     fn xp_window(applied: Choice) -> DisplayWindow {
         let (r, b) = fonts();
         DisplayWindow::new(DisplayProperties::new_xp(applied), &Fonts { regular: &r, bold: &b })
+    }
+
+    /// The Settings tab (2026-12-12): the last tab, after Effects; its list offers exactly
+    /// Bevel95's three colour modes in the look's words; a choice changes nothing before OK or Apply
+    /// (`apply_colors` gives the mode to put into effect once); Cancel (no apply) leaves the mode in
+    /// effect; the keys of a drop-down list; the grayed controls take no clicks; XP's window has no
+    /// such tab.
+    #[test]
+    fn the_settings_tab_chooses_the_colour_mode() {
+        use crate::desktop_icons::own_icon_list;
+        for era in Era::ALL {
+            let mut w = window(era, Choice::plain());
+            w.props.set_colors(Depth::TrueColor);
+            if era != Era::Win95 {
+                w.props.set_icons(own_icon_list(era, false).into_iter().map(|s| (s, true)).collect());
+            }
+            let expect: &[Page] = if era == Era::Win95 { &[Page::Background, Page::Settings] } else { &[Page::Background, Page::Effects, Page::Settings] };
+            assert_eq!(w.props.pages, expect, "{era:?}");
+            assert_eq!(w.props.color_choices().len(), 3);
+            assert_eq!(w.props.color_choices()[2], "True Color (32 bit)");
+            // A click on the tab: the page, the list with the keyboard.
+            relayout(&mut w);
+            let last = w.props.pages.len() - 1;
+            let (x, y) = centre(&w, Part::Tab(last));
+            let mut c = Controller::default();
+            c.mouse_down(&mut w, x, y);
+            c.mouse_up(&mut w, x, y);
+            assert_eq!((w.props.current_page(), w.props.focus), (Page::Settings, Part::ColorList), "{era:?}");
+            assert!(!w.props.enabled(Part::Apply));
+            // Up: 256 at once on the page, nothing in effect yet; Apply usable.
+            w.key(Key::Up, Mods::default());
+            assert_eq!((w.props.colors, w.props.colors_applied), (Depth::TwoFiftySix, Depth::TrueColor));
+            assert!(w.props.enabled(Part::Apply) && w.props.changed());
+            // F4, Up, Enter: 16.
+            w.key(Key::F4, Mods::default());
+            assert_eq!(w.props.color_drop, Some(1));
+            w.key(Key::Up, Mods::default());
+            assert_eq!(w.props.colors, Depth::TwoFiftySix, "nothing taken while open");
+            w.key(Key::Enter, Mods::default());
+            assert_eq!((w.props.color_drop, w.props.colors), (None, Depth::Sixteen));
+            // Esc on the open list leaves it as it was.
+            w.key(Key::F4, Mods::default());
+            w.key(Key::End, Mods::default());
+            w.key(Key::Escape, Mods::default());
+            assert_eq!(w.props.colors, Depth::Sixteen);
+            // A click opens it, a click on an entry takes it; a letter or digit goes to its entry.
+            relayout(&mut w);
+            let (x, y) = centre(&w, Part::ColorList);
+            c.mouse_down(&mut w, x, y);
+            c.mouse_up(&mut w, x, y);
+            relayout(&mut w);
+            let (x, y) = centre(&w, Part::ColorRow(2));
+            c.mouse_down(&mut w, x, y);
+            c.mouse_up(&mut w, x, y);
+            assert_eq!(w.props.colors, Depth::TrueColor);
+            w.typed('1');
+            assert_eq!(w.props.colors, Depth::Sixteen);
+            w.typed('2');
+            assert_eq!(w.props.colors, Depth::TwoFiftySix);
+            // Apply (or OK): the mode to put into effect, once.
+            assert_eq!(w.props.apply_colors(), Some(Depth::TwoFiftySix));
+            assert_eq!(w.props.apply_colors(), None);
+            assert!(!w.props.changed());
+            // Grayed controls take no click: only the list, the tabs, the title buttons and OK, Cancel, Apply.
+            relayout(&mut w);
+            let l = settings::layout(era);
+            for (r, _) in &l.buttons {
+                assert_eq!(w.hit(r.x + 3, r.y + 3), None, "{era:?}");
+            }
+            assert_eq!(w.hit(l.slider.x + 15, l.slider.y + 10), None);
+        }
+        // Cancel: the window applies nothing (the host closes it without `apply_colors`).
+        let mut p = DisplayProperties::new(Era::Win2000, Choice::plain());
+        p.set_colors(Depth::Sixteen);
+        p.choose_color(2);
+        assert_eq!((p.colors, p.colors_applied), (Depth::TrueColor, Depth::Sixteen));
+        // XP's window: no Settings tab.
+        let mut x = DisplayProperties::new_xp(Choice::plain());
+        x.set_colors(Depth::TrueColor);
+        assert_eq!(x.pages, [Page::Desktop]);
     }
 
     /// XP's Display Properties: the Desktop tab alone, its list (None), Bliss and the person's own
