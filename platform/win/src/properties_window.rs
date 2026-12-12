@@ -68,15 +68,24 @@ const GLASS_TIMER: usize = 5;
 /// Under Aero with Enable transparency, a sheet's live glass (`ask_glass`): the window it is for,
 /// a read on the glass's thread under way and another asked meanwhile, what the last glass was
 /// made from (the window's place, the colour, the screen round it), and the new glass to take.
+/// What a glass was made from is only the screen under the frame's four strips (`strips`): a
+/// change under the client, where no glass shows, reads nothing again. `run` counts the reads in
+/// a row that found a change (a video playing behind the frame): after `RUN_MOST` the sheet waits
+/// for the next window event (`screen_changed`), and reads come at most every `READ_GAP_MS`.
 struct Reads {
     hwnd: usize,
     pending: bool,
     again: bool,
-    from: Option<(Rect, Colorization, Framebuffer, Rect)>,
+    from: Option<(Rect, Colorization, Vec<u32>, Rect)>,
     ready: Option<Glass>,
+    run: u32,
 }
 
-const NO_READS: Reads = Reads { hwnd: 0, pending: false, again: false, from: None, ready: None };
+const NO_READS: Reads = Reads { hwnd: 0, pending: false, again: false, from: None, ready: None, run: 0 };
+/// Reads in a row that found a change before the sheet waits for a window event.
+const RUN_MOST: u32 = 8;
+/// The least time between two reads of a sheet's glass.
+const READ_GAP_MS: u64 = 50;
 /// Taskbar Properties' and Bevel95 Settings'.
 static READS: [Mutex<Reads>; 2] = [const { Mutex::new(NO_READS) }; 2];
 
@@ -349,6 +358,8 @@ fn refresh_glass<const OWN: bool>() {
     if !(live && read && reads::<OWN>().from.is_some()) {
         kit::update::<SheetHost<OWN>>(|h| h.frame_glass(hwnd));
     }
+    // The window moved or opened: a new run of reads may start.
+    reads::<OWN>().run = 0;
     ask_glass::<OWN>(hwnd);
 }
 
@@ -364,7 +375,9 @@ fn live_glass() -> bool {
 /// the colour changed; then the window is told (`GLASS_TIMER`) and asks once more. Called when the
 /// window opens or moves, the look changes, or another window moves (`glass::follow`).
 fn ask_glass<const OWN: bool>(hwnd: windows_sys::Win32::Foundation::HWND) {
-    if !live_glass() {
+    // As the bar's glass: nothing read while it may not be (a fullscreen program in front, the bar
+    // hidden or auto-hidden).
+    if !live_glass() || !crate::glass::reading_allowed() {
         return;
     }
     let Some((monitor, color, s)) = with_app(|app| (app.monitor, app.seven_color, app.scale)) else { return };
@@ -372,6 +385,11 @@ fn ask_glass<const OWN: bool>(hwnd: windows_sys::Win32::Foundation::HWND) {
         let mut r = reads::<OWN>();
         if r.hwnd != hwnd as usize {
             *r = Reads { hwnd: hwnd as usize, ..NO_READS };
+        }
+        // A run of changes (something moving behind the frame): no more reads until a window
+        // event (`screen_changed`) or the window's own move starts a new run.
+        if r.run >= RUN_MOST {
+            return;
         }
         if r.pending {
             r.again = true;
@@ -385,23 +403,38 @@ fn ask_glass<const OWN: bool>(hwnd: windows_sys::Win32::Foundation::HWND) {
     let rect = window_rect(hwnd);
     let bar = crate::bar::BAR_HWND.load(std::sync::atomic::Ordering::SeqCst) as windows_sys::Win32::Foundation::HWND;
     let h = hwnd as usize;
-    crate::glass::read_later(bar, rect, &monitor, move |read| {
+    crate::glass::read_later(bar, rect, &monitor, READ_GAP_MS, move |read| {
+        // What the last glass was made from, taken out of the lock: the compare and the blur run
+        // without it (the window's thread takes it too).
+        let from = {
+            let r = reads::<OWN>();
+            if r.hwnd != h {
+                // The sheet closed meanwhile.
+                return;
+            }
+            r.from.as_ref().map(|(rr, c, sig, a)| (*rr, *c, sig.clone(), *a))
+        };
+        let made = read.and_then(|(fb, at)| {
+            let sig = strips_signature(&fb, at, rect, s);
+            let same = from.as_ref().is_some_and(|(rr, c, f, a)| (*rr, *c, *a) == (rect, color, at) && *f == sig);
+            (!same).then(|| (made_glass(&fb, at, rect, &monitor, color, s), (rect, color, sig, at)))
+        });
         let mut r = reads::<OWN>();
         if r.hwnd != h {
-            // The sheet closed meanwhile.
             return;
         }
         r.pending = false;
         let again = std::mem::take(&mut r.again);
-        let changed = match read {
-            Some((fb, at)) if r.from.as_ref().is_none_or(|(rr, c, f, a)| (*rr, *c, f, *a) != (rect, color, &fb, at)) => {
-                r.ready = Some(made_glass(&fb, at, rect, &monitor, color, s));
-                r.from = Some((rect, color, fb, at));
-                true
-            }
-            _ => false,
-        };
+        let changed = made.is_some();
+        if let Some((glass, from)) = made {
+            r.ready = Some(glass);
+            r.from = Some(from);
+            r.run += 1;
+        } else {
+            r.run = 0;
+        }
         drop(r);
+        // The window takes the new glass and asks again (`ask_glass` stops a long run of changes).
         if changed || again {
             // SAFETY: a plain post to the sheet, still open (its reads are cleared as it closes).
             unsafe { windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(h as _, windows_sys::Win32::UI::WindowsAndMessaging::WM_TIMER, GLASS_TIMER, 0) };
@@ -412,10 +445,38 @@ fn ask_glass<const OWN: bool>(hwnd: windows_sys::Win32::Foundation::HWND) {
 /// A window moved, showed, hid or came to the front (`glass::follow`): each open sheet reads its
 /// glass again.
 fn screen_changed() {
+    // A new run of reads may start.
+    reads::<false>().run = 0;
+    reads::<true>().run = 0;
     for hwnd in [kit::hwnd::<SheetHost<false>>(), kit::hwnd::<SheetHost<true>>()].into_iter().flatten() {
         // SAFETY: a plain post to our own window.
         unsafe { windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(hwnd, windows_sys::Win32::UI::WindowsAndMessaging::WM_TIMER, GLASS_TIMER, 0) };
     }
+}
+
+/// The screen `fb` (read at `at`) that the frame's glass at `rect` is made from: the pixels within
+/// the blur's reach of its four strips, nothing under the middle of the client. Two reads with the
+/// same give the same glass.
+fn strips_signature(fb: &Framebuffer, at: Rect, rect: Rect, s: bevel_core::scale::Scale) -> Vec<u32> {
+    use bevel_core::aero_controls::{BORDER, TOP};
+    use bevel_core::seven::glass::{REACH_X, REACH_Y};
+    let (top, side) = (s.len(TOP) + 1, s.len(BORDER) + 1);
+    // The part of the client no strip's blur reaches, in `fb`'s pixels.
+    let inner = Rect::new(
+        rect.x - at.x + side + REACH_X,
+        rect.y - at.y + top + REACH_Y,
+        rect.w - 2 * (side + REACH_X),
+        rect.h - top - side - 2 * REACH_Y,
+    );
+    let mut out = Vec::with_capacity(fb.pixels.len());
+    for y in 0..fb.height {
+        for x in 0..fb.width {
+            if inner.w <= 0 || inner.h <= 0 || !inner.contains(x, y) {
+                out.push(fb.get(x, y));
+            }
+        }
+    }
+    out
 }
 
 /// The sheet's glass at `rect` (screen pixels) from the screen `fb` read at `at`, at the form's
@@ -710,5 +771,26 @@ pub fn quick_launch_changed(on: bool) {
 pub fn monitor_lines_changed(strength: bevel_core::monitor_lines::Strength) {
     kit::update::<PropertiesHost>(|h| h.form.props.values.monitor_lines = strength);
     kit::update::<SettingsHost>(|h| h.form.props.values.monitor_lines = strength);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What a sheet's glass is made from: a change under the middle of its client (a video playing
+    /// behind it) reads as no change; one under the frame does.
+    #[test]
+    fn only_the_frames_strips_count_as_a_change() {
+        let s = bevel_core::scale::Scale::ONE;
+        let (rect, at) = (Rect::new(100, 100, 400, 300), Rect::new(90, 93, 420, 314));
+        let fb = Framebuffer::new(at.w, at.h, 0xFF10_2030);
+        let base = strips_signature(&fb, at, rect, s);
+        let mut middle = fb.clone();
+        middle.set(at.w / 2, at.h / 2, 0xFFFF_FFFF);
+        assert_eq!(strips_signature(&middle, at, rect, s), base);
+        let mut edge = fb.clone();
+        edge.set(rect.x - at.x + 1, rect.y - at.y + 1, 0xFFFF_FFFF);
+        assert_ne!(strips_signature(&edge, at, rect, s), base);
+    }
 }
 

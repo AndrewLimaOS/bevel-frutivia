@@ -513,13 +513,25 @@ pub fn follow(f: fn()) {
 
 /// Reads the screen round `r` on `monitor` (screen pixels; the bar `bar` and the windows
 /// `leave_out` was given unseen) on the glass's thread, never waiting for it: `done` gets it there
-/// with where it lies (None: it could not be read).
-pub fn read_later(bar: HWND, r: Rect, monitor: &RECT, done: impl FnOnce(Option<(Framebuffer, Rect)>) + Send + 'static) {
+/// with where it lies (None: it could not be read). Such reads come at most every `gap_ms` (the
+/// glass's thread waits the rest of it first).
+pub fn read_later(bar: HWND, r: Rect, monitor: &RECT, gap_ms: u64, done: impl FnOnce(Option<(Framebuffer, Rect)>) + Send + 'static) {
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
     let (bar, monitor) = (bar as usize, rect(monitor));
     later(move || {
+        let since = LAST.lock().unwrap_or_else(|e| e.into_inner()).map(|t| t.elapsed());
+        if let Some(rest) = since.and_then(|s| Duration::from_millis(gap_ms).checked_sub(s)) {
+            std::thread::sleep(rest);
+        }
+        *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
         let at = reach(r, monitor);
         done(read_behind(bar as HWND, at).map(|fb| (fb, at)));
     });
+}
+
+/// Whether the glass may be read now (`may_read`): for the other windows with glass of their own.
+pub fn reading_allowed() -> bool {
+    MAY_READ.load(Ordering::SeqCst)
 }
 
 /// When a window first moved since the glass's thread last looked.
