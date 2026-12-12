@@ -72,6 +72,14 @@ pub fn security(auth: i32, cipher: i32) -> Option<(&'static str, &'static str, O
     })
 }
 
+/// For a network whose key is a passphrase (WPA, WPA2, WPA3 personal), whether a 64-hexadecimal-
+/// digit key is allowed too (`Some(true)`: not for WPA3); `None` for any other (WEP's key, an open
+/// network, one this profile cannot make). The key dialog checks the key typed by it
+/// (`key_dialog::passphrase_key_type`).
+pub fn passphrase_rule(n: &Available) -> Option<bool> {
+    matches!(security(n.auth, n.cipher), Some((_, _, Some("passPhrase")))).then_some(n.auth != 9)
+}
+
 /// `text` safe inside an XML element.
 fn xml_escaped(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&apos;")
@@ -83,6 +91,12 @@ fn xml_escaped(text: &str) -> String {
 /// wiping the answer (`wipe`) leaves none behind.
 pub fn profile_xml(n: &Available, key: &str, auto: bool) -> Option<String> {
     let (auth, cipher, key_type) = security(n.auth, n.cipher)?;
+    // A passphrase network's key: exactly 64 hexadecimal digits is the key itself (networkKey), 8
+    // to 63 characters a passphrase; anything else is refused (the dialog has said so already).
+    let key_type = match (key_type, passphrase_rule(n)) {
+        (Some(_), Some(hex)) => Some(bevel_core::seven::key_dialog::passphrase_key_type(key, hex)?),
+        (t, _) => t,
+    };
     let name = xml_escaped(&n.ssid);
     let hex: String = n.raw.iter().map(|b| format!("{b:02X}")).collect();
     let mode = if auto { "auto" } else { "manual" };
@@ -631,19 +645,27 @@ mod tests {
     #[test]
     fn the_profile_says_the_network_and_its_key() {
         let mut n = net("Café <&> \"x\"", 50, false, "");
-        let xml = profile_xml(&n, "p&ss<'>", true).unwrap();
+        let xml = profile_xml(&n, "p&ss<'>word", true).unwrap();
         assert!(xml.contains("<name>Café &lt;&amp;&gt; &quot;x&quot;</name>"));
         assert!(xml.contains("<hex>436166C3A9203C263E20227822</hex>"));
         assert!(xml.contains("<authentication>WPA2PSK</authentication><encryption>AES</encryption>"));
-        assert!(xml.contains("<keyType>passPhrase</keyType><protected>false</protected><keyMaterial>p&amp;ss&lt;&apos;&gt;</keyMaterial>"));
+        assert!(xml.contains("<keyType>passPhrase</keyType><protected>false</protected><keyMaterial>p&amp;ss&lt;&apos;&gt;word</keyMaterial>"));
         assert!(xml.contains("<connectionMode>auto</connectionMode>"));
+        // 64 hexadecimal digits are the key itself; too short or too long a key makes no profile.
+        let hex64 = "00112233445566778899aabbccddeeff00112233445566778899AABBCCDDEEFF";
+        assert!(profile_xml(&n, hex64, true).unwrap().contains("<keyType>networkKey</keyType>"));
+        assert_eq!(profile_xml(&n, "short", true), None);
+        assert_eq!(profile_xml(&n, &"x".repeat(64), true), None);
+        assert_eq!(passphrase_rule(&n), Some(true));
         (n.auth, n.cipher) = (4, 2);
-        let xml = profile_xml(&n, "k", false).unwrap();
+        let xml = profile_xml(&n, "kkkkkkkk", false).unwrap();
         assert!(xml.contains("<authentication>WPAPSK</authentication><encryption>TKIP</encryption>") && xml.contains("<connectionMode>manual</connectionMode>"));
         (n.auth, n.cipher) = (9, 4);
-        assert!(profile_xml(&n, "k", true).unwrap().contains("<authentication>WPA3SAE</authentication>"));
+        assert!(profile_xml(&n, "kkkkkkkk", true).unwrap().contains("<authentication>WPA3SAE</authentication>"));
+        assert_eq!((profile_xml(&n, hex64, true), passphrase_rule(&n)), (None, Some(false)), "WPA3: no hexadecimal key");
         (n.auth, n.cipher) = (1, 5);
         assert!(profile_xml(&n, "k", true).unwrap().contains("<encryption>WEP</encryption><useOneX>false</useOneX></authEncryption><sharedKey><keyType>networkKey"));
+        assert_eq!(passphrase_rule(&n), None, "WEP's key is Windows' to judge");
         (n.auth, n.cipher) = (1, 0x101);
         assert!(profile_xml(&n, "k", true).unwrap().contains("<encryption>WEP</encryption>"));
         (n.auth, n.cipher) = (1, 0);
@@ -685,8 +707,8 @@ mod tests {
     /// room reserved so it never moved) and its UTF-16 copy, spare room included.
     #[test]
     fn a_wiped_key_is_gone() {
-        let mut xml = profile_xml(&net("A", 50, false, ""), "s<&>\"'t", true).unwrap();
-        assert!(xml.contains("<keyMaterial>s&lt;&amp;&gt;&quot;&apos;t</keyMaterial>"));
+        let mut xml = profile_xml(&net("A", 50, false, ""), "s<&>\"'tt", true).unwrap();
+        assert!(xml.contains("<keyMaterial>s&lt;&amp;&gt;&quot;&apos;tt</keyMaterial>"));
         assert!(xml.len() <= xml.capacity());
         let mut wide: Vec<u16> = Vec::with_capacity(xml.len() + 8);
         wide.extend(xml.encode_utf16());

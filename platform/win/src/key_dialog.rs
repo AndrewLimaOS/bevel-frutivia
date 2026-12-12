@@ -12,8 +12,9 @@
 //! and no picture of it is taken for Windows 7's opening and closing animation.
 
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use bevel_core::aero_controls::Glass;
 use bevel_core::fb::Framebuffer;
@@ -33,10 +34,53 @@ const ANSWERED: usize = 2;
 
 /// The next attempt's number.
 static NEXT: AtomicU64 = AtomicU64::new(1);
-/// An attempt's thread is running (until it has ended, a cancelled one included).
-static IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+/// The attempt whose thread is running (until it has ended, a cancelled one included): its number
+/// and when it began. One at a time in the whole program: a cancelled one still ending (undoing its
+/// profile) would otherwise meet the next attempt on the same network.
+static IN_FLIGHT: Mutex<Option<(u64, Instant)>> = Mutex::new(None);
 /// The cancels' threads still undoing an attempt (the person's own Cancel and Close).
 static UNDOING: AtomicUsize = AtomicUsize::new(0);
+/// How long an attempt's thread may run before it is abandoned (`in_flight`): its wait for the
+/// connection (30 s) and its WLAN calls, with room to spare. A thread still running then is stuck
+/// in Windows' WLAN service; it is left to end by itself, and no longer holds the next attempt up.
+const ABANDON_AFTER: Duration = Duration::from_secs(45);
+
+/// Whether an attempt's thread still runs; one that began `ABANDON_AFTER` ago is abandoned (the
+/// flag cleared, logged), so the flag can never stay set for good.
+fn in_flight() -> bool {
+    let mut f = IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+    let (running, abandoned) = flight_now(&mut f, Instant::now(), ABANDON_AFTER);
+    drop(f);
+    if abandoned {
+        log("Connect to a Network: an attempt's thread had not ended after 45 s; it is abandoned (it ends by itself; a later attempt may begin)");
+    }
+    running
+}
+
+/// `in_flight`'s rule on `slot` at `now`: (still running, abandoned just now).
+fn flight_now(slot: &mut Option<(u64, Instant)>, now: Instant, limit: Duration) -> (bool, bool) {
+    match *slot {
+        Some((_, since)) if now.saturating_duration_since(since) >= limit => {
+            *slot = None;
+            (false, true)
+        }
+        Some(_) => (true, false),
+        None => (false, false),
+    }
+}
+
+/// The attempt `id`'s thread ended (however it ends, a panic's unwinding included): the flag is
+/// cleared if it is still this attempt's (an abandoned one's late end leaves a newer one's alone).
+struct Landed(u64);
+
+impl Drop for Landed {
+    fn drop(&mut self) {
+        let mut f = IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+        if f.is_some_and(|(id, _)| id == self.0) {
+            *f = None;
+        }
+    }
+}
 
 /// One connection's attempt: its number, what it shares with its thread, and its answer (true:
 /// connected), which its thread alone writes.
@@ -63,15 +107,54 @@ pub struct KeyHost {
     auto: bool,
     /// The attempt under way (none before OK, after its answer, or once cancelled).
     attempt: Option<Attempt>,
+    /// OK was pressed while an earlier attempt's thread still ran: "Connecting to" shows, and the
+    /// attempt begins once that thread has ended (`timer`), once.
+    waiting: bool,
 }
 
+/// What OK hands to an attempt's thread: its number, the network, the key, "Connect
+/// automatically", and what it shares with the dialog.
+type Job = (u64, Available, bevel_core::secret::Secret, bool, Arc<Progress>, Arc<Mutex<Option<bool>>>);
+
 impl KeyHost {
+    /// OK, or the end of the wait for an earlier attempt's thread: the key is checked (a key the
+    /// network cannot take is refused in the dialog, `KeyDialog::refused`); while an attempt's
+    /// thread still runs "Connecting to" shows and the attempt waits (`waiting`); else the key
+    /// moves out of the box into a new attempt, returned for its thread (`launch`).
+    fn begin(&mut self) -> Option<Job> {
+        if self.attempt.is_some() || self.form.key.is_empty() || !(self.form.stage == Stage::Key || self.waiting) {
+            return None;
+        }
+        if !self.form.key_fits() {
+            if !self.form.refused {
+                log("Connect to a Network: the key typed cannot be this network's (its length or its letters); refused");
+            }
+            self.form.refused = true;
+            return None;
+        }
+        self.form.refused = false;
+        self.form.stage = Stage::Connecting;
+        if in_flight() {
+            if !self.waiting {
+                log("Connect to a Network: the last attempt is still ending; this one begins once it has ended");
+            }
+            self.waiting = true;
+            return None;
+        }
+        self.waiting = false;
+        let a = Attempt::new();
+        let job = (a.id, self.network.clone(), self.form.key.take(), self.auto, a.progress.clone(), a.answer.clone());
+        self.attempt = Some(a);
+        Some(job)
+    }
+
     /// The person's own Cancel or Close: the attempt under way, if any, is cancelled and its answer
     /// no longer read. It is undone on a worker thread (WlanDisconnect and WlanDeleteProfile are
     /// calls to Windows' WLAN service, not made on the bar's thread while it goes on); the attempt's
     /// own thread also undoes it when it sees the flag (after every step, at least every half
     /// second), and the undoing happens once.
     fn cancel(&mut self) {
+        self.waiting = false;
         if let Some(a) = self.attempt.take() {
             log("Connect to a Network: attempt cancelled");
             let (progress, network) = (a.progress, self.network.clone());
@@ -94,6 +177,7 @@ impl KeyHost {
     /// process may be ended before a worker runs; then up to `SETTLE` is waited for an attempt's or
     /// a cancel's thread still undoing, so that no profile made with a key is left in Windows.
     fn cancel_now(&mut self, why: &str) {
+        self.waiting = false;
         if let Some(a) = self.attempt.take() {
             log(&format!("Connect to a Network: attempt cancelled ({why}); undone at once"));
             a.progress.cancel(&self.network);
@@ -108,7 +192,7 @@ const SETTLE: std::time::Duration = std::time::Duration::from_secs(2);
 /// Waits (up to `SETTLE`) until no attempt's thread nor cancel's thread runs; one log line, with no
 /// names, when one still does (a profile it made may then be left in Windows).
 fn settle(why: &str) {
-    if !wait_settled(SETTLE, || IN_FLIGHT.load(Relaxed) || UNDOING.load(Relaxed) > 0) {
+    if !wait_settled(SETTLE, || in_flight() || UNDOING.load(Relaxed) > 0) {
         log(&format!("Connect to a Network: {why}: a connection's thread had not ended after 2 s; a profile it made may be left in Windows"));
     }
 }
@@ -180,9 +264,20 @@ impl Hosted for KeyHost {
         &[(ANSWERED, 250)]
     }
     fn timer_needed(&self, id: usize) -> bool {
-        id == ANSWERED && self.attempt.is_some()
+        id == ANSWERED && (self.attempt.is_some() || self.waiting)
     }
     fn timer(&mut self, id: usize) -> bool {
+        // Waiting for an earlier attempt's thread: once it has ended (or is abandoned), this one
+        // begins, once.
+        if id == ANSWERED && self.waiting {
+            if let Some(job) = self.begin()
+                && !launch(job)
+            {
+                self.attempt = None;
+                self.form.stage = Stage::Failed;
+            }
+            return true;
+        }
         let Some(ok) = self.attempt.as_ref().filter(|_| id == ANSWERED).and_then(Attempt::answer) else {
             return false;
         };
@@ -203,53 +298,36 @@ impl Hosted for KeyHost {
     }
 }
 
-/// OK: the key moves out of the box into a new attempt on a worker thread, unless one is under way.
+/// OK: the key is checked and moves out of the box into a new attempt on a worker thread
+/// (`KeyHost::begin`); the dialog shows what came of it.
 fn start() {
-    // One attempt's thread at a time in the whole program: a cancelled one still ending (undoing
-    // its profile) would otherwise meet the next attempt on the same network.
-    if IN_FLIGHT.load(Relaxed) {
-        log("Connect to a Network: the last attempt is still ending; OK waits for it");
-        return;
-    }
-    let started = kit::with::<KeyHost, _>(|h| {
-        if h.attempt.is_some() || h.form.key.is_empty() || h.form.stage != Stage::Key {
-            return None;
+    let job = kit::with::<KeyHost, _>(KeyHost::begin).flatten();
+    let failed = job.is_some_and(|job| !launch(job));
+    kit::update::<KeyHost>(|h| {
+        if failed {
+            h.attempt = None;
+            h.form.stage = Stage::Failed;
         }
-        h.form.stage = Stage::Connecting;
-        let a = Attempt::new();
-        let job = (a.id, h.network.clone(), h.form.key.take(), h.auto, a.progress.clone(), a.answer.clone());
-        h.attempt = Some(a);
-        Some(job)
-    })
-    .flatten();
-    let Some((_id, n, key, auto, progress, answer)) = started else {
-        return;
-    };
+    });
+}
+
+/// Starts the attempt's thread for `job` (false: it could not start; its key, dropped, is wiped).
+fn launch(job: Job) -> bool {
+    let (id, n, key, auto, progress, answer) = job;
     log("Connect to a Network: attempt started");
-    IN_FLIGHT.store(true, Relaxed);
+    *IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner()) = Some((id, Instant::now()));
     let spawned = bevel_winkit::worker::spawn("wi-fi key", move || {
         // (Cleared however the thread ends, a panic's unwinding included.)
-        struct Ended;
-        impl Drop for Ended {
-            fn drop(&mut self) {
-                IN_FLIGHT.store(false, Relaxed);
-            }
-        }
-        let _ended = Ended;
+        let _landed = Landed(id);
         let ok = crate::wifi::connect_new(&n, key, auto, &progress);
         *answer.lock().unwrap_or_else(|e| e.into_inner()) = Some(ok);
     });
-    // (A thread not started dropped its key, wiped.)
     if let Err(e) = spawned {
-        IN_FLIGHT.store(false, Relaxed);
+        drop(Landed(id));
         log(&format!("wi-fi key: the thread could not start ({e})"));
-        kit::update::<KeyHost>(|h| {
-            h.attempt = None;
-            h.form.stage = Stage::Failed;
-        });
-        return;
+        return false;
     }
-    kit::update::<KeyHost>(|_| {});
+    true
 }
 
 /// Opens the dialog for network `n`, "Connect automatically" given by the flyout (if it is open
@@ -268,9 +346,11 @@ pub fn open(n: Available, auto: bool) {
     };
     // The frame's glass is one colour: the screen behind is never read for it.
     let glass = Glass { glass: Framebuffer::new(1, 1, color.opaque()), at: (0, 0), screen: (1, 1), basic: !aero, active: true };
-    let form = KeyDialog::new(&n.ssid, glass);
+    let mut form = KeyDialog::new(&n.ssid, glass);
+    // A WPA network's key is checked at OK (8 to 63 characters, or 64 hexadecimal digits).
+    form.passphrase = crate::wifi::passphrase_rule(&n);
     let place = |w: i32, h: i32| (m.left + (m.right - m.left - w) / 2, m.top + (m.bottom - m.top - h) / 2);
-    if kit::open_seven_window(KeyHost { form, network: n, auto, attempt: None }, place).is_some() {
+    if kit::open_seven_window(KeyHost { form, network: n, auto, attempt: None, waiting: false }, place).is_some() {
         log("opened Connect to a Network");
     }
 }
@@ -290,7 +370,7 @@ pub fn close() {
 /// of saved networks can: Forget).
 pub fn end_now() {
     if bevel_winkit::panic::happened() {
-        if IN_FLIGHT.load(Relaxed) || kit::with::<KeyHost, _>(|h| h.attempt.is_some()).unwrap_or(false) {
+        if in_flight() || kit::with::<KeyHost, _>(|h| h.attempt.is_some()).unwrap_or(false) {
             log("Connect to a Network: the bar ends after a panic during a connection; a profile it made may be left in Windows");
         }
         close();
@@ -322,11 +402,69 @@ mod tests {
         assert!(Attempt::new().id > second.id);
     }
 
+    /// An attempt's thread counts as running until it ends, or until `limit` after it began, when
+    /// it is abandoned once; the end of an abandoned thread leaves a newer attempt's flag alone.
+    #[test]
+    fn the_flight_flag_never_stays_set_for_good() {
+        let began = Instant::now();
+        let mut slot = Some((7, began));
+        assert_eq!(flight_now(&mut slot, began + Duration::from_secs(44), ABANDON_AFTER), (true, false));
+        assert_eq!(flight_now(&mut slot, began + ABANDON_AFTER, ABANDON_AFTER), (false, true));
+        assert_eq!((slot, flight_now(&mut slot, began + ABANDON_AFTER, ABANDON_AFTER)), (None, (false, false)));
+    }
+
+    fn host(key: &str, passphrase: Option<bool>) -> KeyHost {
+        let glass = Glass { glass: Framebuffer::new(1, 1, 0xFF00_0000), at: (0, 0), screen: (1, 1), basic: false, active: true };
+        let mut form = KeyDialog::new("Made-up", glass);
+        form.passphrase = passphrase;
+        for ch in key.chars() {
+            bevel_core::kit::Form::typed(&mut form, ch);
+        }
+        let network = Available {
+            ssid: "Made-up".into(),
+            signal: 50,
+            secured: true,
+            connected: false,
+            has_profile: false,
+            profile: String::new(),
+            interface: windows_sys::core::GUID::from_u128(0),
+            raw: b"Made-up".to_vec(),
+            auth: 7,
+            cipher: 4,
+        };
+        KeyHost { form, network, auto: true, attempt: None, waiting: false }
+    }
+
+    /// OK with a key the network cannot take is refused in the dialog (nothing starts); OK while an
+    /// earlier attempt's thread still runs shows "Connecting to" and waits, the key still in the
+    /// box; once that thread has ended the attempt begins, once. Made-up keys; no thread started.
+    #[test]
+    fn ok_is_refused_or_waits_then_begins_once() {
+        let mut h = host("short", Some(true));
+        assert!(h.begin().is_none());
+        assert!(h.form.refused && h.form.stage == Stage::Key && h.attempt.is_none() && !h.waiting);
+        let mut h = host("made-up passphrase", Some(true));
+        let other = NEXT.fetch_add(1, Relaxed);
+        *IN_FLIGHT.lock().unwrap() = Some((other, Instant::now()));
+        assert!(h.begin().is_none());
+        assert!(h.waiting && h.form.stage == Stage::Connecting && !h.form.key.is_empty() && h.attempt.is_none());
+        assert!(h.timer_needed(ANSWERED));
+        // Still running: still waiting.
+        assert!(h.begin().is_none() && h.waiting);
+        // The earlier thread ends.
+        drop(Landed(other));
+        let job = h.begin().expect("begins");
+        assert_eq!(job.2.expose(), "made-up passphrase");
+        assert!(!h.waiting && h.form.key.is_empty() && h.attempt.as_ref().is_some_and(|a| a.id == job.0));
+        assert!(h.begin().is_none(), "once");
+        // (The job's key is dropped here, wiped; nothing was launched.)
+    }
+
     /// The bar's end and the session's end wait for a thread still undoing, but never longer than
     /// their limit; a thread that ends in time ends the wait at once.
     #[test]
     fn the_end_waits_for_an_undoing_thread_within_its_limit() {
-        use std::time::{Duration, Instant};
+        use std::sync::atomic::AtomicBool;
         let began = Instant::now();
         assert!(!wait_settled(Duration::from_millis(100), || true));
         assert!(began.elapsed() < Duration::from_secs(1));

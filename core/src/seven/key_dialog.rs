@@ -1,6 +1,8 @@
 //! Windows 7's "Connect to a Network", which Connect in the network flyout opens for a secured
 //! network without a profile: "Type the network security key", the Security key box, "Hide
-//! characters" (ticked: the key shown as dots), OK (grey while the box is empty) and Cancel. OK turns it into "Connecting to <name> . . ." with Cancel alone; a failure
+//! characters" (ticked: the key shown as dots), OK (grey while the box is empty) and Cancel. A WPA
+//! network's key must be 8 to 63 characters or 64 hexadecimal digits (`passphrase_key_type`): any
+//! other is refused at OK with a line under the box (`KEY_REFUSED`, PROVISIONAL words). OK turns it into "Connecting to <name> . . ." with Cancel alone; a failure
 //! into "Windows was unable to connect to <name>" with Close; a success closes it.
 //!
 //!
@@ -43,6 +45,26 @@ const BOX_REST: [u32; 3] = [0xFFAB_ADB3, 0xFFE2_E3EA, 0xFFE3_E9EF];
 const BOX_LIT: [u32; 3] = [0xFF3D_7BAD, 0xFFA4_C9E3, 0xFFB7_D9ED];
 /// A WPA key's limit (63 characters, 64 in hex), as Windows' box let in.
 const KEY_LIMIT: usize = 64;
+/// Said under the box when OK is pressed with a key a WPA network cannot take. PROVISIONAL words:
+/// Windows 7's own are not among the files copied (wlandlg.dll.mui's strings were not read for it).
+pub const KEY_REFUSED: &str = "The key must be 8 to 63 characters, or 64 hex digits.";
+/// The same for WPA3 (no hexadecimal key). PROVISIONAL, as above.
+pub const KEY_REFUSED_WPA3: &str = "The key must be 8 to 63 characters.";
+
+/// The profile's key type for a key typed for a network whose key is a passphrase (WPA, WPA2 and,
+/// without `hex_allowed`, WPA3 personal): "networkKey" for exactly 64 hexadecimal digits (the
+/// pre-shared key itself), "passPhrase" for 8 to 63 characters; `None`: refused (Windows' rule for
+/// these networks; anything else would only fail later).
+pub fn passphrase_key_type(key: &str, hex_allowed: bool) -> Option<&'static str> {
+    let n = key.chars().count();
+    if hex_allowed && n == 64 && key.chars().all(|c| c.is_ascii_hexdigit()) {
+        Some("networkKey")
+    } else if (8..=63).contains(&n) {
+        Some("passPhrase")
+    } else {
+        None
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {
@@ -68,6 +90,11 @@ pub struct KeyDialog {
     pub hide: bool,
     pub stage: Stage,
     pub glass: Glass,
+    /// The network's key is a passphrase (`Some(hex allowed)`: `passphrase_key_type`), checked at
+    /// OK; `None`: not checked here (WEP: Windows answers).
+    pub passphrase: Option<bool>,
+    /// OK was pressed with a key the network cannot take (`KEY_REFUSED` shows under the box).
+    pub refused: bool,
     focus: Part,
     pressed: Option<Part>,
     keys: bool,
@@ -82,6 +109,8 @@ pub struct Laid {
     pub label: (i32, i32),
     pub field: Rect,
     pub hide: Rect,
+    /// Where `KEY_REFUSED` stands: under "Hide characters", from the label's column (PROVISIONAL).
+    pub note: (i32, i32),
     pub commands: i32,
     pub ok: Rect,
     pub cancel: Rect,
@@ -114,6 +143,7 @@ pub fn layout(font: &Font, big: &Font) -> Laid {
         label: (label.0, label.1 + (y(14) - font.height) / 2),
         field: Rect::new(field.0, field.1, x(119), y(14)),
         hide: Rect::new(hide.0, hide.1, 16 + font.measure_label(HIDE), y(10)),
+        note: at(10, 40),
         commands,
         ok: button(1),
         cancel: button(0),
@@ -128,11 +158,19 @@ impl KeyDialog {
             hide: true,
             stage: Stage::Key,
             glass,
+            passphrase: None,
+            refused: false,
             focus: Part::Field,
             pressed: None,
             keys: false,
             l: Laid::default(),
         }
+    }
+
+    /// Whether the key typed may go to the network (`passphrase`): a check at OK, which refuses
+    /// any other (`refused`).
+    pub fn key_fits(&self) -> bool {
+        self.passphrase.is_none_or(|hex| passphrase_key_type(self.key.expose(), hex).is_some())
     }
 
     fn instruction(&self) -> String {
@@ -202,6 +240,10 @@ impl Form for KeyDialog {
             if self.focus == Part::Hide && self.keys {
                 let label = Rect::new(r.x + 15, r.y + (r.h - font.height) / 2, font.measure_label(HIDE) + 2, font.height);
                 crate::dialog::focus_dots(fb, label, (label.x, label.y), aero_controls::TEXT);
+            }
+            if self.refused {
+                let words = if self.passphrase == Some(false) { KEY_REFUSED_WPA3 } else { KEY_REFUSED };
+                font.draw(fb, l.note.0, l.note.1, words, aero_controls::TEXT);
             }
         }
         for (part, r, label) in self.buttons() {
@@ -389,6 +431,40 @@ mod tests {
             }
             assert_eq!(d.key.expose(), "s3cret");
         }
+    }
+
+    /// A WPA or WPA2 key is 8 to 63 characters (a passphrase) or exactly 64 hexadecimal digits (the
+    /// key itself); WPA3 has no hexadecimal key; anything else is refused at OK, in words that fit
+    /// the page above the buttons. Made-up keys only.
+    #[test]
+    fn a_key_the_network_cannot_take_is_refused() {
+        let hex64 = "0123456789abcdefABCDEF0123456789abcdef0123456789ABCDEF0123456789";
+        assert_eq!(hex64.len(), 64);
+        assert_eq!(passphrase_key_type(hex64, true), Some("networkKey"));
+        assert_eq!(passphrase_key_type(hex64, false), None);
+        assert_eq!(passphrase_key_type(&hex64.replace('0', "g"), true), None, "64 characters, not all hex");
+        assert_eq!(passphrase_key_type("abcdefgh", true), Some("passPhrase"));
+        assert_eq!(passphrase_key_type(&"x".repeat(63), false), Some("passPhrase"));
+        assert_eq!(passphrase_key_type("abcdefg", true), None);
+        assert_eq!(passphrase_key_type(&"x".repeat(64), true), None);
+        let mut d = typed_dialog("short");
+        assert!(d.key_fits(), "not checked without a rule (WEP)");
+        d.passphrase = Some(true);
+        assert!(!d.key_fits());
+        assert!(typed_dialog("long enough").key_fits());
+        let font = crate::text::segoe(12, false);
+        let l = layout(font, crate::text::segoe(16, false));
+        let client = aero_controls::client(l.size.0, l.size.1);
+        for words in [KEY_REFUSED, KEY_REFUSED_WPA3] {
+            assert!(l.note.0 + font.measure(words) <= client.right() - 4, "{words}");
+        }
+        assert!(l.note.1 > l.hide.bottom() && l.note.1 + font.height <= l.commands);
+        // Painted with it.
+        d.refused = true;
+        let fonts = Fonts { regular: font, bold: crate::text::segoe_bold(12) };
+        d.layout(&fonts);
+        let mut fb = Framebuffer::new(d.size().0, d.size().1, 0);
+        d.paint(&mut fb, &crate::theme::WIN7_DIALOGS, &fonts);
     }
 
     /// OK's host moves the key out: the box is left empty (and OK grey).
