@@ -2288,6 +2288,19 @@ the top-left half are treated as a scaled fallback (including 60, 72, 96 and 128
 Large artwork and centred padding are retained. The 48px list keeps its existing 32px
 corner cutoff. The rule does not crop or enlarge an icon's contents.
 
+## XP's and 7's Start menu: the account's own picture (2026-12-09, `platform/win/src/account_picture.rs`)
+
+- The user tile shows the signed-in account's own picture, as XP and 7 show the account's picture there: the file
+  Windows 10 and 11 name in HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AccountPicture\Users\<SID>, value
+  Image96 (else the next larger, else the largest smaller), read on a thread of its own at the bar's start and
+  looked at again at each opening (a changed picture shows at the next one).
+- Its centre square (a wider picture loses its sides, a taller one its top and bottom), each pixel the average of
+  what it covers (`Icon::square`): 7's at 48, 60, 72 or 96 (3/4 of the 64, 80, 96 or 128 frame, an eighth in,
+  under the frame's glass, as the stock picture); XP's at 48, at 9,9 in its 62 square frame, as the stock one.
+- No picture (none set, its file gone or unreadable): the stock ones as before, 7's flower and XP's chess.
+- Not measured: how XP and 7 themselves shrink a picture chosen at another size (both stored it already fitted:
+  XP at 48, 7 at 128); the area average is Bevel95's.
+
 ## XP's and 7's notification pictures (2026-12-03)
 
 From the owner's own XP SP3 and 7 SP1 files (their 32-bit images, straight alpha; decisions.md, "XP's and
@@ -2589,6 +2602,22 @@ Dialog templates of each Windows' own SHELL32.DLL: 1041 a file, 1042 several ite
 - Compared (`core/tests/file_props_pc.rs`, dates and this PC's paths left out): 0 pixels differ in all 75 cases (60
   drawn from the PCs' test files' facts, 15 photographs of the live windows); 98's Location reads "C:\Test" in the
   captures taken after its window was refreshed, "C:\TEST" before.
+
+## Windows 7's ClearType blend (measured 2026-12-09 on Windows 7 Ultimate SP1, `core/src/cleartype.rs`)
+
+- The 7 style's letters (Segoe UI with ClearType: the bar, the Start menu, the menus, the flyouts, the Jump List)
+  are laid over their background as a stock Windows 7 lays them: ClearType contrast 1200, Windows' default
+  (white on black 0, 58, 102, 144, 182, 219, 255 for the levels 0 to 6), measured on the contributor's Windows 7
+  VM. Until 2026-12-09 they followed the maintainers' Windows 7 Reference PC, which has the stock values but whose
+  emulator draws them differently (114, 155, 186, 212, 234): black on the menus' F0F0F0 gave 221, 200, 175, 145,
+  106 for the levels 1 to 5, a stock Windows 7 206, 171, 135, 96, 54.
+- The Vista look uses the same table (its Segoe UI letters and the Start menu's bold words), so its letters
+  changed with it. Vista has no golden pictures; only its private comparison sees the change.
+- The table (`art/assets/fonts/cleartype-blend.bin`): for each of the twelve inks the style draws with (00, FF, 6D,
+  57, 28, 45, 4B, 02, 15, 71, 70, C0, each as a grey), every background grey 0..=255 and every level, the value
+  GDI itself gave in the VM, drawing Segoe UI 12 px "WMag" into a 32-bit DIB (the levels from the same words white
+  on black); the value seen most often where a level gave two (0.7% of the readings). Checked on 144 coloured
+  backgrounds: 99.6% of 133 000 channels as the table says, the rest a step off.
 
 ## The look's mouse pointers (read 2026-12-08 from each Windows' own files; `art/src/system_pointers.rs`)
 Each Windows' default pointers, cut to their visible pixels: width x height and the hot spot (x, y) inside that cut,

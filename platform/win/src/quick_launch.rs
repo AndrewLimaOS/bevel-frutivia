@@ -310,7 +310,7 @@ fn store_app(protocol: &str) -> Option<String> {
     plain.then(|| format!("{}{id}", bevel_core::programs::APP_PREFIX))
 }
 
-fn reg_string(root: HKEY, key: &str, value: &str) -> Option<String> {
+pub(crate) fn reg_string(root: HKEY, key: &str, value: &str) -> Option<String> {
     let (key, value) = (wide(key), wide(value));
     let mut buf = vec![0u16; 512];
     let mut bytes = (buf.len() * 2) as u32;

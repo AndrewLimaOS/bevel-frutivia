@@ -76,6 +76,15 @@ impl Icon {
         }
         Icon { width: size, height: size, pixels }
     }
+
+    /// The picture's centre square (a wider one loses its sides, a taller one its top and bottom,
+    /// as Windows crops an account picture), `downscaled` to `side`×`side`.
+    pub fn square(&self, side: i32) -> Icon {
+        let s = self.width.min(self.height).max(0);
+        let (x0, y0) = ((self.width - s) / 2, (self.height - s) / 2);
+        let pixels = (y0..y0 + s).flat_map(|y| (x0..x0 + s).map(move |x| self.pixels[(y * self.width + x) as usize])).collect();
+        Icon { width: s, height: s, pixels }.downscaled(side)
+    }
 }
 
 /// Pixels are `0xAARRGGBB`. Stored little-endian that is B,G,R,A in memory, which is the
@@ -330,6 +339,19 @@ mod tests {
         // The right size already: unchanged.
         let same = Icon { width: 2, height: 2, pixels: vec![1, 2, 3, 4] };
         assert_eq!(same.downscaled(2), same);
+    }
+
+    /// An account picture 4 wide and 2 high keeps its middle 2 columns; 1 wide and 3 high its
+    /// middle row; a square one is only fitted (a 2×2 doubled to 4×4).
+    #[test]
+    fn a_picture_is_cropped_to_its_centre_square() {
+        let wide = Icon { width: 4, height: 2, pixels: vec![1, 2, 3, 4, 5, 6, 7, 8] };
+        assert_eq!(wide.square(2), Icon { width: 2, height: 2, pixels: vec![2, 3, 6, 7] });
+        let tall = Icon { width: 1, height: 3, pixels: vec![0xFF00_0001, 0xFF00_0002, 0xFF00_0003] };
+        assert_eq!(tall.square(1).pixels, [0xFF00_0002]);
+        let square = Icon { width: 2, height: 2, pixels: vec![0xFF00_0000, 0xFFFF_FFFF, 0xFFFF_FFFF, 0xFF00_0000] };
+        let big = square.square(4);
+        assert_eq!((big.width, big.height, big.pixels[0], big.pixels[3], big.pixels[15]), (4, 4, 0xFF00_0000, 0xFFFF_FFFF, 0xFF00_0000));
     }
 
     #[test]

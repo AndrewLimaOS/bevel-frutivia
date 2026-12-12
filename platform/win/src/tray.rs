@@ -31,7 +31,7 @@ use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
 use windows_sys::Win32::UI::Shell::{
-    NIF_GUID, NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_STATE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETFOCUS,
+    ABM_GETAUTOHIDEBAR, ABM_GETAUTOHIDEBAREX, NIF_GUID, NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_STATE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETFOCUS,
     NIM_SETVERSION, NIN_POPUPCLOSE, NIN_POPUPOPEN, NIN_SELECT, NIS_HIDDEN, NOTIFYICON_VERSION_4,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -101,6 +101,12 @@ pub struct NotifyData {
 
 fn u32_at(b: &[u8], at: usize) -> u32 {
     b.get(at..at + 4).map_or(0, |s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+}
+
+/// Whether an appbar message (WM_COPYDATA dwData 0: APPBARDATA3264, then the message at 40) asks
+/// which auto-hide bar sits on an edge.
+fn asks_autohide_bar(data: &[u8]) -> bool {
+    data.len() >= 44 && [ABM_GETAUTOHIDEBAR, ABM_GETAUTOHIDEBAREX].contains(&u32_at(data, 40))
 }
 
 /// A 32-bit handle, sign-extended as Windows does for 64-bit programs.
@@ -900,6 +906,14 @@ pub unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
                         return answer_rect(&q);
                     }
                 }
+                // Windows' taskbar is auto-hide only to be out of the way (`explorer`) and never
+                // comes back: no program need leave it an edge (Windows Terminal and Chrome left 2
+                // rows above the bar, 2026-12-09). Under Bevel95's own auto-hide, Windows' answer.
+                0 if asks_autohide_bar(data) => {
+                    let answer = forward(hwnd, msg, wparam, lparam);
+                    let windows_own = answer != 0 && answer as HWND == explorer::main_tray();
+                    return if windows_own && !crate::bar::auto_hides() { 0 } else { answer };
+                }
                 _ => {}
             }
             return forward(hwnd, msg, wparam, lparam);
@@ -932,6 +946,19 @@ pub unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
 mod tests {
     use super::*;
 
+
+    /// The appbar question "which auto-hide bar?" (both forms) is told from the others.
+    #[test]
+    fn the_autohide_bar_question_is_recognised() {
+        let message = |m: u32| {
+            let mut b = vec![0u8; 64];
+            b[40..44].copy_from_slice(&m.to_le_bytes());
+            b
+        };
+        assert!(asks_autohide_bar(&message(ABM_GETAUTOHIDEBAR)) && asks_autohide_bar(&message(ABM_GETAUTOHIDEBAREX)));
+        assert!(!asks_autohide_bar(&message(windows_sys::Win32::UI::Shell::ABM_GETTASKBARPOS)));
+        assert!(!asks_autohide_bar(&message(ABM_GETAUTOHIDEBAREX)[..40]), "too short");
+    }
     /// A SHELLTRAYDATA buffer as Shell_NotifyIcon builds it.
     fn message(nim: u32, hwnd: u32, uid: u32, flags: u32, tip: &str) -> Vec<u8> {
         let mut b = vec![0u8; 8 + 956];

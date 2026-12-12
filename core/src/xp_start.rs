@@ -414,10 +414,11 @@ pub fn paint(fb: &mut Framebuffer, fonts: &Fonts, menu: &Menu, layout: &MenuLayo
     // bar's menu window lets what is behind it through there (brief 125).
     let band = pic(BAND_PIC, 120);
     crate::xp4::paint_part_as(crate::xp4::Master::MenuBand, fb, &band, 1, 0, (59, 60, 62, 0), Rect::new(0, 0, WIDTH, BAND_H), false);
-    // The user picture (chess, one of XP's stock pictures) in its frame (UserTileBackground,
-    // margins 6, 10, 6, 10: 62 square at 1, 1, the picture at 9, 9 on the owner's XP).
+    // The user picture (the account's own, else chess, one of XP's stock pictures) in its frame
+    // (UserTileBackground, margins 6, 10, 6, 10: 62 square at 1, 1, the picture at 9, 9 on the
+    // owner's XP).
     crate::xp4::paint_part_as(crate::xp4::Master::MenuFrame, fb, &pic(FRAME_PIC, 55), 1, 0, (6, 10, 6, 10), Rect::new(1, 1, 62, 62), false);
-    lay(fb, &pic(USER_PIC, 48), 9, 9);
+    lay(fb, &menu.user_picture.as_ref().map_or_else(|| pic(USER_PIC, 48), |own| own.square(48)), 9, 9);
     if !menu.user.is_empty() {
         paint_name(fb, &menu.user);
     }

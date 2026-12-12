@@ -939,7 +939,7 @@ fn refused_for(shell: ShellUser) -> bool {
 ///
 /// # Safety
 /// `process` must be a valid process handle.
-unsafe fn user_sid_of(process: windows_sys::Win32::Foundation::HANDLE) -> Option<Vec<u8>> {
+pub(crate) unsafe fn user_sid_of(process: windows_sys::Win32::Foundation::HANDLE) -> Option<Vec<u8>> {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::Security::{GetLengthSid, GetTokenInformation, IsValidSid, TOKEN_QUERY, TOKEN_USER, TokenUser};
     use windows_sys::Win32::System::Threading::OpenProcessToken;

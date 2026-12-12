@@ -232,6 +232,8 @@ pub struct SevenMenu {
     pub back: String,
     pub search_hint: String,
     pub user: String,
+    /// The account's own picture for the user tile (`None`: the stock one).
+    pub user_picture: Option<std::sync::Arc<Icon>>,
     pub right: Vec<RightEntry>,
     pub shut_down: String,
     pub hot: Option<Hot>,
@@ -262,6 +264,7 @@ impl Default for SevenMenu {
             back: "Back".into(),
             search_hint: "Search programs and files".into(),
             user: String::new(),
+            user_picture: None,
             right: Vec::new(),
             shut_down: "Shut down".into(),
             hot: None,
@@ -884,12 +887,16 @@ pub fn paint(fb: &mut Framebuffer, menu: &SevenMenu, l: &MenuLayout) {
     for &row in &l.separators {
         at_size_thick(fb, SEPARATOR, g.left_w + (g.right_w - 128) / 2, row, g.thick);
     }
-    // The user tile: the stock picture under the frame's glass (3/4 of the frame, an eighth in).
+    // The user tile: the account's picture (else the stock one) under the frame's glass (3/4 of
+    // the frame, an eighth in).
     if l.tile.w > 0 {
         let t = l.tile;
         let k = TILES.iter().position(|p| p.w == t.w).unwrap_or(0);
         let inner = USER_PICTURES[k];
-        at_size(fb, inner, 0, t.x + t.w / 8, t.y + t.w / 8);
+        match &menu.user_picture {
+            Some(own) => fb.draw_icon(&own.square(inner.w), t.x + t.w / 8, t.y + t.w / 8),
+            None => at_size(fb, inner, 0, t.x + t.w / 8, t.y + t.w / 8),
+        }
         at_size(fb, TILES[k], 0, t.x, t.y);
     }
     // The part under the pointer (from the owner's PC): a program row (795, hot), All Programs'

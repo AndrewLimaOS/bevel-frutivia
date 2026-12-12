@@ -287,6 +287,7 @@ fn seven_of(menu: &Menu) -> SevenMenu {
     SevenMenu {
         programs,
         user: menu.user.clone(),
+        user_picture: menu.user_picture.clone(),
         right,
         height: s.height,
         hot,

@@ -1211,6 +1211,8 @@ pub fn run() -> u32 {
     bevel_winkit::on_top::set(crate::monitor_lines::raise);
     let scale = settings.scale_of(settings.bar_style).map_or_else(|| "auto".to_string(), |s| s.label());
     log(&format!("started: {} look in {}, scale setting {scale}, {:?}", theme.slug, settings.colors.title(), settings.options));
+    // The account's picture read in the background now, for the Start menu's first opening.
+    crate::account_picture::get();
 
     let shell_hook = wide("SHELLHOOK");
     // SAFETY: plain Win32 calls on our own window.
@@ -3874,6 +3876,45 @@ fn tick(bar: HWND) {
     crate::monitor_lines::keep_on_top();
 }
 
+/// Maximized windows left above an older work area's bottom grow to the one in force
+/// (`bevel_core::bar_place::stale_maximized`: never shrunk, never while something is fullscreen),
+/// each once for a work area: a program that keeps its own size is not fought.
+fn fit_maximized(work: RECT, fullscreen: bool) {
+    static FITTED: std::sync::Mutex<Vec<(usize, i32)>> = std::sync::Mutex::new(Vec::new());
+    use windows_sys::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsZoomed, SWP_ASYNCWINDOWPOS, SWP_NOOWNERZORDER, SWP_NOZORDER};
+    static TIMES: AtomicU32 = AtomicU32::new(0);
+    let edges = |r: RECT| bevel_core::start_failure::Edges { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+    for h in window_list::taskbar_windows() {
+        let (mut rect, mut frame) = (RECT::default(), RECT::default());
+        // SAFETY: plain queries of a window with valid out-pointers of the sizes given.
+        let read = unsafe {
+            IsZoomed(h) != 0
+                && GetWindowRect(h, &mut rect) != 0
+                && DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS as u32, (&mut frame as *mut RECT).cast(), size_of::<RECT>() as u32) == 0
+        };
+        let Some(rows) = read.then(|| bevel_core::bar_place::stale_maximized(edges(frame), edges(work), fullscreen)).flatten() else {
+            continue;
+        };
+        {
+            let mut fitted = FITTED.lock().unwrap_or_else(|e| e.into_inner());
+            fitted.retain(|&(_, bottom)| bottom == work.bottom);
+            if fitted.contains(&(h as usize, work.bottom)) {
+                continue;
+            }
+            fitted.push((h as usize, work.bottom));
+        }
+        let n = TIMES.fetch_add(1, Ordering::Relaxed) + 1;
+        if n <= 5 || n.is_multiple_of(100) {
+            log(&format!("a maximized window ended at row {} of a work area to row {}: fitted again (time {n})", frame.bottom, work.bottom));
+        }
+        // SAFETY: another program's window, moved without waiting for it (it may be busy).
+        unsafe {
+            SetWindowPos(h, null_mut(), rect.left, rect.top, rect_w(&rect), rect_h(&rect) + rows, SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS)
+        };
+    }
+}
+
 /// One look at the main screen's work area against the bar's window (2026-12-08: maximized
 /// windows ended above the bar, a few pixels after changes of look on one PC, about a whole bar on
 /// another). The rule, its pace and its bounds are `bevel_core::bar_place`'s; here only the facts
@@ -3930,6 +3971,11 @@ fn check_place(bar: HWND, fullscreen: bool, options: TaskbarOptions) {
         if answers && needs_state(&facts) {
             facts.windows_autohide = explorer::autohide_now();
         }
+    }
+    // The work area agrees with the reserving bar: maximized windows still at an older one fit it
+    // again. Not with auto-hide, where programs leave rows free for the hidden bar on purpose.
+    if visible && !options.auto_hide && info.rcWork.bottom == window.top {
+        fit_maximized(info.rcWork, fullscreen);
     }
     let Some(step) = with_app(|app| app.place_watch.step(&facts)) else {
         return;
@@ -4355,6 +4401,11 @@ pub fn repaint() {
         // SAFETY: our own window; only queues a repaint.
         unsafe { InvalidateRect(bar, null(), 0) };
     }
+}
+
+/// Whether Bevel95's bar hides itself (its own auto-hide setting).
+pub fn auto_hides() -> bool {
+    with_app(|app| app.options.auto_hide).unwrap_or(false)
 }
 
 /// Whether a new tooltip of the icon with `key` changes what the bar draws: only under the XP style,

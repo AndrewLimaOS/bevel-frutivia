@@ -673,6 +673,9 @@ pub struct Menu {
     /// Windows XP's Start menu (`MenuStyle::XpStart`, brief 112): the Windows user's name in its
     /// band.
     pub user: String,
+    /// The XP and 7 Start menus: the signed-in account's own picture, any size (cropped and fitted
+    /// where it is drawn); `None`: the style's stock picture.
+    pub user_picture: Option<std::sync::Arc<crate::fb::Icon>>,
     /// Windows XP's Start menu shortened for a short screen (`xp_start::fit`): its body's height
     /// and how many right-column entries it keeps; `None`: as the screenshots.
     pub xp_fit: Option<(i32, usize)>,
@@ -1209,6 +1212,7 @@ fn paint_scrolled(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, menu: &Men
         explorer_bold: menu.explorer_bold,
         width_labels: Vec::new(),
         user: String::new(),
+        user_picture: None,
         xp_fit: None,
         seven: None,
         seven_list: None,

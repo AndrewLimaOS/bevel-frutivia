@@ -1,18 +1,28 @@
-//! Windows 7's ClearType letters laid over a background (brief 120), measured on the owner's
-//! Windows 7 Reference PC: GDI gives each of a letter pixel's red, green and blue one of seven
-//! coverage levels (k of 6: the white-on-black values 0, 114, 155, 186, 212, 234, 255), and lays the
-//! letter's colour over the background channel by channel in linear light, not as
-//! `back + (ink - back) × coverage` in the screen's values (white on black gives 114 for a sixth,
-//! black on white 234: the same coverage, two different steps).
+//! Windows 7's ClearType letters laid over a background (brief 120): GDI gives each of a letter
+//! pixel's red, green and blue one of seven coverage levels (k of 6), and lays the letter's colour
+//! over the background channel by channel through its gamma, not as `back + (ink - back) ×
+//! coverage` in the screen's values (white on black gives 58 for a sixth, black on white 206 on
+//! F0F0F0: the same coverage, two different steps).
+//!
+//! The blend is a stock Windows 7's (ClearType contrast 1200, Windows' default; white on black 0,
+//! 58, 102, 144, 182, 219, 255), measured on the contributor's Windows 7 VM on 2026-12-09. The
+//! levels were first read on the maintainers' Windows 7 Reference PC, which has the stock values
+//! but whose emulator draws them differently (114, 155, 186, 212, 234): partly covered pixels came
+//! out lighter than a stock Windows 7's.
+//!
+//! The Vista look uses this same table (its Segoe UI letters through `text::segoe`, and the Start
+//! menu's bold words, `vista_start::word`), so its letters changed with it on 2026-12-09. It has
+//! no golden pictures; its private comparison (`core/tests/vista_pc.rs`) sees the darker steps.
 //!
 //! The blend of a channel is Windows' own where it was measured: for the inks the Windows 7 style
 //! draws with, channel by channel (black, white, the search hint's 6D6D6D, the program names'
 //! 282828, the theme's 575757, 454545, 4B4B4B, the right-column pictures' 021571's three values,
-//! 0070C0's) over every background value 0..=255 and every level, read off the PC
-//! (`blend_table`, from `art`). Any other ink takes gamma 2.2 in linear light, rounded
-//! (PROVISIONAL: about 98% of the channels exact against the PC, the rest a step off).
+//! 0070C0's) over every background value 0..=255 and every level, read off GDI's own drawing of
+//! Segoe UI 12 px "WMag" in the VM (`TABLE`, from `art`; 99.6% of 133 000 channels over coloured
+//! backgrounds as the table says). Any other ink takes gamma 2.2 in linear light, rounded
+//! (PROVISIONAL).
 
-/// The ink values whose blend was measured on the PC, in the table's order.
+/// The ink values whose blend was measured, in the table's order.
 pub const MEASURED_INKS: [u8; 12] = [0x00, 0xFF, 0x6D, 0x57, 0x28, 0x45, 0x4B, 0x02, 0x15, 0x71, 0x70, 0xC0];
 
 /// The measured blend: for ink `i` of `MEASURED_INKS`, background `b` and level `k` (0..=6),
@@ -51,14 +61,14 @@ pub fn blend(back: u32, ink: u32, levels: [u8; 3]) -> u32 {
 mod tests {
     use super::*;
 
-    /// Windows' own steps on black and on white (the PC's captures): white on black gives the
-    /// levels' values, black on white their mirror.
+    /// A stock Windows 7's steps (the VM's GDI): white on black, and black on the menus' F0F0F0.
     #[test]
     fn black_and_white_are_windows_own() {
-        let levels = [0u8, 114, 155, 186, 212, 234, 255];
+        let white_on_black = [0u8, 58, 102, 144, 182, 219, 255];
+        let black_on_menu = [240u8, 206, 171, 135, 96, 54, 0];
         for k in 0..=6u8 {
-            assert_eq!(channel(255, 0, k), levels[usize::from(k)], "white on black, level {k}");
-            assert_eq!(channel(0, 255, k), levels[usize::from(6 - k)], "black on white, level {k}");
+            assert_eq!(channel(255, 0, k), white_on_black[usize::from(k)], "white on black, level {k}");
+            assert_eq!(channel(0, 0xF0, k), black_on_menu[usize::from(k)], "black on F0F0F0, level {k}");
         }
     }
 }

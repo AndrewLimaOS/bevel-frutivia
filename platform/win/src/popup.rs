@@ -529,7 +529,8 @@ fn xp_start_menu(room: i32) -> (Kind, Menu) {
     // 123: never a blank row).
     let picture = |path: &str| Some(start_menu::file_icon(era, path).map_or_else(xp_start::default_program_icon, |i| doubled(&i)));
     let with_pictures = |list: &[(String, String)]| list.iter().map(|(name, path)| (name.clone(), picture(path))).collect::<Vec<_>>();
-    let menu = xp_start::menu_in(&start_menu::user_name(), &with_pictures(&pinned), &with_pictures(&often), room);
+    let mut menu = xp_start::menu_in(&start_menu::user_name(), &with_pictures(&pinned), &with_pictures(&often), room);
+    menu.user_picture = crate::account_picture::get();
     let kind = Kind::XpStart(pinned.into_iter().map(|(_, t)| t).collect(), often.into_iter().map(|(_, t)| t).collect());
     (kind, menu)
 }
@@ -557,6 +558,7 @@ fn seven_start_menu(room: i32, dpi: bevel_core::seven::Dpi) -> (Kind, Menu) {
         })
         .collect();
     let mut menu = seven_start::menu(&start_menu::user_name(), &rows, room, dpi);
+    menu.user_picture = crate::account_picture::get();
     // Bevel95's own "Thicker lines at larger sizes" (brief 120, step 4).
     let thick = with_app(|app| app.seven_thick_lines).unwrap_or(false);
     if let Some(shape) = &mut menu.seven {

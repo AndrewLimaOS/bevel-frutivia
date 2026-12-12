@@ -253,7 +253,8 @@ pub fn part_at(x: i32, y: i32, h: i32) -> u32 {
     pic.px(sm::col_of(x, LEFT_W, pic.w, m.0, m.1), sm::row_of(y - y0, ph, pic.h, m.2, m.3))
 }
 
-/// Draws a bold word (its ClearType levels) in black with its ink box's top left at (x, y).
+/// Draws a bold word (its ClearType levels) in black with its ink box's top left at (x, y), through
+/// the 7 style's ClearType table (`cleartype::blend`: a stock Windows 7's since 2026-12-09).
 fn word(fb: &mut Framebuffer, word: (i32, i32, crate::art::Pic), x: i32, y: i32) {
     let (w, h, levels) = word;
     for yy in 0..h {
