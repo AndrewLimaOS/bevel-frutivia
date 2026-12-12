@@ -1,3 +1,5 @@
+> **NOTE:** Bevel95 currently gets wrongly flagged as a virus by antivirus software because it is new and hides your taskbar. If you don't like this, come back later when it has stopped getting flagged.
+
 <p align="center">
   <img src="docs/img/bevel95_logo_github_v1.gif" width="500" alt="Bevel95" />
 </p>
