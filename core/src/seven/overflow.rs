@@ -193,7 +193,8 @@ pub fn paint(fb: &mut Framebuffer, l: &BoxLayout, icons: &[Option<Icon>], boxes:
     }
 }
 
-/// Paints a flyout's link band over `band`: its fading first rows, then its colour.
+/// Paints a flyout's link band over `band`: its fading first rows, then its colour (the box's, a
+/// Jump List's tasks).
 pub(super) fn paint_band(fb: &mut Framebuffer, band: Rect) {
     fb.fill(band, BAND);
     for (k, &c) in BAND_FADE.iter().enumerate() {

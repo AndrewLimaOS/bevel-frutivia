@@ -692,6 +692,22 @@ fn nine(fb: &mut Framebuffer, pic: Pic, state: i32, r: Rect, m: (i32, i32, i32, 
     }
 }
 
+/// A box lit as a program row (795, state `state`) over `r`, from its column `from`: a Jump List's
+/// place lights its name and its pin in two boxes that share a column.
+pub(super) fn hot_box(fb: &mut Framebuffer, r: Rect, state: i32, from: i32) {
+    for y in 0..r.h {
+        let sy = state * ROW_HOT.h + row_t(y, r.h, ROW_HOT.h, 3, 3, 1);
+        for x in from..r.w {
+            fb.over_premultiplied(r.x + x, r.y + y, ROW_HOT.px(col_t(x, r.w, ROW_HOT.w, 3, 3, 1), sy));
+        }
+    }
+}
+
+/// A program row under the pointer (795, state 2) over `r`: a Jump List's entry has it too.
+pub(super) fn hot_row(fb: &mut Framebuffer, r: Rect) {
+    nine(fb, ROW_HOT, 2, r, (3, 3, 3, 3), 1);
+}
+
 /// Lays state `state` of `pic` at its own size with its top left at (x, y).
 fn at_size(fb: &mut Framebuffer, pic: Pic, state: i32, x: i32, y: i32) {
     for sy in 0..pic.h {

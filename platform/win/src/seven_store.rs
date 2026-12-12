@@ -102,6 +102,25 @@ type Key = (String, i32);
 
 static WANTED: Mutex<[Vec<Key>; 5]> = Mutex::new([Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new()]);
 static KNOWN: Mutex<Option<HashMap<Key, Entry>>> = Mutex::new(None);
+/// Shortcuts just made by "Pin this program to taskbar" and the program each points at, until the
+/// store has read them (`pinned_now`).
+static PINNING: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+/// "Pin this program to taskbar" made shortcut `link` to `program`. Until the store reads `link`,
+/// it is that program, with its picture: the new slot takes the program's running button at once.
+/// Before (2026-12-09), Quick Launch's list held the shortcut before the store had read it: for a
+/// moment it was a slot of its own with the default program's picture beside the running button,
+/// which then vanished into it.
+pub fn pinned_now(link: String, program: String) {
+    if let Ok(mut p) = PINNING.lock() {
+        p.push((link, program));
+    }
+}
+
+/// The program `link` was pinned for, while the store has not read it (`pinned_now`).
+fn pinning(link: &str) -> Option<String> {
+    PINNING.lock().ok()?.iter().find(|(l, _)| l.eq_ignore_ascii_case(link)).map(|(_, p)| p.clone())
+}
 static RUNNING: AtomicBool = AtomicBool::new(false);
 /// The event that wakes the thread when the wanted lists changed (auto-reset, made once; 0: not
 /// made yet).
@@ -201,13 +220,16 @@ pub const DEFAULT_PROGRAM: &str = "shell:default-program";
 /// `file`'s 32×32 picture, else the default program's (`DEFAULT_PROGRAM`, which the asker wants
 /// too), as far as they are read.
 pub fn picture_or_default(file: &str) -> Option<Icon> {
-    picture(file).or_else(|| picture(DEFAULT_PROGRAM))
+    picture_at_or_default(file, ONE_X)
 }
 
 /// `file`'s picture at `size`; while `file` is known to have no 32×32 picture of its own (none
 /// read yet, or none at all), the default program's at that size.
+/// A shortcut with no picture of its own yet (just pinned, or read before it was whole) shows its
+/// program's first.
 pub fn picture_at_or_default(file: &str, size: i32) -> Option<Icon> {
-    picture_at(file, size).or_else(|| picture(file).is_none().then(|| picture_at(DEFAULT_PROGRAM, size)).flatten())
+    let program = || program_of(file).and_then(|p| picture_at(&p, size));
+    picture_at(file, size).or_else(|| picture(file).is_none().then(|| program().or_else(|| picture_at(DEFAULT_PROGRAM, size))).flatten())
 }
 
 /// `asker` now wants these files (shortcuts and programs) read at 32×32.
@@ -290,7 +312,7 @@ fn known<T>(file: &str, size: i32, f: impl FnOnce(&Entry) -> Option<T>) -> Optio
 
 /// The program file shortcut `link` points at, as far as it is read yet.
 pub fn program_of(link: &str) -> Option<String> {
-    known(link, ONE_X, |e| e.program.clone())
+    known(link, ONE_X, |e| e.program.clone()).or_else(|| pinning(link))
 }
 
 /// The shell's 32×32 picture of `file`, as far as it is read yet.
@@ -300,7 +322,7 @@ pub fn picture(file: &str) -> Option<Icon> {
 
 /// The shell's picture of `file` at `size`, as far as it is read yet.
 pub fn picture_at(file: &str, size: i32) -> Option<Icon> {
-    known(file, size, |e| e.icon.clone())
+    known(file, size, |e| e.icon.clone()).or_else(|| pinning(file).and_then(|p| known(&p, size, |e| e.icon.clone())))
 }
 
 /// Whether `file` has been read at `size` (its picture or its lack of one is known).
@@ -378,7 +400,9 @@ fn run() {
         let fresh = new.len();
         for (i, key) in new.into_iter().chain(again).enumerate() {
             let stamp = stamp_of(&key.0);
-            if i >= fresh && stamp_known(key).is_some_and(|known| known == stamp) {
+            // A shortcut gone (unpinned) keeps what it showed until Quick Launch's list drops it:
+            // read again it would show the default picture for a moment.
+            if i >= fresh && (stamp.is_none() || stamp_known(key).is_some_and(|known| known == stamp)) {
                 continue;
             }
             let before = state_of(key);
@@ -387,8 +411,15 @@ fn run() {
                 entry.tries = tries;
                 entry.failed = Some(Instant::now());
             }
+            let whole = entry.program.is_some();
             if let Ok(mut k) = KNOWN.lock() {
                 k.get_or_insert_with(HashMap::new).insert(key.clone(), entry);
+            }
+            // A shortcut read before it was whole (no program yet) stays its program meanwhile.
+            if whole
+                && let Ok(mut p) = PINNING.lock()
+            {
+                p.retain(|(l, _)| !l.eq_ignore_ascii_case(&key.0));
             }
             arrived += 1;
             repaint();
@@ -484,6 +515,28 @@ mod tests {
         assert_eq!(picture_at_or_default(&app, 48).map(|i| i.pixels[0]), Some(4));
         // A file never read: the default too (its row is not blank meanwhile).
         assert_eq!(picture_or_default("C:\\nowhere\\made-up.exe").map(|i| i.pixels[0]), Some(1));
+    }
+
+    /// A shortcut just made by Pin is its program, with the program's picture, until the store has
+    /// read it (no default picture, no slot apart from the running button meanwhile).
+    #[test]
+    fn a_shortcut_just_pinned_is_its_program_until_read() {
+        let (link, program) = ("C:\\QL\\Made Up Pinned.lnk", "C:\\made\\up-pinned.exe");
+        let one = |c: u32| Icon { width: 1, height: 1, pixels: vec![c] };
+        KNOWN.lock().unwrap().get_or_insert_with(HashMap::new).insert((program.to_string(), ONE_X), Entry { icon: Some(one(7)), ..Entry::default() });
+        assert_eq!(program_of(link), None);
+        pinned_now(link.to_string(), program.to_string());
+        assert_eq!(program_of(&link.to_uppercase()).as_deref(), Some(program));
+        assert_eq!(picture(link).map(|i| i.pixels[0]), Some(7));
+        // Read before it was whole (no program, no picture): still its program, never the default.
+        KNOWN.lock().unwrap().get_or_insert_with(HashMap::new).insert((DEFAULT_PROGRAM.to_string(), ONE_X), Entry { icon: Some(one(1)), ..Entry::default() });
+        KNOWN.lock().unwrap().get_or_insert_with(HashMap::new).insert((link.to_string(), ONE_X), Entry::default());
+        assert_eq!(program_of(link).as_deref(), Some(program));
+        assert_eq!(picture_or_default(link).map(|i| i.pixels[0]), Some(7));
+        // Read: the store's own answer, whatever it is.
+        KNOWN.lock().unwrap().get_or_insert_with(HashMap::new).insert((link.to_string(), ONE_X), Entry { program: None, icon: Some(one(8)), ..Entry::default() });
+        PINNING.lock().unwrap().retain(|(l, _)| l != link);
+        assert_eq!((program_of(link), picture(link).map(|i| i.pixels[0])), (None, Some(8)));
     }
 
     /// Brief 123, live (reads this PC's list of apps; prints counts only, no names): the shell gives

@@ -1108,6 +1108,32 @@ pub fn create_shortcuts(targets: &[Target], dir: PathBuf, made: impl FnOnce(Stri
     make_shortcuts(dir, items, made);
 }
 
+/// A shortcut in `dir` to the file `to`, named `name` as Windows 7's "Pin this program to taskbar"
+/// names it (the program's own name, no "Shortcut to"; "name (2)" when taken), on a thread of its
+/// own; `naming` gets each path it is about to be written at, before the file exists (so whoever
+/// watches the folder never sees it unannounced), and may get a second if the first was taken.
+pub fn create_named_shortcut(dir: PathBuf, name: String, to: String, naming: impl Fn(String) + Send + 'static) {
+    on_thread("pinned shortcut", move || {
+        let clean: String = name.chars().map(|c| if "\\/:*?\"<>|".contains(c) { '_' } else { c }).collect();
+        for _ in 0..100 {
+            let link = dir.join(bevel_core::desktop::new_name(&clean, ".lnk", |n| dir.join(n).symlink_metadata().is_ok()));
+            naming(link.to_string_lossy().into_owned());
+            match save_link_new(&link, &LinkTo::Path(to.clone())) {
+                Ok(()) => {
+                    log("a program was pinned (its shortcut made)");
+                    break;
+                }
+                Err(NewFile::Taken) => continue,
+                Err(NewFile::Failed(e)) => {
+                    log(&format!("a program's shortcut could not be made ({e})"));
+                    break;
+                }
+            }
+        }
+        changed();
+    });
+}
+
 /// Paste Shortcut: a shortcut in `dir` to each file on the clipboard.
 pub fn paste_shortcuts(owner: HWND, dir: PathBuf, made: impl FnOnce(String) + Send + 'static) {
     let Some((paths, _)) = clipboard_files(owner) else { return };

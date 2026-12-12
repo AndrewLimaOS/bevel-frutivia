@@ -32,10 +32,13 @@
 
 pub mod flyout;
 pub mod glass;
+pub mod jump;
 pub mod menu;
 pub mod network;
 pub mod overflow;
+pub mod peek;
 pub mod popup;
+pub mod preview;
 pub mod tray_drag;
 pub mod volume;
 

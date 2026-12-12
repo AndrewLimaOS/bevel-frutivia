@@ -37,7 +37,7 @@ use windows_sys::Win32::UI::Magnification::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CHILDID_SELF, CreateWindowExW, DestroyWindow, DispatchMessageW, EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_SHOW,
-    EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, LWA_ALPHA, MSG, OBJID_WINDOW, PM_REMOVE, WINEVENT_OUTOFCONTEXT,
+    EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, LWA_ALPHA, MSG, OBJID_WINDOW, PM_REMOVE, PostMessageW, WINEVENT_OUTOFCONTEXT,
     WINEVENT_SKIPOWNPROCESS, IsWindowVisible, PeekMessageW, SetLayeredWindowAttributes,
     WS_CHILD, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
 };
@@ -178,6 +178,45 @@ fn left_out(bar: HWND) -> Vec<HWND> {
     std::iter::once(bar).chain(also_out().iter().map(|&w| w as HWND)).collect()
 }
 
+/// The screen's `r` as it shows, but for the bar, our windows left out (`leave_out`) and the
+/// windows `out`: Aero Peek's pictures (`peek.rs`). On the glass's thread only (`later`): the
+/// bar's thread never waits on a read. None: it could not be read.
+pub fn screen(r: Rect, out: &[usize]) -> Option<Framebuffer> {
+    let bar = crate::bar::BAR_HWND.load(Ordering::SeqCst) as HWND;
+    if !ON_GLASS.get() {
+        return None;
+    }
+    if out.is_empty() {
+        return read_behind(bar, r);
+    }
+    read_without(bar, r, out)
+}
+
+/// `screen` with other windows left out, read by a magnifier made for it: one that has read takes
+/// a new list of windows only later (100 ms later it had, at once it had not: 2026-12-10, Windows
+/// 11), so it read them still there.
+fn read_without(bar: HWND, r: Rect, out: &[usize]) -> Option<Framebuffer> {
+    let host = MAGNIFIER.get().host;
+    if host.is_null() || r.w <= 0 || r.h <= 0 {
+        return None;
+    }
+    let mut left_out: Vec<HWND> = left_out(bar).into_iter().chain(out.iter().map(|&w| w as HWND)).collect();
+    // SAFETY: our own magnifier, made, given its list and read once, then destroyed; `left_out` holds
+    // that many windows; its picture comes back through `shown`, within the call.
+    unsafe {
+        let mag = CreateWindowExW(0, WC_MAGNIFIER, null(), WS_CHILD | WS_VISIBLE, 0, 0, r.w, r.h, host, null_mut(), GetModuleHandleW(null()), null());
+        if mag.is_null() {
+            return None;
+        }
+        let read = MagSetImageScalingCallback(mag, Some(shown)) != 0
+            && MagSetWindowFilterList(mag, MW_FILTERMODE_EXCLUDE, left_out.len() as i32, left_out.as_mut_ptr()) != 0
+            && MagSetWindowSource(mag, RECT { left: r.x, top: r.y, right: r.right(), bottom: r.bottom() }) != 0;
+        DestroyWindow(mag);
+        let fb = SHOWN.take();
+        fb.filter(|f| read && f.width == r.w && f.height == r.h)
+    }
+}
+
 /// The screen's `r` without the window `bar`, read through Windows' magnifier on the glass's
 /// thread, waiting for it (the tests only: the bar's thread never waits). None: the magnifier
 /// could not be made or read (logged).
@@ -224,7 +263,7 @@ fn start() -> mpsc::Sender<Job> {
 }
 
 /// Has `job` run on the glass's thread, without waiting for it.
-fn later(job: impl FnOnce() + Send + 'static) {
+pub fn later(job: impl FnOnce() + Send + 'static) {
     let _ = JOBS.get_or_init(start).send(Box::new(job));
 }
 
@@ -519,8 +558,8 @@ fn forget_readers() {
     MAGNIFIER.set(m);
 }
 
-/// The last glass read for a window over the bar (`bare_glass_at`): its place, colour and glass.
-static OVER: Mutex<Option<(Rect, Colorization, Framebuffer)>> = Mutex::new(None);
+/// The glasses read for windows over the bar (`glass_over`), not taken yet: place, colour, glass.
+static OVER: Mutex<Vec<(Rect, Colorization, Framebuffer)>> = Mutex::new(Vec::new());
 
 /// The glass behind `r` (screen pixels) on `monitor`, the bar `bar` and the windows `leave_out`
 /// was given unseen, without the reflection (a flyout's frame lays its own: `seven::flyout`); with
@@ -528,27 +567,46 @@ static OVER: Mutex<Option<(Rect, Colorization, Framebuffer)>> = Mutex::new(None)
 /// thread has read it, the opaque colour, and `false`; once read, the bar is painted again (its
 /// paint asks again: `tray_box::follow`). None: the screen could not be read.
 pub fn bare_glass_at(bar: HWND, r: Rect, monitor: &RECT, color: Colorization, clear: bool) -> Option<(Framebuffer, bool)> {
+    glass_over(bar, bar, 0, r, monitor, color, clear)
+}
+
+/// `bare_glass_at` for our window `to` over the bar (a preview's frame, a Jump List): once read,
+/// `msg` is posted to it (0: it is painted again), and asked again it gets the glass.
+pub fn glass_over(bar: HWND, to: HWND, msg: u32, r: Rect, monitor: &RECT, color: Colorization, clear: bool) -> Option<(Framebuffer, bool)> {
     let opaque = Framebuffer::new(r.w.max(0), r.h.max(0), color.opaque());
     if !clear {
         return Some((opaque, true));
     }
-    // (taken once: a box opened again reads afresh)
+    // (taken once: a window opened again reads afresh)
     let mut over = OVER.lock().unwrap_or_else(|e| e.into_inner());
-    if over.as_ref().is_some_and(|o| o.0 == r && o.1 == color) {
-        return over.take().map(|(_, _, g)| (g, true));
+    if let Some(k) = over.iter().position(|o| o.0 == r && o.1 == color) {
+        return Some((over.swap_remove(k).2, true));
     }
     drop(over);
     if FAILED.load(Ordering::SeqCst) {
         return None;
     }
-    let (bar, monitor) = (bar as usize, rect(monitor));
+    let (bar, to, monitor) = (bar as usize, to as usize, rect(monitor));
     later(move || {
         let at = reach(r, monitor);
         let Some(around) = read_behind(bar as HWND, at) else { return };
         let g = glass::glass(&around, r.x - at.x, r.y - at.y, r.w, r.h, &color);
-        *OVER.lock().unwrap_or_else(|e| e.into_inner()) = Some((r, color, g));
-        // SAFETY: the bar's window, only a repaint queued (from any thread).
-        unsafe { InvalidateRect(bar as HWND, null(), 0) };
+        let mut over = OVER.lock().unwrap_or_else(|e| e.into_inner());
+        over.retain(|o| o.0 != r);
+        // A few at most: one never taken (its window gone) does not stay for ever.
+        if over.len() >= 4 {
+            over.remove(0);
+        }
+        over.push((r, color, g));
+        drop(over);
+        // SAFETY: our window, only a repaint queued or a word posted (from any thread).
+        unsafe {
+            if msg == 0 {
+                InvalidateRect(to as HWND, null(), 0);
+            } else {
+                PostMessageW(to as HWND, msg, 0, 0);
+            }
+        }
     });
     Some((opaque, false))
 }

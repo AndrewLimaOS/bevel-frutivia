@@ -43,7 +43,6 @@ use bevel_core::fb::{Framebuffer, Rect};
 use bevel_core::text::{Font, Fonts};
 use bevel_core::theme::{Era, Theme};
 use windows_sys::Win32::Foundation::{COLORREF, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Dwm::{DWMWA_EXCLUDED_FROM_PEEK, DwmSetWindowAttribute};
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, CreateSolidBrush, DIB_RGB_COLORS, DeleteObject, EndPaint, FillRect, GetMonitorInfoW,
     InvalidateRect, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, PAINTSTRUCT, SetDIBitsToDevice,
@@ -434,8 +433,7 @@ fn run() {
         // included) that this window filling the screen is no fullscreen app.
         SetPropW(hwnd, mark.as_ptr(), 1 as HANDLE);
         // "Peek at desktop" turns windows into glass; the desktop it peeks at stays ours.
-        let yes: i32 = 1;
-        DwmSetWindowAttribute(hwnd, DWMWA_EXCLUDED_FROM_PEEK as u32, (&yes as *const i32).cast(), 4);
+        crate::peek::keep(hwnd);
         DESKTOP.store(hwnd as usize, Ordering::SeqCst);
         // A desktop made again (after Windows' taskbar and back, Explorer's restart, a slow first
         // start) shows the 3.1 icons last handed over at once: they are kept, never taken.

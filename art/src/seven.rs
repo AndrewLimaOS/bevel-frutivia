@@ -119,6 +119,12 @@ pub(crate) const ENTRIES: &[Entry] = &[
     // 228x175 alphas: the glow of a frame's top corners, aero.msstyles' DWM atlas, DWMWindow part
     // 34's first picture.
     seven("seven/dwm-glow-34", include_bytes!("../assets/seven/dwm-glow-34.a")),
+    // 79x80 twice (an inactive window's, then the active one's), three bytes a pixel: Aero Peek's
+    // glass sheet round a window, measured over black and white on Windows 7 Ultimate SP1 at 96 DPI
+    // (2026-12-09) as a nine-grid (margins 13, 12, 17, 19 round corner squares of 24): per pixel
+    // the outline's and shadow's grey premultiplied and their alpha, then 1 where the reflection
+    // and the glow lie under them (inside the rounded corners), else 0.
+    seven("seven/peek-sheet", include_bytes!("../assets/seven/peek-sheet.gaf")),
     // 31x87 and 55x87 premultiplied as stored (TrayNotify::Toolbar part 1, picture 1061, and
     // TrayNotify::Clock, picture 1060; sizing margins 2, 2, 14, 14; Aero and Windows 7 Basic
     // alike): the box under a notification icon and the clock, 3 states of 29 rows (normal:
@@ -233,6 +239,20 @@ pub(crate) const ENTRIES: &[Entry] = &[
     // part 1), its face, margins 2; 1034 7x70 (part 3), an entry, 5 states of 14, margins 3, 3, 3, 6.
     seven("seven/stack-list-1045-pm", include_bytes!("../assets/seven/stack-list-1045-pm.rgba")),
     seven("seven/stack-list-hot-1034-pm", include_bytes!("../assets/seven/stack-list-hot-1034-pm.rgba")),
+    // Aero's previews of a button's windows (TaskbandExtendedUI, Windows 7 Ultimate SP1's
+    // aero.msstyles; `core::seven::preview`), premultiplied as stored: 1032 13x169 (part 1), the
+    // frame over the glass, margins 6, 6, 39, 6; 1033 56x65 (part 2), its shadow, margins 20, 24,
+    // 20, 24; 1035 6x6 (part 5), a picture's border, margins 2, 3, 2, 3; 966 13x104 (part 12), the
+    // close button, 8 states of 13, margins 2, 2, 5, 7; its cross at 96, 120, 144 and 192 DPI
+    // (1040 8x64, 1041 10x80, 1042 12x96, 1043 16x128; 8 states). A window's entry is 1034 above.
+    seven("seven/preview-frame-1032-pm", include_bytes!("../assets/seven/preview-frame-1032-pm.rgba")),
+    seven("seven/preview-shadow-1033-pm", include_bytes!("../assets/seven/preview-shadow-1033-pm.rgba")),
+    seven("seven/preview-border-1035-pm", include_bytes!("../assets/seven/preview-border-1035-pm.rgba")),
+    seven("seven/preview-close-966-pm", include_bytes!("../assets/seven/preview-close-966-pm.rgba")),
+    seven("seven/preview-close-glyph-96-pm", include_bytes!("../assets/seven/preview-close-glyph-96-pm.rgba")),
+    seven("seven/preview-close-glyph-120-pm", include_bytes!("../assets/seven/preview-close-glyph-120-pm.rgba")),
+    seven("seven/preview-close-glyph-144-pm", include_bytes!("../assets/seven/preview-close-glyph-144-pm.rgba")),
+    seven("seven/preview-close-glyph-192-pm", include_bytes!("../assets/seven/preview-close-glyph-192-pm.rgba")),
     // 9x92 (SearchBox part 1, 864): the Start menu's search box with its light ring, 4 states of 23
     // (the fourth: the box with the caret, as the menu opens), margins 3, 5, 5, 5 (brief 120, step 5).
     seven("seven/menu-search-box-864-pm", include_bytes!("../assets/seven/menu-search-box-864-pm.rgba")),
@@ -478,4 +498,20 @@ pub(crate) const ENTRIES: &[Entry] = &[
     seven("seven/wifi-signal-open-4-48", include_bytes!("../assets/seven/wifi-signal-open-4-48.rgba")),
     seven("seven/wifi-signal-5-48", include_bytes!("../assets/seven/wifi-signal-5-48.rgba")),
     seven("seven/wifi-signal-open-5-48", include_bytes!("../assets/seven/wifi-signal-open-5-48.rgba")),
+    // A Jump List's face: StartPanelPriv part 12 (779, 1x149, margins 0, 0, 9, 9; opaque).
+    seven("seven/jump-face-779-pm", include_bytes!("../assets/seven/jump-face-779-pm.rgba")),
+    // Its entries' pictures: imageres.dll 5100 (unpin), 5101 (pin), 5102 (close window); 16, 20,
+    // 24, 32, straight.
+    seven("seven/jump-unpin-16", include_bytes!("../assets/seven/jump-unpin-16.rgba")),
+    seven("seven/jump-unpin-20", include_bytes!("../assets/seven/jump-unpin-20.rgba")),
+    seven("seven/jump-unpin-24", include_bytes!("../assets/seven/jump-unpin-24.rgba")),
+    seven("seven/jump-unpin-32", include_bytes!("../assets/seven/jump-unpin-32.rgba")),
+    seven("seven/jump-pin-16", include_bytes!("../assets/seven/jump-pin-16.rgba")),
+    seven("seven/jump-pin-20", include_bytes!("../assets/seven/jump-pin-20.rgba")),
+    seven("seven/jump-pin-24", include_bytes!("../assets/seven/jump-pin-24.rgba")),
+    seven("seven/jump-pin-32", include_bytes!("../assets/seven/jump-pin-32.rgba")),
+    seven("seven/jump-close-16", include_bytes!("../assets/seven/jump-close-16.rgba")),
+    seven("seven/jump-close-20", include_bytes!("../assets/seven/jump-close-20.rgba")),
+    seven("seven/jump-close-24", include_bytes!("../assets/seven/jump-close-24.rgba")),
+    seven("seven/jump-close-32", include_bytes!("../assets/seven/jump-close-32.rgba")),
 ];

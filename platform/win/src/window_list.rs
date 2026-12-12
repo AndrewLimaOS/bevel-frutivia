@@ -577,6 +577,13 @@ pub fn window_big_icon(hwnd: HWND) -> Option<Icon> {
     bevel_winkit::icon::icon_pixels_at(handle, size)
 }
 
+/// A window's small picture drawn `size` square (the one its title bar shows: Windows 7's preview
+/// of the window shows it at the screen's small icon size).
+pub fn small_icon_at(hwnd: HWND, size: i32) -> Option<Icon> {
+    // The window's own icon: not ours to destroy.
+    bevel_winkit::icon::icon_pixels_at(window_icon(hwnd)?, size)
+}
+
 fn window_icon(hwnd: HWND) -> Option<HICON> {
     for kind in [ICON_SMALL2, ICON_SMALL, ICON_BIG] {
         let mut result = 0usize;

@@ -83,12 +83,14 @@ pub enum BarCommand {
     /// Taskbar Properties on its Start menu page.
     OpenWindowsExplorer,
     StartMenuProperties,
+    /// Show desktop's 7 menu: Peek at desktop switched (`config::Config::seven_peek`).
+    PeekAtDesktop,
 }
 
 impl BarCommand {
     /// In the order of their codes: new commands join the end, so the codes that scripts and
     /// tests send to the bar stay what they were.
-    const ALL: [BarCommand; 33] = [
+    const ALL: [BarCommand; 34] = [
         BarCommand::SwitchToWindowsTaskbar,
         BarCommand::Properties,
         BarCommand::Restart,
@@ -122,6 +124,7 @@ impl BarCommand {
         BarCommand::CustomizeIcons,
         BarCommand::OpenWindowsExplorer,
         BarCommand::StartMenuProperties,
+        BarCommand::PeekAtDesktop,
     ];
 
     /// A number standing for the command in a window message (`from_code` reads it back).
@@ -443,16 +446,19 @@ pub fn seven_orb_entry(index: usize) -> Option<BarCommand> {
 }
 
 /// Windows 7's Show desktop button's right-click menu (explorer.exe.mui, menu 213): Show desktop,
-/// its default, in bold; Peek at desktop grayed, as Bevel95 has no Aero Peek.
-pub fn seven_show_desktop_menu() -> Menu {
+/// its default, in bold; Peek at desktop ticked while `peek` is on, grayed without Aero.
+pub fn seven_show_desktop_menu(aero: bool, peek: bool) -> Menu {
     let mut show = MenuEntry::item("&Show desktop", None);
     show.bold = true;
-    Menu::new(vec![show, MenuEntry { disabled: true, ..MenuEntry::item("&Peek at desktop", None) }])
+    let mut peek_entry = MenuEntry::item("&Peek at desktop", None);
+    peek_entry.disabled = !aero;
+    peek_entry.mark = peek.then_some(crate::paint::Mark::Check);
+    Menu::new(vec![show, peek_entry])
 }
 
 /// What entry `index` of `seven_show_desktop_menu` does.
 pub fn seven_show_desktop_entry(index: usize) -> Option<BarCommand> {
-    (index == 0).then_some(BarCommand::ShowDesktop)
+    [BarCommand::ShowDesktop, BarCommand::PeekAtDesktop].get(index).copied()
 }
 
 /// What entry `index` of `menu(era, clock)` does (`None` for a separator).
@@ -1052,10 +1058,12 @@ mod tests {
         assert!(newer.entries[0].bold && labels(&newer)[2..] == labels(&bar)[..]);
         assert_eq!(labels(&seven_orb_menu()), ["P&roperties", "O&pen Windows Explorer"]);
         assert_eq!(seven_orb_entry(1), Some(BarCommand::OpenWindowsExplorer));
-        let show = seven_show_desktop_menu();
-        assert!(show.entries[0].bold && show.entries[1].disabled);
+        let show = seven_show_desktop_menu(true, true);
+        assert!(show.entries[0].bold && !show.entries[1].disabled && show.entries[1].mark.is_some());
+        assert!(seven_show_desktop_menu(false, true).entries[1].disabled && seven_show_desktop_menu(true, false).entries[1].mark.is_none());
         assert_eq!(seven_show_desktop_entry(0), Some(BarCommand::ShowDesktop));
-        assert_eq!(seven_show_desktop_entry(1), None);
+        assert_eq!(seven_show_desktop_entry(1), Some(BarCommand::PeekAtDesktop));
+        assert_eq!(seven_show_desktop_entry(2), None);
         for c in BarCommand::ALL {
             assert_eq!(BarCommand::from_code(c.code()), Some(c));
         }

@@ -84,6 +84,12 @@ const WIRELESS_BARS: [Sizes; 5] = [
 ];
 const WIRELESS_OFF: Sizes =sizes![16 => "seven/tray-net-wireless-off-16", 20 => "seven/tray-net-wireless-off-20", 24 => "seven/tray-net-wireless-off-24", 32 => "seven/tray-net-wireless-off-32"];
 const BATTERY: Sizes = sizes![16 => "seven/tray-battery-16", 20 => "seven/tray-battery-20", 24 => "seven/tray-battery-24", 32 => "seven/tray-battery-32"];
+/// A Jump List's entries' pictures: unpin, pin, close window (imageres.dll 5100, 5101, 5102).
+const JUMP: [Sizes; 3] = [
+    sizes![16 => "seven/jump-unpin-16", 20 => "seven/jump-unpin-20", 24 => "seven/jump-unpin-24", 32 => "seven/jump-unpin-32"],
+    sizes![16 => "seven/jump-pin-16", 20 => "seven/jump-pin-20", 24 => "seven/jump-pin-24", 32 => "seven/jump-pin-32"],
+    sizes![16 => "seven/jump-close-16", 20 => "seven/jump-close-20", 24 => "seven/jump-close-24", 32 => "seven/jump-close-32"],
+];
 
 /// A picture of `all` at `n` square: a native size as it is, else the next larger shrunk by area,
 /// else the largest enlarged (Windows 7 drew a size it had, and shrank a larger one otherwise).
@@ -102,6 +108,18 @@ pub fn seven_window(kind: ClassicWindow, n: i32) -> Icon {
 /// 7's Windows Media Player picture (the Start menu's entry, brief of 2026-12-03), `n` square.
 pub fn seven_media_player(n: i32) -> Icon {
     sized(SEVEN_MEDIA_PLAYER, n)
+}
+
+/// 7's picture of a Jump List's entry, `n` square: 0 "Unpin this program from taskbar", 1 "Pin this
+/// program to taskbar", 2 "Close window". Windows 7 takes the next larger size to the nearest pixel
+/// (168 DPI: 32 to 28, exact on two pictures).
+pub fn seven_jump(which: usize, n: i32) -> Icon {
+    let all = JUMP[which.min(2)];
+    let (size, pic) = all.iter().copied().find(|&(s, _)| s >= n).unwrap_or(all[all.len() - 1]);
+    let big = crate::luna::icon_of(pic.bytes(), size);
+    let at = |i: i32| ((2 * i + 1) * size / (2 * n)) as usize;
+    let pixels = (0..n).flat_map(|y| (0..n).map(move |x| (x, y))).map(|(x, y)| big.pixels[at(y) * size as usize + at(x)]).collect();
+    Icon { width: n, height: n, pixels }
 }
 
 /// XP's folder of All Programs (shell32 20), 16 square: the cascade's folder rows under XP's style.

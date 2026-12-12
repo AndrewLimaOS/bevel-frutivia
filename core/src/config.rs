@@ -93,6 +93,10 @@ pub struct Config {
     pub seven_aero: bool,
     pub seven_color: crate::seven::glass::Colorization,
     pub seven_transparency: bool,
+    /// `seven_peek = no`: under Aero the Show desktop button no longer shows the desktop while the
+    /// pointer rests on it (its menu's Peek at desktop cleared; on by default, as Windows 7).
+    /// Written only when changed.
+    pub seven_peek: bool,
     /// `xp_drawn = exact | upscaled` (brief 121): how Windows XP's bar and Start menu are drawn above
     /// size 1: the 1x picture enlarged as ever (`exact`), or from Bevel95's own 4x masters, shrunk
     /// smoothly to the size (`upscaled`, the default since 2026-11-27: the owner, "Make upscaled
@@ -340,6 +344,7 @@ impl Default for Config {
             seven_aero: false,
             seven_color: crate::seven::glass::Colorization::default(),
             seven_transparency: true,
+            seven_peek: true,
             xp_upscaled: true,
             xp_folders_own: true,
             icon_style: crate::icon_style::IconStyle::Classic,
@@ -381,7 +386,8 @@ era = win95
 # lines thicker at larger sizes (Bevel95's own choice; no, the default, as Windows 7 did);
 # seven_aero = yes draws Windows 7's Aero glass (no, the default: Windows 7 Basic), in
 # seven_color = sky (twilight, sea, leaf, lime, sun, pumpkin, ruby, fuchsia, blush, violet,
-# lavender, taupe, chocolate, slate or frost), seven_transparency = no makes it opaque.
+# lavender, taupe, chocolate, slate or frost), seven_transparency = no makes it opaque;
+# seven_peek = no: resting on Show desktop no longer peeks at the desktop.
 
 # Colors: true (True Color), 256 (256 Colors: each look as its Windows looked on a 256-color
 # screen) or 16 (16 Colors: as on a 16-color screen, a PC without its display driver).
@@ -641,6 +647,11 @@ pub fn parse(text: &str) -> (Config, Vec<String>) {
                 "yes" | "true" | "on" | "1" => config.seven_thick_lines = true,
                 "no" | "false" | "off" | "0" => config.seven_thick_lines = false,
                 _ => warn("seven_thick_lines must be yes or no"),
+            },
+            "seven_peek" => match value.as_str() {
+                "yes" | "true" | "on" | "1" => config.seven_peek = true,
+                "no" | "false" | "off" | "0" => config.seven_peek = false,
+                _ => warn("seven_peek must be yes or no"),
             },
             "seven_aero" => match value.as_str() {
                 "yes" | "true" | "on" | "1" => config.seven_aero = true,
@@ -913,6 +924,15 @@ mod tests {
         assert_eq!(parse("icon_style = classic\n").0.icon_style, IconStyle::Classic);
         let (c, w) = parse("icon_style = shiny\n");
         assert!(c.icon_style == IconStyle::Classic && w.len() == 1);
+    }
+
+    /// Windows 7's Peek at desktop: on unless switched off.
+    #[test]
+    fn reads_whether_show_desktop_peeks() {
+        assert!(parse("era = win98\n").0.seven_peek && Config::default().seven_peek);
+        assert!(!parse("seven_peek = no\n").0.seven_peek);
+        let (c, w) = parse("seven_peek = maybe\n");
+        assert!(c.seven_peek && w.len() == 1);
     }
 
     #[test]

@@ -114,7 +114,7 @@ unsafe fn release(object: *mut c_void) {
 ///
 /// # Safety
 /// `id` must be a valid, full item list.
-unsafe fn name_of(id: *const ITEMIDLIST, which: SIGDN) -> Option<String> {
+pub(crate) unsafe fn name_of(id: *const ITEMIDLIST, which: SIGDN) -> Option<String> {
     let mut text: PWSTR = null_mut();
     // SAFETY: the shell allocates the string; it is read up to its terminating null and then
     // freed with CoTaskMemFree, as the API requires.

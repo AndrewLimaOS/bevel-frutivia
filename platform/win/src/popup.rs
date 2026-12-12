@@ -254,7 +254,8 @@ pub fn open_seven_menu(bar: HWND, orb: bool, x: i32, y: i32) {
         if orb {
             (Kind::SevenOrb, bar_menu::seven_orb_menu())
         } else {
-            (Kind::SevenShowDesktop, bar_menu::seven_show_desktop_menu())
+            let (aero, peek) = with_app(|app| (app.aero_glass(), app.seven_peek)).unwrap_or((false, false));
+            (Kind::SevenShowDesktop, bar_menu::seven_show_desktop_menu(aero, peek))
         };
     open_root(bar, kind, menu, MenuStyle::Popup, At::Point(x, y));
 }

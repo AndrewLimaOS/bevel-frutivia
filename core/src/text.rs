@@ -64,6 +64,13 @@ const STORED: [(&str, i32, bool, crate::art::Pic); 19] = [
     ("Verdana", 21, true, crate::art::pic("letters/verdana-21px-bold", crate::art::ANY)),
 ];
 
+/// The share of the colour (of 255) Windows 7 lays a ClearType pixel onto glass with, by its red,
+/// green and blue levels (0..=6 each) as `r + 2g + b` (`Font::draw_composited`): measured on an
+/// Aero preview's title at 175 and 200% (2026-12-09). 13 and 15 were never seen: between their
+/// neighbours (PROVISIONAL).
+const COMPOSITED: [u8; 25] =
+    [0, 18, 39, 56, 72, 86, 101, 114, 127, 138, 149, 159, 170, 177, 184, 193, 202, 205, 212, 219, 224, 230, 240, 245, 255];
+
 /// Windows 7's own letters (brief 120): Segoe UI 9 pt with ClearType at 100, 125, 150, 175 and
 /// 200% (12, 15, 18, 21, 24 px), drawn by the owner's Windows 7 Reference PC itself and stored with
 /// their coverage levels (`Font::new_smooth`; made by `core/tests/seven_letters.rs`), and the
@@ -867,6 +874,46 @@ impl Font {
                 let back = fb.get(px, py);
                 fb.set(px, py, crate::cleartype::blend(back, color, k));
             }
+        }
+        pen - x
+    }
+
+    /// ClearType letters as Windows 7 draws them onto glass (an Aero preview's title): one share of
+    /// `color` a pixel, read off its red, green and blue levels by `COMPOSITED[r + 2g + b]`
+    /// (measured on the Windows 7 VM over two backdrops, 2026-12-09; where two letters' boxes
+    /// meet, each channel keeps the larger level first). Other fonts draw as `draw`.
+    pub fn draw_composited(&self, fb: &mut Framebuffer, x: i32, y: i32, text: &str, color: u32) -> i32 {
+        if self.levels.is_empty() {
+            return self.draw(fb, x, y, text, color);
+        }
+        let mut pen = x;
+        let mut cover: std::collections::BTreeMap<(i32, i32), [u8; 3]> = std::collections::BTreeMap::new();
+        for (ch, _) in extra::groups(text) {
+            let pick = self.pick(ch);
+            let (g, l) = match &pick {
+                Pick::Own(i) => (&self.glyphs[*i], &self.levels[*i]),
+                Pick::Extra(e) => (&e.glyph, &e.levels),
+                Pick::Nothing => continue,
+            };
+            for row in 0..self.height {
+                for col in 0..g.ink_w {
+                    let p = ((row * g.ink_w + col) * 3) as usize;
+                    if l[p..p + 3] != [0, 0, 0] {
+                        let e = cover.entry((pen + g.ink_x + col, y + row)).or_default();
+                        for c in 0..3 {
+                            e[c] = e[c].max(l[p + c]);
+                        }
+                    }
+                }
+            }
+            pen += g.advance;
+        }
+        let (w, h) = (fb.width, fb.height);
+        for ((px, py), k) in cover.into_iter().filter(|((px, py), _)| *px >= 0 && *py >= 0 && *px < w && *py < h) {
+            let a = u32::from(COMPOSITED[usize::from(k[0] + 2 * k[1] + k[2]).min(24)]);
+            let back = fb.get(px, py);
+            let mix = |s: u32| ((((back >> s) & 255) * (255 - a) + ((color >> s) & 255) * a + 127) / 255) << s;
+            fb.set(px, py, (back & 0xFF00_0000) | mix(16) | mix(8) | mix(0));
         }
         pen - x
     }

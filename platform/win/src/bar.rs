@@ -373,6 +373,8 @@ const TIP_HIDE: usize = 4;
 const MOTION: usize = 5;
 /// The classic dialogs' gray fade's timer step (`dialogs`): about one frame of a 60 Hz screen.
 pub(crate) const MOTION_MS: u32 = 15;
+/// The frame clock's step of Aero Peek's fade (`peek::fade_step`).
+pub(crate) const PEEK_FADE: usize = 9;
 /// The frame clock's step of a program's marquee and flash on its button (`progress::moving`):
 /// the marquee crosses the button in 1.5 s, 8 px a step on the tick.
 const PROGRESS: usize = 10;
@@ -536,6 +538,8 @@ pub struct App {
     pub quick_search: QuickSearch,
     /// The battery's percentage stands beside its icon (Bevel95 Settings, Taskbar page).
     pub battery_percent: bool,
+    /// Resting on 7's Show desktop peeks at the desktop under Aero (its menu's Peek at desktop).
+    pub seven_peek: bool,
     /// Properties on the desktop's menu opens Windows' own display settings (Bevel95 Settings,
     /// Desktop page), not Display Properties.
     pub windows_display_settings: bool,
@@ -821,6 +825,16 @@ impl App {
         }
     }
 
+    /// The bar's top on the screen, as last placed.
+    pub fn bar_top(&self) -> i32 {
+        self.placed.top
+    }
+
+    /// The classic picture Bevel95 shows for window `id`, `n` square, if it has one for it.
+    pub fn classic_window_picture(&self, id: u64, n: i32) -> Option<Icon> {
+        self.classic_of(id).map(|kind| self.classic_picture(kind, n))
+    }
+
     /// The picture Bevel95 shows for a window of `kind`, `n` square: the look's classic one, or
     /// under XP's and 7's styles their own (`style_pictures`, 2026-12-03).
     fn classic_picture(&self, kind: window_icons::ClassicWindow, n: i32) -> Icon {
@@ -1089,6 +1103,8 @@ pub fn run() -> u32 {
         other(register_class(instance, crate::tray_box::TRAY_BOX_CLASS, Some(crate::tray_box::box_proc)));
         other(register_class(instance, crate::seven_volume::SEVEN_VOLUME_CLASS, Some(crate::seven_volume::seven_volume_proc)));
         other(register_class(instance, crate::seven_network::SEVEN_NETWORK_CLASS, Some(crate::seven_network::seven_network_proc)));
+        other(register_class(instance, crate::jump_list::JUMP_CLASS, Some(crate::jump_list::jump_proc)));
+        other(register_class(instance, crate::preview::PREVIEW_CLASS, Some(crate::preview::preview_proc)));
         other(register_class(instance, desktop::DESKTOP_CLASS, Some(desktop::desktop_proc)));
         other(register_class(instance, desktop::KEYS_CLASS, Some(desktop::keys_proc)));
         let class = wide(BAR_CLASS);
@@ -1145,6 +1161,7 @@ pub fn run() -> u32 {
     }
     steps.ok("window");
     BAR_HWND.store(bar as usize, Ordering::SeqCst);
+    crate::peek::keep(bar);
 
     // The watcher (restore-taskbar.exe beside the bar, 2026-12-08): it brings Windows' taskbar back
     // should this process end without doing so itself. Started once, never again: a second start of
@@ -1233,6 +1250,7 @@ pub fn run() -> u32 {
             group: settings.group,
             quick_search: settings.quick_search,
             battery_percent: settings.battery_percent,
+            seven_peek: settings.seven_peek,
             windows_display_settings: settings.windows_display_settings,
             seven_thick_lines: settings.seven_thick_lines,
             seven_aero: settings.seven_aero,
@@ -2000,6 +2018,10 @@ fn refresh(bar: HWND) {
     })
     .unwrap_or((false, false, None));
     let (changed, press_gone, drag_at) = changed;
+    // A window of the button whose previews show closed or opened: they close up or open out.
+    if changed {
+        crate::preview::windows_changed();
+    }
     if press_gone {
         log("task buttons: the pressed button's window closed; the press ends");
         end_press(bar, false);
@@ -2105,7 +2127,27 @@ fn set_pointer(bar: HWND, now: Option<bevel_core::paint::PointerPart>) {
         glow_step(bar, true);
         // SAFETY: our own window.
         unsafe { InvalidateRect(bar, null(), 0) };
+        crate::preview::pointer_on(match now {
+            Some(bevel_core::paint::PointerPart::Task(t)) => Some(t),
+            _ => None,
+        });
+        if matches!(now, Some(bevel_core::paint::PointerPart::ShowDesktop)) && with_app(|app| app.aero_glass() && app.seven_peek).unwrap_or(false) {
+            crate::peek::rest(crate::peek::Target::Desktop);
+        } else {
+            crate::peek::leave(true);
+        }
     }
+}
+
+/// The running program's button the pointer rests on, for its previews (`preview.rs`): none while
+/// the button is held or dragged, or a menu or a Jump List is open (Windows 7 shows none then).
+pub fn resting_task() -> Option<usize> {
+    with_app(|app| match app.pointer {
+        Some(bevel_core::paint::PointerPart::Task(t)) if !app.pointer_down && !app.seven_dragging() && app.menus.is_empty() => Some(t),
+        _ => None,
+    })
+    .flatten()
+    .filter(|_| !crate::jump_list::is_open())
 }
 
 /// The 7 style's parts lighting up or going out one step on (`started`: the pointer moved to
@@ -2195,6 +2237,48 @@ fn seven_extra_at(x: i32, y: i32) -> Option<SevenExtra> {
         app.ql.shortcuts.get(k).map(|s| SevenExtra::Pinned(s.path.display().to_string()))
     })
     .flatten()
+}
+
+/// Whether Shift is held now.
+fn shift_held() -> bool {
+    // SAFETY: a plain query.
+    unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyState(i32::from(windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT)) < 0 }
+}
+
+/// The program of Windows 7's slot under a point in the bar window, for its Jump List: a running
+/// program (pinned or not) or a pinned one that is not running.
+fn jump_program(x: i32, y: i32) -> Option<crate::jump_list::Program> {
+    let link_name = |link: &str| {
+        let file = std::path::Path::new(link).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        bevel_core::quick_launch::shortcut_tooltip(&file).to_string()
+    };
+    let links = with_app(|app| app.ql.shortcuts.iter().map(|s| s.path.display().to_string()).collect::<Vec<_>>()).unwrap_or_default();
+    if let Some(index) = task_at(x, y) {
+        let (key, label, windows, slot, icon) = with_app(|app| {
+            let g = app.groups.get(index)?;
+            let icon = app.group_style_picture(g, 32).or_else(|| crate::seven_store::picture(&g.key)).or_else(|| app.group_big_icon(g));
+            Some((g.key.clone(), g.label.clone(), g.windows.clone(), app.button_rect(index)?, icon))
+        })
+        .flatten()?;
+        let pinned = links.into_iter().find(|l| crate::seven_store::program_of(l).is_some_and(|p| p.eq_ignore_ascii_case(&key)));
+        // Read off the bar's thread: whether it is a file, its description (`jump_list::described`).
+        let file = std::path::Path::new(&key).is_absolute().then(|| key.clone());
+        let name = match &pinned {
+            Some(link) => link_name(link),
+            None => label,
+        };
+        let start = pinned.clone().or_else(|| file.clone()).unwrap_or_default();
+        return Some(crate::jump_list::Program { name, icon, start, file, pinned, windows, slot });
+    }
+    let (link, slot) = with_app(|app| {
+        let layout = app.layout.as_ref()?;
+        let (x, y) = (app.bar_scale().old(x), app.bar_scale().old(y));
+        let k = layout.pinned.iter().position(|r| r.w > 0 && r.contains(x, y))?;
+        Some((links.get(k)?.clone(), app.on_screen(layout.pinned[k])))
+    })
+    .flatten()?;
+    let icon = crate::seven_store::picture_or_default(&link);
+    Some(crate::jump_list::Program { name: link_name(&link), icon, start: link.clone(), file: None, pinned: Some(link), windows: Vec::new(), slot })
 }
 
 /// The scroll arrow under a point in the bar window, if the arrows are showing.
@@ -3080,7 +3164,12 @@ fn click_task(bar: HWND, index: usize) {
             window_list::activate(id as HWND);
             with_app(|app| app.activated = Some((id, Instant::now())));
         }
-        Click::OpenList => popup::open_window_list(bar, index),
+        // Aero shows the stack's previews (`preview.rs`), Windows 7 Basic and the classic looks the list.
+        Click::OpenList => {
+            if !crate::preview::show(index) {
+                popup::open_window_list(bar, index);
+            }
+        }
     }
 }
 
@@ -5091,6 +5180,11 @@ fn run_command(bar: HWND, code: usize, shift: bool) {
         }
         BarCommand::UndoArrange => window_list::undo_arrange(),
         BarCommand::ShowDesktop => quick_launch::show_desktop(),
+        BarCommand::PeekAtDesktop => {
+            let on = !with_app(|app| app.seven_peek).unwrap_or(true);
+            with_app(|app| app.seven_peek = on);
+            save_setting("seven_peek", if on { "yes" } else { "no" });
+        }
         BarCommand::TaskManager => window_list::launch(&bevel_winkit::shell::system_program("Taskmgr.exe")),
         // As the 7 box's "Customize..." line.
         BarCommand::CustomizeIcons => {
@@ -5679,6 +5773,7 @@ fn on_destroy(bar: HWND) {
     // A question of Quick Launch's goes too, doing nothing (with a file job still running the
     // process outlives this window, and the question would stay as a window that does not answer).
     bevel_winkit::confirm::close_asked();
+    crate::peek::end_now();
     desktop::hide();
     quick_launch::stop();
     tip::destroy();
@@ -5778,6 +5873,14 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             return 0;
         }
+        WM_TIMER if wparam == PEEK_FADE => {
+            crate::peek::fade_step();
+            return 0;
+        }
+        crate::peek::WM_PEEK_READ => {
+            crate::peek::arrived();
+            return 0;
+        }
         WM_TIMER if wparam == MOTION => {
             motion_step(bar);
             return 0;
@@ -5843,6 +5946,7 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
             volume_popup::close(false);
             crate::seven_network::close(false);
             crate::tray_box::close(false);
+            crate::jump_list::close();
             // Read after the menus closed: the program in front now is the one the person left.
             let front = window_list::active_window() as u64;
             with_app(|app| app.left_for_desktop = (front != 0).then_some(front));
@@ -5874,6 +5978,7 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_LBUTTONDOWN => {
             forget_tray_press();
+            crate::preview::close();
             crate::tray_drag::cancel();
             set_pointer_down(bar, true);
             // The window in front at the press, read before anything closes (closing Quick
@@ -5901,6 +6006,7 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
             // The box of hidden icons likewise (brief 125); a press on the arrow opens it, and
             // a second press there only closes it (as the Start button's).
             let box_was_open = crate::tray_box::close(false);
+            crate::jump_list::close();
             let (x, y) = point(lparam);
             if on_tray_arrow(x, y) {
                 hide_tip(bar);
@@ -6288,6 +6394,7 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
             volume_popup::close(false);
             crate::seven_network::close(false);
             crate::tray_box::close(false);
+            crate::jump_list::close();
             let (x, y) = point(lparam);
             if let Some(key) = tray_icon_at(x, y) {
                 press_tray(bar, key, tray::Button::Middle);
@@ -6307,12 +6414,14 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_RBUTTONDOWN => {
             forget_tray_press();
+            crate::preview::close();
             crate::find_window::close_for_a_press();
             close_flyout(bar);
             popup::close(false);
             volume_popup::close(false);
             crate::seven_network::close(false);
             crate::tray_box::close(false);
+            crate::jump_list::close();
             let (x, y) = point(lparam);
             match tray_icon_at(x, y) {
                 Some(key) => press_tray(bar, key, tray::Button::Right),
@@ -6343,6 +6452,14 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             if seven && matches!(seven_extra_at(x, y), Some(SevenExtra::ShowDesktop)) {
                 popup::open_seven_menu(bar, false, at.x, at.y);
+                return 0;
+            }
+            // Aero's Jump List on a program's slot; with Shift its window menu, as Windows 7 (Basic
+            // keeps the window menu).
+            if seven && with_app(|app| app.aero_glass()).unwrap_or(false) && !shift_held()
+                && let Some(program) = jump_program(x, y)
+            {
+                crate::jump_list::open(bar, program);
                 return 0;
             }
             match task_at(x, y) {

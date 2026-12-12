@@ -2670,6 +2670,81 @@ Dialog templates of each Windows' own SHELL32.DLL: 1041 a file, 1042 several ite
   Jump List, flyouts and every menu (since 2026-12-09: the bar's right-click menu, which stands over the bar's top
   rows, showed blurred in the glass as a glow round the menu).
 
+## Windows 7's previews of a button's windows (Aero; measured 2026-12-09 on Windows 7 Ultimate SP1, `core/src/seven/preview.rs`)
+
+- Sources: the Windows 7 VM's captures at 100, 125, 150, 175 and 200% (LogPixels 96..192, 3024x1702), DPI-aware
+  test windows of one colour and one-colour icons, over a black and a white desktop; films at about 24 ms a frame
+  for the timings; aero.msstyles' TaskbandExtendedUI pictures. The core's drawing equals the captures within 2 at
+  100, 150, 175 and 200% outside the live pictures.
+- Pictures (premultiplied): the frame 1032 (part 1, margins 6, 6, 39, 6) over the glass; its shadow 1033 (part 2,
+  margins 20, 24, 20, 24) over a window 13, 18, 12, 18 larger than the frame at every scale; an entry 1034 (part 3,
+  margins 3, 3, 3, 6: state 0 the window in front, 3 under the pointer over it, 2 pressed over 3); a picture's
+  border 1035 (part 5, margins 2, 3, 2, 3: 1 left and above, 2 right and below); the close button 966 (part 12,
+  margins 2, 2, 5, 7; states 0 normal, 1 under the pointer, 2 pressed) and its cross 1040, 1041, 1042, 1043 at 96,
+  120, 144 (also 168) and 192 DPI, centred.
+- The glass: the bar's (same colour and blur), its reflection at the frame's place; none in the frame's rounded
+  corners (columns left out of the first rows 4, 2, 1, 1 and of the last rows 2, 2, 1, 1).
+- At 100 / 125 / 150 / 175 / 200%: an entry 215 / 269 / 324 / 378 / 432 wide, the frame's margins around the
+  entries 10, 10 / 12, 12 / 13, 14 / 15, 16 / 17, 18 (left and top, right and bottom), entries 2 apart in a row;
+  the largest picture 200x110 / 250x137 / 299x163 / 349x190 / 400x216; the picture's top 39 / 49 / 58 / 68 / 77
+  below the frame's, its bottom 19 / 23 / 27 / 31 / 35 above the frame's; the small picture 16 / 20 / 24 / 28 / 32
+  square, 8 / 10 / 13 / 15 / 17 in from the entry's left and top.
+- A window's picture is its client area shrunk to fit the largest (never enlarged), its width rounded; it starts
+  at the entry's left plus half of the entry's width less the unrounded picture width, cut down (177.46 wide at
+  100%: 18 in).
+- The frame is centred on the button (the half pixel to the left), its bottom 8 rows above the bar's top; the
+  window with its shadow stays on the screen.
+- The title: Segoe UI 9 pt's ClearType letters in white laid with one share a pixel, the share read from the red,
+  green and blue levels by `r + 2g + b` (`text::COMPOSITED`: 0, 18, 39, 56, 72, 86, 101, 114, 127, 138, 149, 159,
+  170, 177, 184, 193, 202, 205, 212, 219, 224, 230, 240, 245, 255; 13 and 15 between their neighbours); its pen 5
+  after the small picture, its cell centred on it (cut toward zero); cut short with "..." at the close button's
+  right edge, at 5 before its left edge while it shows.
+- The close button: 14 at 96 DPI scaled, halves up (14, 18, 21, 25, 28), its right edge 2 per quarter (8, 10, 12,
+  14, 16) in from the entry's, centred on the small picture (cut down); it shows on the entry under the pointer.
+- Timings (150%): the previews show 500 ms after the pointer came onto the button, fade in over 120 ms (0, .47,
+  .70, .87, .97, 1 at 24 ms steps); once the pointer left the button and the previews they stay 500 ms, then fade
+  out over about 150 ms (1, .97, .87, .58, .30, .12, 0 at 24 ms steps). They rise as they fade in and sink as
+  they fade out, 16 px at 100% from nothing to whole, the pictures with them (100%, guest captures at 60 a
+  second, 5 openings and 3 closings: offset 10 at .30, 6 at .69, 3 at .87, 1 at .97 in; 4 at .79, 9 at .57, 14
+  at .29, 16 at .02 out) — not top to bottom.
+- A window of the shown button closes (its close button, or by itself) or opens (100%, films of 3 windows to 2
+  and 2 to 3): the closed window's picture goes blank, its entry goes at once, then the frame takes its new width
+  about its middle over about 280 ms, slow, quick then slow (.22-.36 at 100-120 ms, .65-.84 at 190-200 ms,
+  .97-.99 at 260-270 ms; smoothstep fits), the entries left of the gap moving with the left edge and those right
+  of it with the right edge (a new entry comes in at the right edge). The previews stay. The last window closing
+  takes them away at once, no fade (whole to nothing within one 25 ms frame).
+- From one button to another (100%, two films of 24 ms frames, both ways): 300 ms after the pointer came onto the
+  other button the previews take its windows and slide there over 365 ms, quick then slow (within 3% of 1 - (1 -
+  t)^2 from 304 ms; 1 - cos at 298 and 350 ms fits as well); the window's place and size go between the two, its
+  bottom kept; the new titles and small pictures show at once, the pictures fade from the old windows' into the
+  new as the frame moves. Bevel95 reads the glass once for the screen-wide strip the tallest frame stands in, on
+  the glass's thread: the previews show and slide at once, over the last glass read for that strip (else the
+  opaque colour) until the new one is read.
+- Aero Peek (100%, films of about 23 ms frames): 300 ms after the pointer came onto a preview, that window alone
+  shows over the desktop, the others leaving glass sheets where they were;
+  moving to another preview peeks at it at once; the peek ends as the pointer leaves the previews. The Show desktop
+  button peeks at the desktop 580 ms after the pointer came onto it, until it leaves (its menu's Peek at desktop,
+  ticked by default, grayed without Aero; `seven_peek = no` clears it). The bar, the previews and Bevel95's desktop
+  stay above.
+- Aero Peek's fade and sheets (measured 2026-12-09 on Windows 7 Ultimate SP1 at 96 DPI, 2560x1323, each scene over
+  black, white and the wallpaper; `core/src/seven/peek.rs`, `platform/win/src/peek.rs`): the peek coming, going and
+  moving between previews is one linear crossfade of the whole screen, about 200 ms (films 191 to 227 ms), each
+  frame (1 - s) x before + s x after within 4 units, overlapping windows too; the fade out starts as the pointer
+  leaves. Each hidden window with a caption or a sizing border, not a tool window, leaves a sheet at its extended
+  frame bounds: no blur, no colour; DWM's reflection (stretched over the screen, nearest texel, full alpha) once
+  under all sheets, then per sheet back to front the top corners' glow in white (DWMWindow part 34, mirrored on the
+  right half; 0.75 on the foreground window's sheet, 0.375 on others') inside the outer line, then the outline and
+  shadow nine-grid (79x80, margins 13, 12, 17, 19, corners 24; dark line outside a light one at 0.6 inactive, 0.8
+  active; `art/assets/seven/peek-sheet.gaf`). A maximized window's sheet stands on its whole window (from -8, -8 at 96 DPI, partly off the screen) and has no glow, the reflection alone at its top (measured 2026-12-10). The window peeked at stays in front of every sheet. Checked on seven
+  sheets: within 1 unit on 99% of pixels, at most 18 off at a few corner pixels. On the VM some sheets lost their
+  reflection after other windows were activated (taken as its 3D driver). Since Windows 8 DWM hides windows at
+  once, and on Windows 11 hides Bevel95's own windows too, so Bevel95 does not call it: one opaque window holds
+  the desktop read through the magnifier without the hidden windows, the sheets over it, under the window
+  peeked at (or over every window for the desktop); at a peek a picture of the screen as it was fades away over
+  it, and at its end the cover fades away over the windows; only on the bar's monitor. Both pictures are read on
+  the glass's thread once the pointer has rested (none while it only passes over the previews), so a peek shows
+  the time of a read (tens of ms) after its wait; a peek at a window ends when that window closes.
+
 ## Windows 7's flyouts' Aero frame and the Aero box of hidden icons (measured 2026-12-09 on Windows 7 Ultimate SP1, `core/src/seven/flyout.rs`, `overflow.rs`)
 
 - Sources: the Windows 7 VM's captures at 96, 120, 144, 168 and 192 DPI (1920x1080 and 3024x1608), active
@@ -2746,6 +2821,67 @@ Dialog templates of each Windows' own SHELL32.DLL: 1041 a file, 1042 several ite
 - PROVISIONAL: the meter's colours at 120 to 192 DPI (measured at 96, assumed scaled with the channel); the
   40-pixel device picture and the 28-pixel speakers (the shrinking filter is not known: from the captures, within
   a few units); faint remains of the pictures in the device's box at 120 DPI and the mute box at 168.
+
+## Windows 7's Jump List (measured 2026-12-09 on Windows 7 Ultimate SP1, `core/src/seven/jump.rs`)
+
+- Sources: the Windows 7 VM at 96 DPI (1920x1080): the Jump Lists of Internet Explorer (pinned, closed and open),
+  Windows Media Player and Windows PowerShell (not pinned), each over a black and a white desktop, each entry under
+  the pointer; films of the opening and the closing; aero.msstyles and imageres.dll. At 120, 144, 168 and 192 DPI:
+  Notepad (open, not pinned), Windows Media Player, and pinned shortcuts named with 53, 80 and 102 characters,
+  each entry under the pointer; a film of the opening at 192. The core's faces equal Windows' within 1 on 98.2 to
+  99.4% of their pixels at every scale (96 DPI: 16,703 of 16,872), the rest letters (18 at most), the program's own
+  picture left out.
+- Entries (what Windows 7 gives every program): its name (starts it again: its pinned shortcut, else its program
+  file), "Pin this program to taskbar" or "Unpin this program from taskbar", and while it has windows "Close
+  window" (one) or "Close all windows". A program's own lists (Tasks, recent files) are not shown.
+- Below, q is the scale in quarters (4 at 96 DPI, 8 at 192). The face: StartPanelPriv part 12 (picture 779, 1x149,
+  margins 9 above and below), its middle stretched at each row's centre. The entries 20, 24, 29, 34, 36 rows high
+  at 96..192 DPI; the first 6, 5, 5, 5, 5 rows down the face; each next one 22, 26.5, 31.5, 36.5, 38.5 rows further,
+  its place rounded up (Notepad's three at 192: rows 5, 44, 82); the last one 6 rows above the face's bottom. Under
+  the pointer the Start menu's program row (795, state 2, margins 3) from 7 columns in to 6 from the right, at every
+  scale.
+- The pictures 4 q square. The program's (the first entry's) 9 columns in, centred in the entry's rows (the half
+  row dropped). The others (imageres.dll 5101 pin, 5100 unpin, 5102 close) 13 - q columns in, q / 2 rows down the
+  entry (rounded up); at 168 DPI the 32 taken to 28 to the nearest pixel (exact).
+- The letters Segoe UI 9 pt (12, 15, 18, 21, 24 px) in black from 15 + 4 q columns in, their cell 2 rows down the
+  entry, smoothed in grey: the same letters as ClearType's, each pixel's share of black by the sum of its three
+  ClearType levels (0..18: 0, 8, 18, 28, 46, 62, 74, 83, 92, 113, 122, 139, 159, 173, 190, 214, 228, 241, 255 of
+  255; within 1 on average on 12,000 pixels of letters, up to 18 on a few).
+- The face 15 + 4 q + the longest line + 11 + 8 q wide, and with DWM's frame at least 230 pixels of 96 DPI, the
+  fraction dropped (faces of 269, 323, 378, 434 at 120..192 DPI: an open program not pinned has these). A line keeps
+  its first 63 characters; when it had more Windows draws "..." after them, past the width the face gives them
+  (names of 80 and 102 characters: faces of 645 and 859, and 753, at 144 and 192 DPI). No widest face.
+- Under Aero DWM's frame and shadow round the face (the flyouts' frame), the window 2 q rows above the bar (8..16);
+  centred on the slot (`overflow::place`), kept on the screen (Internet Explorer's at the screen's left edge).
+- Opening: the window fades in as it rises from 5 q rows below its place, 150 ms, 1 - (1 - t)^2 of the way;
+  closing: it fades out as it sinks, 1 - t^2. Each filmed frame is the window at one opacity a, 5 q (1 - a) rows
+  low, rounded (14 frames at 96 DPI; 40 (1 - a) at 192). Shift with the right-click opens the window menu instead.
+- Under Aero only: Windows 7 Basic keeps the window menu on a right-click, as before.
+- Windows Explorer's places (measured at 96 to 168 DPI on Windows Explorer's list; 192 follows the same rules,
+  not captured). Above the tasks, "Pinned" then "Frequent" (Bevel95: Windows 11's Quick access, read on a worker
+  thread; pinned first, at most 10 frequent; clicking a place opens it, its pin toggles "pintohome"):
+  - Face rows, q = 4 to 8: the first title's row is 1, each next one the place above's bottom; a title's first place
+    6 + 5 q under it; places and tasks `STEP2` / 2 apart, rounded down (22, 26, 31, 36 at 96 to 168); the tasks'
+    part (the overflow's band, `overflow::paint_band`) 15 under the last place, its first task 5 q - 9 under that;
+    the face 9 rows under the last task. Faces 247x214 (96, 1 pinned and 3 frequent), 302x279, 360x329, 412x379.
+  - A title: 003399 Segoe UI, its capitals from face column 8 (9 at 144 and 168), their tops 7 under its row at
+    96; a line 11 q / 4 under its row, 003399 at alpha 77, from 6 columns after the letters to 5 before the
+    face's right.
+  - Only the tasks widen the list; a place's name is cut with "..." ending 2 columns before its pin's box.
+  - A lit place: two 795 boxes sharing a column, the name's from face column 7, the pin's (27 q + 1) / 4 wide at
+    the row's right (214..240 at 96). Under the pointer the row lights both (state 2); on the pin the name's box
+    dims to state 0. The pin: imageres 5101 (grey, lying) for a frequent place, 5100 (blue) for a pinned one.
+  - Not done: state 3 (the just-pinned orange light), a place's tooltip and right-click menu.
+- Every other program's own list (`platform/win/src/destinations.rs`, read from Windows' files on a worker thread,
+  never written): its AppUserModelID (its windows', its pinned shortcut's, else its program file's path with a known
+  folder's GUID, as Windows makes it) names `Recent\CustomDestinations\<CRC-64>.customDestinations-ms` (the
+  categories and tasks it gave ICustomDestinationList) and `Recent\AutomaticDestinations\<CRC-64>.automaticDestinations-ms`
+  (a compound file: its `DestList` stream lists the items Windows recorded). Shown as Windows 7: "Pinned" (the
+  recorded items pinned), then the program's categories in its order (a known one filled with at most 10 recent
+  or frequent items; no list of its own: "Recent"), then "Tasks" (no separator first, last or twice), above its
+  three tasks. A task starts as the shell starts its shortcut; a recorded item opens in the program.
+  PROVISIONAL: a separator (2 q rows, a title's line across). Not done: pinning another program's items (Windows
+  has no documented way), a recorded item's own right-click menu.
 
 ## Windows 7's language button (measured 2026-12-09 on Windows 7 Ultimate SP1, `core/src/seven/mod.rs`, `platform/win/src/language.rs`)
 
@@ -3042,6 +3178,17 @@ orange over the fill).
   until 5050 ms after the click, then goes out evenly in 1050 ms. Internet Explorer's warm start
   showed its window at about 470 ms. Not measured at other scales: the frame is the theme's,
   laid at each scale like the other states.
+- **Pin and unpin of a running program** (Calculator, after Notepad, both running and not pinned;
+  pinned and unpinned through the shell's verb): nothing on the bar changes, not a pixel of its
+  slots; the button keeps its place and its look (`seven_bar::keep_places`: its slot's id turns
+  from its program file to its shortcut and back, in the same place). Bevel95 announces the new
+  shortcut before writing it (`create_named_shortcut`'s `naming`, `seven_store::pinned_now`), so
+  no paint ever sees it as a slot of its own: it is its program, with its program's picture,
+  until the store reads it whole; a shortcut without a picture of its own shows its program's
+  before the default one; a shortcut deleted (unpinned) is not read again, so it never shows the
+  default picture while Quick Launch's list still holds it. Before (2026-12-09), the shortcut was a
+  slot of its own with the default program's picture until its target was read, and then it
+  vanished into the running button.
 - **Unpin** of a pinned program that is not running: its slot goes at once (no fade), and the slots
   after it slide back to their places in about 250 ms, as after a drag (`SEVEN_SLIDE_MS`,
   `Motion::seed`).

@@ -151,6 +151,15 @@ pub fn reflect(glass: &mut Framebuffer, x0: i32, y0: i32, screen_w: i32, screen_
     }
 }
 
+/// DWM's reflection at pixel (`x`, `y`) of a `screen_w` x `screen_h` screen, stretched as `reflect`
+/// lays it: the texel's grey and alpha (Aero Peek's sheets lay it whole).
+pub(super) fn reflection_texel(x: i32, y: i32, screen_w: i32, screen_h: i32) -> (u8, u8) {
+    let nearest = |v: i32, from: i32, to: i32| ((2 * v * to + from) / (2 * from.max(1))).clamp(0, to - 1);
+    let i = 2 * (nearest(y, screen_h, REFLECTION_H) * REFLECTION_W + nearest(x, screen_w, REFLECTION_W)) as usize;
+    let tex = REFLECTION.bytes();
+    (tex[i], tex[i + 1])
+}
+
 /// DWM's reflection over a window's glass (measured 2026-12-09 on glass sheets: six windows on a
 /// 3024x1608 screen, two on a 1920x1080 one, within half a unit rms): the bar's picture stretched
 /// over the screen as for the bar, but moved across by an eighth of the window centre's distance
