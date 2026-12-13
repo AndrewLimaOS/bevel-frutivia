@@ -506,15 +506,23 @@ mod tests {
     fn leaving_3_1_reserves_the_strip_with_the_stand_in_down() {
         // The live try of 2026-12-10: asked through the notification area's stand-in, Explorer kept the
         // whole screen as the work area after 3.1; the way back from Windows' taskbar did it right.
-        let body = body_of(include_str!("bar.rs"), "set_era_saving");
-        let (stop, register, again, start) = (
-            body.find("tray::stop()").expect("the stand-in goes"),
-            body.find("appbar::register(bar, WM_APPBAR.id())").expect("the bar registers"),
-            body.find("reposition_anew(bar)").expect("the strip is asked for"),
-            body.find("tray::start(bar, placed)").expect("the stand-in comes back"),
-        );
-        assert!(stop < register && register < again && again < start);
+        // The order is the core's `reserve_with_stand_in_down`, tested by behaviour there
+        // (`an_owed_reservation_is_asked_with_the_stand_in_down`); here only that both paths use it
+        // with the bar's own calls in its places.
+        let source = include_str!("bar.rs");
+        let body = body_of(source, "set_era_saving");
         assert!(body.contains("let leaving_31 = was_31 && !style.is_bar_less()"));
+        assert!(body.contains("    if leaving_31 {\n        reserve_afresh(bar);\n"));
+        let afresh = body_of(source, "reserve_afresh");
+        let (down, stop, register, again, start) = (
+            afresh.find("reserve_with_stand_in_down(").expect("the core's order"),
+            afresh.find("tray::stop()").expect("the stand-in goes"),
+            afresh.find("appbar::register(bar, WM_APPBAR.id())").expect("the bar registers"),
+            afresh.find("reposition_anew(bar)").expect("the strip is asked for"),
+            afresh.find("tray::start(bar, placed)").expect("the stand-in comes back"),
+        );
+        assert!(down < stop && stop < register && register < again && again < start);
+        assert!(body_of(source, "settle_owed").contains("reserve_afresh(bar)"), "the tick's settling goes the same way");
     }
 
     #[test]

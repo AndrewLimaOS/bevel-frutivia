@@ -3747,7 +3747,8 @@ thread_local! {
 }
 
 /// The bar's tick, every 2 s (fifth round, item 4): an appbar call skipped for want of an answer
-/// (`appbar::owed`: while in charge the reservation, asked again by `reposition_anew`; while
+/// (`appbar::owed`: while in charge the reservation, asked again by `reserve_afresh` with the stand-in
+/// down, or the strip given back by `reposition_anew` when the bar reserves nothing; while
 /// switched the strip given back) and, while switched, the setting a restore could not put back,
 /// settled once the first taskbar window answers (`taskbar_record::settle`: the quick probe before
 /// each step; at once for a minute, then every 30 s; never given up while the bar runs). The bar's
@@ -3764,8 +3765,19 @@ fn settle_owed(bar: HWND, ours: bool) {
         explorer::first_window_answers_soon,
         || {
             appbar::clear_owed();
-            reposition_anew(bar);
-            !appbar::owed()
+            // A reservation goes to Explorer itself, the stand-in down around it, as leaving 3.1
+            // does (the sixth round, item 1: through the stand-in it may never take); a bar that
+            // reserves nothing (its Auto hide, 3.1) only gives the strip back.
+            let reserves = with_app(|app| {
+                bevel_core::bar_place::stand(app.bar_style, app.options.auto_hide) == bevel_core::bar_place::Stand::Reserves
+            })
+            .unwrap_or(false);
+            if reserves {
+                reserve_afresh(bar)
+            } else {
+                reposition_anew(bar);
+                !appbar::owed()
+            }
         },
         || {
             appbar::clear_owed();
@@ -3804,6 +3816,31 @@ fn in_charge_now() -> bool {
 fn reposition_anew(bar: HWND) {
     with_app(|app| app.place_watch.fresh());
     reposition(bar);
+}
+
+/// The reservation asked for afresh with the notification area's stand-in down, so that it goes to
+/// Explorer itself (`taskbar_record::reserve_with_stand_in_down`): leaving 3.1, and the tick's
+/// settling of a reservation owed while the bar is in charge (`settle_owed`). True when no appbar
+/// call is left owed.
+fn reserve_afresh(bar: HWND) -> bool {
+    bevel_core::taskbar_record::reserve_with_stand_in_down(
+        || {
+            tray::stop();
+            with_app(|app| app.stand_in = None);
+        },
+        || {
+            appbar::register(bar, WM_APPBAR.id());
+        },
+        || {
+            reposition_anew(bar);
+            !appbar::owed()
+        },
+        || {
+            if let Some(placed) = with_app(|app| app.placed) {
+                tray::start(bar, placed);
+            }
+        },
+    )
 }
 
 /// Fits the bar to the main screen at the current scale (also after the screen or the
@@ -5862,16 +5899,12 @@ fn set_era_saving(bar: HWND, era: Era, style: theme::BarStyle, save: bool) {
     // the bar showed, maximized windows went under it, and the look at the strip's correction changed
     // nothing). The stand-in comes back at once and asks the programs for their icons again.
     let leaving_31 = was_31 && !style.is_bar_less() && with_app(|app| app.ours).unwrap_or(false);
-    if leaving_31 {
-        tray::stop();
-        with_app(|app| app.stand_in = None);
-        appbar::register(bar, WM_APPBAR.id());
-    }
     // The desktop takes the new look's color.
     sync_desktop();
-    reposition_anew(bar);
-    if leaving_31 && let Some(placed) = with_app(|app| app.placed) {
-        tray::start(bar, placed);
+    if leaving_31 {
+        reserve_afresh(bar);
+    } else {
+        reposition_anew(bar);
     }
     refresh(bar);
     // Into the 3.1 style: Program Manager is started now, and the look at the style begins.

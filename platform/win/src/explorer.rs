@@ -573,6 +573,18 @@ pub fn first_window_answers_soon() -> bool {
     first_answers_of(TRAY_CLASS, LOOK_WAITS)
 }
 
+/// Whether the first "Shell_TrayWnd" answers within `waits` (appbar.rs chooses them per call:
+/// `RESTORE_WAITS` before a reservation or the strip given back, `LOOK_WAITS` before a move).
+pub fn first_window_answers_within(waits: Waits) -> bool {
+    first_answers_of(TRAY_CLASS, waits)
+}
+
+/// The same probe on the first window of a made-up class (appbar.rs's tests: never the taskbar).
+#[cfg(test)]
+pub(crate) fn first_of_class_answers(class: &str, waits: Waits) -> bool {
+    first_answers_of(class, waits)
+}
+
 /// One more restore at the bar's exit, after it gave up its place (`bar::wait_for_explorer_at_exit`):
 /// only WITH the record's lock (not had within `RECORD_WAIT`: `Again::Busy`, nothing done) and only
 /// while no bar holds `place`, asked under the lock (`Again::NewBar`, nothing done: a new bar started

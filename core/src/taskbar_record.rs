@@ -584,6 +584,21 @@ pub fn settle(
     owed
 }
 
+/// The bar's reservation asked for afresh with Bevel95's notification-area stand-in DOWN, so that it
+/// goes to Explorer itself (2026-12-10: asked through the stand-in after an ABM_REMOVE, Explorer kept
+/// the whole screen as the work area, and corrections through the stand-in changed nothing): the
+/// stand-in stopped (`stop`), the bar registered (`register`), the strip placed (`place`, its answer
+/// returned), the stand-in started again (`start`, which asks the programs for their icons again).
+/// Leaving the 3.1 look and the tick's settling of an owed reservation (`settle`'s `place`, the sixth
+/// round of the repairs after the outside review of 2026-12-12, item 1) both go this way.
+pub fn reserve_with_stand_in_down<R>(stop: impl FnOnce(), register: impl FnOnce(), place: impl FnOnce() -> R, start: impl FnOnce()) -> R {
+    stop();
+    register();
+    let placed = place();
+    start();
+    placed
+}
+
 /// A taskbar that takes every change, starting from the state it is given (Setup's test mode,
 /// restore-taskbar.exe's test mode, and the tests): Windows' own is never touched.
 #[derive(Default)]
@@ -845,6 +860,44 @@ mod tests {
             let want: &[&str] = if answers { &["show", "stop", "probe", "remove", "restore"] } else { &["show", "stop", "probe", "skipped", "restore"] };
             assert_eq!(steps.take(), want, "answers: {answers}");
         }
+    }
+
+    /// The sixth round's item 1: an owed reservation settled while the bar is in charge goes to
+    /// Explorer itself, as leaving 3.1 does: the stand-in down around the register and the placing,
+    /// up again after; the placing's answer is the settling's.
+    #[test]
+    fn an_owed_reservation_is_asked_with_the_stand_in_down() {
+        use std::cell::RefCell;
+        let steps = RefCell::new(Vec::new());
+        let step = |s: &'static str| steps.borrow_mut().push(s);
+        let owed = Owed { strip: true, setting: false, looks: 0 };
+        let after = settle(
+            owed,
+            true,
+            || true,
+            || {
+                reserve_with_stand_in_down(
+                    || step("stand-in down"),
+                    || step("register"),
+                    || {
+                        step("place");
+                        true
+                    },
+                    || step("stand-in up"),
+                )
+            },
+            || panic!("nothing given back while in charge"),
+            || panic!("no restore while in charge"),
+        );
+        assert_eq!(after, Owed::default());
+        assert_eq!(*steps.borrow(), ["stand-in down", "register", "place", "stand-in up"]);
+        // A placing that is still owed (its calls not answered) stays owed, the stand-in up again all the same.
+        steps.borrow_mut().clear();
+        let after = settle(owed, true, || true, || reserve_with_stand_in_down(|| step("down"), || step("register"), || false, || step("up")), || true, || {
+            Restored::PutBack
+        });
+        assert!(after.strip);
+        assert_eq!(*steps.borrow(), ["down", "register", "up"]);
     }
 
     /// The fifth round's item 4: what the switch to Windows' taskbar left owed (the strip not given

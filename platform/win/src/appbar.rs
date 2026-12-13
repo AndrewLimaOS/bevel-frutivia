@@ -3,15 +3,24 @@
 //!
 //! Every SHAppBarMessage is a SendMessage to the first "Shell_TrayWnd" Windows finds (Bevel95's
 //! stand-in, Explorer's taskbar, another program's), with no time limit of its own. So each call
-//! here is made only right after that window answered (`explorer::first_window_answers_soon`:
-//! Windows' hung count at once, then a WM_NULL within 200 ms); one that does not answer is not
-//! called, the call is OWED (`owed`), and the bar's tick makes it again once the window answers
+//! here is made only right after that window answered; one that does not answer is not called, the
+//! call is OWED (`owed`), and the bar's tick makes it again once the window answers
 //! (`bar::settle_owed`; an outside review of 2026-12-12, fifth round, item 4: the strip given back
 //! on the switch to Windows' taskbar, the reservation at the start and on the way back, and the
 //! moves while the bar runs could each hold the bar's thread for as long as Explorer stalled).
+//!
+//! The proof before a reservation (ABM_NEW, ABM_QUERYPOS, ABM_SETPOS) or the strip given back
+//! (ABM_REMOVE) is the restore's (`RESTORE_WAITS`: Windows' hung count at once, then a WM_NULL
+//! within 1 s for a stand-in, 5 s for Explorer): those calls are made when Explorer is busy (auto-hide
+//! just switched, a sign-in, a restart), and a reservation skipped at the start or on the way back
+//! was asked again only through the stand-in, which after an ABM_REMOVE left the whole screen as the
+//! work area (the 3.1 strip, 2026-12-10). Only the move's call (ABM_WINDOWPOSCHANGED, many and never
+//! owed) keeps a look's 200 ms (`LOOK_WAITS`; the sixth round, item 1). A thread silent for 5 s is
+//! counted as hung by Windows, so after one proof run out the next ones return at once.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use bevel_core::taskbar_record::{LOOK_WAITS, RESTORE_WAITS, Waits};
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::UI::Shell::{
     ABE_BOTTOM, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, ABM_WINDOWPOSCHANGED, APPBARDATA, SHAppBarMessage,
@@ -39,12 +48,12 @@ pub fn clear_owed() {
 /// What this module asks of Windows: the probe and the call (the tests put their own in place).
 #[derive(Clone, Copy)]
 struct Shell {
-    answers: fn() -> bool,
+    answers: fn(Waits) -> bool,
     send: fn(u32, &mut APPBARDATA) -> usize,
 }
 
-fn windows_answers() -> bool {
-    crate::explorer::first_window_answers_soon()
+fn windows_answers(waits: Waits) -> bool {
+    crate::explorer::first_window_answers_within(waits)
 }
 
 fn windows_send(message: u32, abd: &mut APPBARDATA) -> usize {
@@ -57,10 +66,11 @@ thread_local! {
 }
 
 /// `message` sent only right after the first taskbar window answered; None (and owed, unless
-/// `owes` is false) when it did not.
+/// `owes` is false) when it did not. An owed call is proven with the restore's waits, a move's with
+/// a look's (see the top of this file).
 fn send(message: u32, abd: &mut APPBARDATA, what: &str, owes: bool) -> Option<usize> {
     let shell = SHELL.with(std::cell::Cell::get);
-    if !(shell.answers)() {
+    if !(shell.answers)(if owes { RESTORE_WAITS } else { LOOK_WAITS }) {
         if owes {
             OWED.store(true, Ordering::SeqCst);
         }
@@ -136,9 +146,18 @@ mod tests {
     thread_local! {
         static SENT: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
         static ANSWERS: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+        static WAITS: RefCell<Vec<Waits>> = const { RefCell::new(Vec::new()) };
     }
 
-    fn fake_answers() -> bool {
+    /// The owed state is the process's: the tests that read it take turns.
+    static TURNS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn turn() -> std::sync::MutexGuard<'static, ()> {
+        TURNS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn fake_answers(waits: Waits) -> bool {
+        WAITS.with(|w| w.borrow_mut().push(waits));
         ANSWERS.with(std::cell::Cell::get)
     }
 
@@ -158,6 +177,7 @@ mod tests {
     /// out in its order. A fake shell stands in: no message reaches Windows here.
     #[test]
     fn no_appbar_call_reaches_a_taskbar_that_does_not_answer() {
+        let _turn = turn();
         SHELL.with(|s| s.set(Shell { answers: fake_answers, send: fake_send }));
         let bar = std::ptr::dangling_mut::<std::ffi::c_void>();
         let monitor = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
@@ -177,6 +197,8 @@ mod tests {
         window_pos_changed(bar);
         assert!(!owed(), "a move is not owed");
         assert!(sent().is_empty(), "nothing was sent to a taskbar that did not answer");
+        let waits = WAITS.with(|w| std::mem::take(&mut *w.borrow_mut()));
+        assert_eq!(waits, [RESTORE_WAITS, RESTORE_WAITS, RESTORE_WAITS, LOOK_WAITS], "the placing stops at its first skip");
 
         ANSWERS.with(|a| a.set(true));
         assert!(remove(bar));
@@ -185,6 +207,122 @@ mod tests {
         window_pos_changed(bar);
         assert_eq!(sent(), vec![ABM_REMOVE, ABM_NEW, ABM_QUERYPOS, ABM_SETPOS, ABM_WINDOWPOSCHANGED]);
         assert!(!owed());
+        // The sixth round, item 1: every call but the move's proven with the restore's waits.
+        let waits = WAITS.with(|w| std::mem::take(&mut *w.borrow_mut()));
+        assert_eq!(waits, [RESTORE_WAITS, RESTORE_WAITS, RESTORE_WAITS, RESTORE_WAITS, LOOK_WAITS]);
+        SHELL.with(|s| s.set(Shell { answers: windows_answers, send: windows_send }));
+    }
+
+    thread_local! {
+        /// The made-up class the real probe asks in `real_probe` (never "Shell_TrayWnd").
+        static CLASS: RefCell<String> = const { RefCell::new(String::new()) };
+    }
+
+    fn real_probe(waits: Waits) -> bool {
+        CLASS.with(|c| crate::explorer::first_of_class_answers(&c.borrow(), waits))
+    }
+
+    /// A window procedure that takes 300 ms over each WM_NULL (a busy taskbar that still answers).
+    unsafe extern "system" fn slow_window(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) -> isize {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{DefWindowProcW, WM_NULL};
+        if msg == WM_NULL {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
+        // SAFETY: the default handling of this test's own window.
+        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+    }
+
+    /// A never-shown window of `class` on a thread of its own: `pumps` whether its thread takes its
+    /// messages (through `slow_window`) or never takes one. Returns the thread's id, a sender that ends
+    /// a silent thread, and the thread.
+    fn test_window(class: String, pumps: bool) -> (u32, std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>) {
+        use crate::util::wide;
+        use std::ptr::{null, null_mut};
+        use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DispatchMessageW, GetMessageW, MSG, PM_NOREMOVE, PeekMessageW, RegisterClassW, WNDCLASSW, WS_POPUP,
+        };
+        let (ready, wait) = std::sync::mpsc::channel();
+        let (stop, stopped) = std::sync::mpsc::channel::<()>();
+        let thread = std::thread::spawn(move || {
+            let name = wide(&class);
+            // SAFETY: a class of this test's own; a window never shown; the strings live through the
+            // calls; the window goes with this thread.
+            unsafe {
+                let instance = GetModuleHandleW(null());
+                let wc = WNDCLASSW { lpfnWndProc: Some(slow_window), hInstance: instance, lpszClassName: name.as_ptr(), ..Default::default() };
+                RegisterClassW(&wc);
+                let w = CreateWindowExW(0, name.as_ptr(), null(), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), instance, null());
+                assert!(!w.is_null());
+                let mut msg = MSG::default();
+                PeekMessageW(&mut msg, null_mut(), 0, 0, PM_NOREMOVE);
+                ready.send(windows_sys::Win32::System::Threading::GetCurrentThreadId()).unwrap();
+                if pumps {
+                    while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+                        DispatchMessageW(&msg);
+                    }
+                } else {
+                    let _ = stopped.recv();
+                }
+            }
+        });
+        (wait.recv().unwrap(), stop, thread)
+    }
+
+    /// The sixth round, item 1, through the seam with the REAL probe on windows of made-up classes
+    /// (never the taskbar; no message reaches Windows' shell: the send is the fake). A taskbar that
+    /// answers after 300 ms gets the reservation and the strip given back (proven with the restore's
+    /// waits), nothing is owed, and only the move's call (a look's 200 ms) is skipped. One that never
+    /// answers is waited on only up to the bound (5 s for Explorer), the reservation is owed, and the
+    /// placing's two calls after it cost nothing more (Windows counts the silent thread as hung by
+    /// then).
+    #[test]
+    fn the_reservation_waits_for_a_busy_taskbar_up_to_the_bound() {
+        use std::time::{Duration, Instant};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_QUIT};
+        let _turn = turn();
+        let pid = std::process::id();
+        let bar = std::ptr::dangling_mut::<std::ffi::c_void>();
+        let monitor = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        SHELL.with(|s| s.set(Shell { answers: real_probe, send: fake_send }));
+        clear_owed();
+
+        // Busy: answers each WM_NULL after 300 ms.
+        CLASS.with(|c| *c.borrow_mut() = format!("Bevel95TestSlowTray{pid}"));
+        let (id, _stop, slow) = test_window(format!("Bevel95TestSlowTray{pid}"), true);
+        let started = Instant::now();
+        assert!(register(bar, 0x8000), "registered with a taskbar that answers after 300 ms");
+        assert!(started.elapsed() >= Duration::from_millis(280), "{:?}", started.elapsed());
+        assert!(!owed(), "not owed");
+        let rc = place(bar, monitor, 30);
+        assert_eq!((rc.top, rc.bottom), (1050, 1080));
+        assert!(remove(bar));
+        assert!(!owed());
+        window_pos_changed(bar);
+        assert!(!owed(), "a move is never owed");
+        assert_eq!(sent(), vec![ABM_NEW, ABM_QUERYPOS, ABM_SETPOS, ABM_REMOVE], "the move's call skipped: a look's 200 ms is less than 300");
+        // SAFETY: a message to a thread of this test.
+        unsafe { PostThreadMessageW(id, WM_QUIT, 0, 0) };
+        slow.join().unwrap();
+
+        // Never answers: waited on up to Explorer's 5 s, owed.
+        CLASS.with(|c| *c.borrow_mut() = format!("Bevel95TestSilentTray{pid}"));
+        let (_, stop_silent, silent) = test_window(format!("Bevel95TestSilentTray{pid}"), false);
+        let started = Instant::now();
+        assert!(!register(bar, 0x8000));
+        let took = started.elapsed();
+        assert!(owed(), "owed");
+        assert!(took >= Duration::from_millis(4500), "the bound waited for: {took:?}");
+        let _ = place(bar, monitor, 30);
+        let all = started.elapsed();
+        assert!(sent().is_empty(), "nothing sent to a taskbar that never answered");
+        if std::env::var_os("BEVEL95_TIMED").is_some() {
+            assert!(took < Duration::from_millis(5800), "not beyond the bound: {took:?}");
+            assert!(all < Duration::from_millis(7000), "the placing after it: {all:?}");
+        }
+        stop_silent.send(()).unwrap();
+        silent.join().unwrap();
+        clear_owed();
         SHELL.with(|s| s.set(Shell { answers: windows_answers, send: windows_send }));
     }
 }
