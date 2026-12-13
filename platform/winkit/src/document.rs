@@ -233,7 +233,67 @@ pub enum Commit {
     Unknown,
     /// Refused or failed (`Refusal`); the document is as it was, or both copies are kept.
     Refused(Refusal),
+    /// The name was chosen as a NEW file, and another program made a file of that name since:
+    /// nothing was written over it (`write_chosen`).
+    Appeared,
 }
+
+/// What a Save As window's chosen name held right after the window closed (read on that window's
+/// own thread, `look_at_chosen`): the ground for the write (`write_chosen`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Chosen {
+    /// No file of that name: the save may only make a new one.
+    New,
+    /// This file, which the person agreed to replace (Windows' Save As window asked).
+    Existing(Identity),
+    /// Something is there that cannot be read just now.
+    CannotTell,
+}
+
+/// What is at `path` now, for `write_chosen`.
+pub fn look_at_chosen(path: &Path) -> Chosen {
+    if let Some(i) = identity(path) {
+        return Chosen::Existing(i);
+    }
+    match verbatim(path).and_then(std::fs::symlink_metadata) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Chosen::New,
+        _ => Chosen::CannotTell,
+    }
+}
+
+/// Save As's write (Notepad, Paint's Save As and Copy To; an outside review of 2026-12-12, fifth
+/// round, item 3: the Save As window asks about a file that exists while it is open, but a file
+/// another program made after it closed was replaced without a word). A name chosen as new is
+/// written only as a new file, under the save's lock: a file there now is never written over
+/// (`Commit::Appeared`); an existing file only while it is still the version the person agreed to
+/// replace (`write_document_expecting`: else `Commit::Changed`); one that could not be read is
+/// not written (`Commit::Unknown`).
+pub fn write_chosen(path: &Path, bytes: &[u8], chosen: Chosen) -> Commit {
+    match chosen {
+        Chosen::Existing(expected) => write_document_expecting(path, bytes, expected),
+        Chosen::CannotTell => Commit::Unknown,
+        Chosen::New => {
+            let Ok(target) = verbatim(path) else { return Commit::Refused(Refusal::Failed(None)) };
+            let Some(_lock) = SaveLock::take(&target, SAVE_LOCK_WAIT) else {
+                log("a save waited too long for another save of the same file; nothing was written");
+                return Commit::Unknown;
+            };
+            match write_whole_document(path, bytes, None, true) {
+                Ok(_) => Commit::Saved(read_back(path)),
+                Err(Refusal::Failed(Some(ERROR_FILE_EXISTS | ERROR_ALREADY_EXISTS))) => {
+                    log("a file chosen as new in Save As was made by another program meanwhile; it was not written over");
+                    Commit::Appeared
+                }
+                Err(r) => Commit::Refused(r),
+            }
+        }
+    }
+}
+
+/// Windows' "the file exists" (a new document found something at its name) and MoveFileExW's "a
+/// file of that name already exists".
+const ERROR_FILE_EXISTS: i32 = 80;
+const ERROR_ALREADY_EXISTS: i32 = 183;
 
 /// How long a save waits for another save of the same file (any Bevel95 program's) to finish.
 const SAVE_LOCK_WAIT: u32 = 20_000;
@@ -286,7 +346,7 @@ impl Drop for SaveLock {
 /// Writes `bytes` as the whole of the person's document at `path` (the module's rules). On every
 /// refusal or failure the document is as it was.
 pub fn write_document(path: &Path, bytes: &[u8]) -> Result<(), Refusal> {
-    write_whole_document(path, bytes, None).map(|_| ())
+    write_whole_document(path, bytes, None, false).map(|_| ())
 }
 
 /// `write_document` for a file that must still be the version `expected` (Notepad's Save: an
@@ -309,7 +369,7 @@ pub fn write_document_expecting(path: &Path, bytes: &[u8], expected: Identity) -
         None if path.exists() => return Commit::Unknown,
         None => return Commit::Changed,
     }
-    match write_whole_document(path, bytes, Some(expected)) {
+    match write_whole_document(path, bytes, Some(expected), false) {
         Ok(None) => Commit::Saved(read_back(path)),
         Ok(Some(kept)) => Commit::SavedBesideAChange { kept, stamp: read_back(path) },
         Err(r) => Commit::Refused(r),
@@ -328,8 +388,10 @@ fn read_back(path: &Path) -> Option<Identity> {
 }
 
 /// `write_document`; with `expected`, the version moved aside by the replace is kept when it is not
-/// that one (its file name is returned).
-fn write_whole_document(path: &Path, bytes: &[u8], expected: Option<Identity>) -> Result<Option<String>, Refusal> {
+/// that one (its file name is returned). With `new_only` a file found at the name is never
+/// replaced: `Refusal::Failed(Some(ERROR_FILE_EXISTS))` (one made after this look is refused by
+/// `move_new` itself, ERROR_ALREADY_EXISTS).
+fn write_whole_document(path: &Path, bytes: &[u8], expected: Option<Identity>, new_only: bool) -> Result<Option<String>, Refusal> {
     if crate::log::not_known() {
         return Err(Refusal::Failed(None));
     }
@@ -337,6 +399,13 @@ fn write_whole_document(path: &Path, bytes: &[u8], expected: Option<Identity>) -
         return Err(Refusal::BadName);
     }
     let mut target = verbatim(path).map_err(|e| Refusal::of(&e))?;
+    if new_only {
+        match std::fs::symlink_metadata(&target) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Ok(_) => return Err(Refusal::Failed(Some(ERROR_FILE_EXISTS))),
+            Err(e) => return Err(Refusal::of(&e)),
+        }
+    }
     // A symbolic link stays a link: the file it points at gets the bytes.
     if std::fs::symlink_metadata(&target).is_ok_and(|m| m.file_type().is_symlink()) {
         target = std::fs::canonicalize(&target).map_err(|e| Refusal::of(&e))?;
@@ -933,6 +1002,43 @@ mod tests {
         assert!(kept.contains(OLD_MARK));
         assert_eq!(fs::read(dir.join(&kept)).unwrap(), b"first save", "the other program's words are kept");
         assert_eq!(fs::read(&p).unwrap(), b"third save");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The fifth round's item 3: Save As chose a name that did not exist; another program makes a
+    /// file there before the write: it is not written over (`Commit::Appeared`), its bytes stay and
+    /// no temporary file is left. The same name chosen while the file exists (the person agreed in
+    /// the Save As window) is replaced, but not once another program changed it after the choice.
+    /// Driven as Notepad and Paint do it: `look_at_chosen` on the window's thread, then the write.
+    #[test]
+    fn save_as_never_writes_over_a_file_made_after_the_choice() {
+        let dir = scratch("chosen");
+        let p = dir.join("new.text");
+        let found = look_at_chosen(&p);
+        assert_eq!(found, Chosen::New, "nothing there when the Save As window closed");
+        fs::write(&p, b"another program's file").unwrap();
+        assert_eq!(write_chosen(&p, b"Notepad's words", found), Commit::Appeared);
+        assert_eq!(fs::read(&p).unwrap(), b"another program's file", "not written over");
+        assert_eq!(names(&dir), vec!["new.text"], "no temporary file left");
+        // Nothing appeared: a new file is made.
+        let q = dir.join("free.text");
+        let found = look_at_chosen(&q);
+        assert!(matches!(write_chosen(&q, b"saved", found), Commit::Saved(Some(_))));
+        assert_eq!(fs::read(&q).unwrap(), b"saved");
+        // An existing file the person agreed to replace: replaced while it is that version...
+        let found = look_at_chosen(&p);
+        assert!(matches!(found, Chosen::Existing(_)));
+        assert!(matches!(write_chosen(&p, b"replaced", found), Commit::Saved(Some(_))));
+        assert_eq!(fs::read(&p).unwrap(), b"replaced");
+        // ...but not once another program wrote it after the choice.
+        let found = look_at_chosen(&p);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(&p, b"written again by another program, longer").unwrap();
+        assert_eq!(write_chosen(&p, b"late", found), Commit::Changed);
+        assert_eq!(fs::read(&p).unwrap(), b"written again by another program, longer");
+        // What cannot be read just now is not written.
+        assert_eq!(write_chosen(&p, b"x", Chosen::CannotTell), Commit::Unknown);
+        assert_eq!(fs::read(&p).unwrap(), b"written again by another program, longer");
         let _ = fs::remove_dir_all(&dir);
     }
 

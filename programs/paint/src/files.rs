@@ -223,14 +223,17 @@ pub fn copy_to() {
     // As Save As: an existing file that is not a bitmap (or cannot be read to tell) is never written
     // over with one (an outside review of 2026-12-12, finding 16: Copy To wrote a bitmap into any
     // file the person confirmed, a photo among them). Read on the window's thread of its own.
+    // What the name holds right after the window closed (`document::look_at_chosen`, fifth round,
+    // item 3): a new name is written only as a new file, an existing one only while unchanged.
     let work = move || {
         file_window::save(&ask).map(|p| {
             let other = not_a_bitmap(Path::new(&p));
-            (p, other)
+            let found = document::look_at_chosen(Path::new(&p));
+            (p, other, found)
         })
     };
     let started = off_thread::run("paint copy-to window", work, move |chosen| {
-        let Some((path, other)) = chosen else { return hold(false) };
+        let Some((path, other, found)) = chosen else { return hold(false) };
         // The window's path exactly as it gave it (it added ".bmp" itself and asked before a file
         // that exists); a name Windows cannot keep is refused (the review of 2026-12-01, 6).
         if document::bad_name(&path) {
@@ -245,12 +248,10 @@ pub fn copy_to() {
         let writing = path.clone();
         let started = off_thread::run(
             "paint copy to",
-            move || document::write_document(Path::new(&writing), &bytes),
+            move || document::write_chosen(Path::new(&writing), &bytes, found),
             move |result| {
                 hold(false);
-                if let Err(why) = result {
-                    refused(&path, why, "a selection");
-                }
+                let _ = committed(&path, result, "a selection");
             },
         );
         if !started {
@@ -327,7 +328,7 @@ pub fn save(after: Option<After>) {
         return;
     }
     match kit::with::<Paint, _>(|p| p.form.save_in_place().then(|| p.form.path.clone()).flatten()).flatten() {
-        Some(path) => write(path, after),
+        Some(path) => write(path, after, None),
         None => save_as(after),
     }
 }
@@ -344,24 +345,27 @@ pub fn save_as(after: Option<After>) {
     hold(true);
     // Whether the chosen file exists and is not a bitmap (its name's ending, or its bytes) is read
     // on the window's thread of its own, not Paint's.
+    // And what the name holds right after the window closed (`document::look_at_chosen`, fifth
+    // round, item 3): the write then makes only a new file, or replaces only that version.
     let work = move || file_window::save(&ask).map(|p| {
         let other = not_a_bitmap(Path::new(&p));
-        (p, other)
+        let found = document::look_at_chosen(Path::new(&p));
+        (p, other, found)
     });
     let started = off_thread::run("paint save window", work, move |chosen| match chosen {
-        Some((path, _)) if document::bad_name(&path) => {
+        Some((path, ..)) if document::bad_name(&path) => {
             hold(false);
             message(&file::bad_name(&path));
         }
         // An existing file of another kind (a photo's own name typed in): a bitmap is not written
         // into it (the review of 2026-12-02, finding 12); one that cannot be read just now neither.
-        Some((path, target)) => match refusal(target, &path) {
+        Some((path, target, found)) => match refusal(target, &path) {
             Some(words) => {
                 hold(false);
                 log("Paint: Save As onto an existing file that is not a bitmap (or cannot be read just now) was refused");
                 message(&words);
             }
-            None => write(path, after),
+            None => write(path, after, Some(found)),
         },
         None => hold(false),
     });
@@ -431,8 +435,9 @@ fn other_kind_words(path: &str) -> String {
 
 /// Writes the picture as 98's 24-bit bitmap to `path` (a temporary name, then put in place);
 /// on success the title names it, it is unchanged from now on, and `after` follows; on a failure
-/// the old file is as it was, a message says so, and `after` does not follow.
-fn write(path: String, after: Option<After>) {
+/// the old file is as it was, a message says so, and `after` does not follow. `chosen`: Save As's
+/// look at the name when its window closed (`document::write_chosen`); None for Save in place.
+fn write(path: String, after: Option<After>, chosen: Option<document::Chosen>) {
     // Everything unfinished is ended first (a Polygon, a Curve, a floating selection, a text box):
     // the file has what the window shows.
     // With the picture's own print size: an opened bitmap's as its file had it, else 96 dpi.
@@ -447,26 +452,65 @@ fn write(path: String, after: Option<After>) {
     let writing = path.clone();
     let started = off_thread::run(
         "paint save",
-        move || document::write_document(Path::new(&writing), &bytes),
+        move || match chosen {
+            Some(found) => document::write_chosen(Path::new(&writing), &bytes, found),
+            None => match document::write_document(Path::new(&writing), &bytes) {
+                Ok(()) => document::Commit::Saved(None),
+                Err(r) => document::Commit::Refused(r),
+            },
+        },
         move |result| {
             hold(false);
-            match result {
-                Ok(()) => {
-                    kit::update::<Paint>(|p| {
-                        p.form.saved_as(&path);
-                        p.settings.folder = file::folder_of(&path);
-                    });
-                    show_title();
-                    if let Some(after) = after {
-                        go(after);
-                    }
+            if committed(&path, result, "a picture") {
+                kit::update::<Paint>(|p| {
+                    p.form.saved_as(&path);
+                    p.settings.folder = file::folder_of(&path);
+                });
+                show_title();
+                if let Some(after) = after {
+                    go(after);
                 }
-                Err(why) => refused(&path, why, "a picture"),
             }
         },
     );
     if !started {
         hold(false);
+    }
+}
+
+/// What a save came to (`result`), said when it is not saved: true when the file holds the bytes
+/// (a version another program wrote at the very last moment is kept beside it, and said).
+fn committed(path: &str, result: document::Commit, what: &str) -> bool {
+    let name = Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    match result {
+        document::Commit::Saved(_) => true,
+        document::Commit::SavedBesideAChange { kept, .. } => {
+            message(&format!(
+                "Another program changed the {name} file just as Paint saved it. Your picture is saved under that name, and the other program's version is kept beside it as '{kept}'."
+            ));
+            true
+        }
+        document::Commit::Refused(why) => {
+            refused(path, why, what);
+            false
+        }
+        // Bevel95's own words (PROVISIONAL): Windows' Save As window asked about what was there
+        // while it was open; what came after it closed is never written over.
+        document::Commit::Appeared => {
+            log(&format!("Paint: {what} was not written: another program made a file of the chosen name after Save As closed"));
+            message(&format!("Another program made a file named {name} after you chose that name, so Paint has not written over it.\n\nChoose the name again to decide whether to replace it."));
+            false
+        }
+        document::Commit::Changed => {
+            log(&format!("Paint: {what} was not written: the chosen file changed after Save As closed"));
+            message(&format!("The {name} file was changed by another program after you chose it, so Paint has not written over it.\n\nChoose the name again."));
+            false
+        }
+        document::Commit::Unknown => {
+            log(&format!("Paint: {what} was not written: the chosen file could not be read just now"));
+            message(&cannot_tell_words(path));
+            false
+        }
     }
 }
 

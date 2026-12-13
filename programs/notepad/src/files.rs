@@ -424,7 +424,7 @@ pub fn save(after: Option<After>) {
     match encode(format) {
         // Whether another program changed the file since it was read or saved is checked on the
         // saving thread (the review of 2026-12-02, finding 13: never on the window's thread).
-        Ok(bytes) => write_checked(path, bytes, format, after, stamp),
+        Ok(bytes) => write_checked(path, bytes, format, after, stamp.map_or(How::Plain, How::Expecting)),
         Err(c) => {
             let _ = c;
             message(&format!(
@@ -458,15 +458,19 @@ pub fn save_as(after: Option<After>) {
     // that file is asked on the window's thread of its own, not Notepad's.
     let protected = kit::with::<Notepad, _>(|p| p.form.read_only.and(p.form.path.clone()).map(|own| (own, p.stamp.map(|s| (s.volume, s.index))))).flatten();
     hold(true);
+    // What the chosen name holds right after the window closed (`document::look_at_chosen`): a name
+    // chosen as new is then written only as a new file, an existing one only while it is the
+    // version agreed to (fifth round, item 3).
     let work = move || {
         file_window::save(&ask).map(|path| {
             let same = protected.as_ref().map_or(SameFile::Other, |(own, opened)| may_be_same_file(own, *opened, &path));
-            (path, same)
+            let found = document::look_at_chosen(Path::new(&path));
+            (path, same, found)
         })
     };
     let started = off_thread::run("notepad save window", work, move |chosen| {
         hold(false);
-        let Some((path, same_as_protected)) = chosen else { return };
+        let Some((path, same_as_protected, found)) = chosen else { return };
         // The window's path exactly as it gave it; a name Windows cannot keep is refused.
         if document::bad_name(&path) {
             return message(&bad_name_message(&path));
@@ -481,7 +485,7 @@ pub fn save_as(after: Option<After>) {
         let utf8 = Format { encoding: Encoding::Utf8 { mark: false }, line_end: format.line_end };
         let format = if read_only.is_some() { utf8 } else { format };
         match encode(format) {
-            Ok(bytes) => write(path, bytes, format, after),
+            Ok(bytes) => write_checked(path, bytes, format, after, How::Chosen(found)),
             Err(_) => match encode(utf8) {
                 Ok(bytes) => {
                     // Said, as Save says it (the review's smaller points).
@@ -489,7 +493,7 @@ pub fn save_as(after: Option<After>) {
                         "The text holds characters that {} cannot hold, so Notepad saves it as UTF-8.",
                         format.encoding.name()
                     ));
-                    write(path, bytes, utf8, after)
+                    write_checked(path, bytes, utf8, after, How::Chosen(found))
                 }
                 Err(_) => message("Notepad could not save this text."),
             },
@@ -557,28 +561,36 @@ fn protected_refusal(same: SameFile, path: &str) -> Option<String> {
     }
 }
 
-/// Writes `bytes` to `path` (a temporary name, then put in place); on success the title names it,
-/// the text is unchanged from now on, and `after` follows; on a failure the old file is as it was,
-/// a message says so, and `after` does not follow.
-fn write(path: String, bytes: Vec<u8>, format: Format, after: Option<After>) {
-    write_checked(path, bytes, format, after, None);
+/// What a save expects to find at its name.
+#[derive(Clone, Copy, Debug)]
+enum How {
+    /// Save of a file read or saved before: it must still carry that stamp.
+    Expecting(Stamp),
+    /// Save As: what the name held when the Save As window closed (`document::write_chosen`).
+    Chosen(document::Chosen),
+    /// Save of a file whose stamp could not be noted: written as before.
+    Plain,
 }
 
-/// `write`, and with `expected` the file must still carry that stamp (else nothing is written).
-/// The save goes through `document::write_document_expecting` (an outside review of 2026-12-12,
-/// finding 10): compared under a lock every Bevel95 save of that file takes, right before the
-/// write, and a version another program wrote at the very last moment is kept beside the name.
-/// The text's revision is taken with its bytes (finding 11): only that revision is marked saved,
-/// and what was to follow (New, Open, Exit) follows only when the text did not change meanwhile.
-fn write_checked(path: String, bytes: Vec<u8>, format: Format, after: Option<After>, expected: Option<Stamp>) {
+/// Writes `bytes` to `path` (a temporary name, then put in place) as `how` allows; on success the
+/// title names it, the text is unchanged from now on, and `after` follows; on a failure the old
+/// file is as it was, a message says so, and `after` does not follow. With a stamp the file must
+/// still carry it (else nothing is written): `document::write_document_expecting` (an outside
+/// review of 2026-12-12, finding 10): compared under a lock every Bevel95 save of that file takes,
+/// right before the write, and a version another program wrote at the very last moment is kept
+/// beside the name. The text's revision is taken with its bytes (finding 11): only that revision is
+/// marked saved, and what was to follow (New, Open, Exit) follows only when the text did not change
+/// meanwhile.
+fn write_checked(path: String, bytes: Vec<u8>, format: Format, after: Option<After>, how: How) {
     let Some(revision) = kit::with::<Notepad, _>(|p| p.form.revision()) else { return };
     hold(true);
     let writing = path.clone();
     let started = off_thread::run(
         "notepad save",
-        move || match expected {
-            Some(expected) => document::write_document_expecting(Path::new(&writing), &bytes, expected.identity()),
-            None => match document::write_document(Path::new(&writing), &bytes) {
+        move || match how {
+            How::Expecting(expected) => document::write_document_expecting(Path::new(&writing), &bytes, expected.identity()),
+            How::Chosen(found) => document::write_chosen(Path::new(&writing), &bytes, found),
+            How::Plain => match document::write_document(Path::new(&writing), &bytes) {
                 Ok(()) => document::Commit::Saved(stamp_read_back(&writing)),
                 Err(r) => document::Commit::Refused(r),
             },
@@ -593,9 +605,16 @@ fn write_checked(path: String, bytes: Vec<u8>, format: Format, after: Option<Aft
                     Ok(stamp.map(Stamp::of))
                 }
                 document::Commit::Refused(r) => Err(r),
+                document::Commit::Changed if matches!(how, How::Chosen(_)) => {
+                    log("Notepad: the file chosen in Save As changed on the disk after it was chosen; it was not written over");
+                    return message(&format!("The {path} file was changed by another program after you chose it, so Notepad has not written over it.\n\nUse Save As again to choose."));
+                }
                 document::Commit::Changed => {
                     log("Notepad: the file changed on the disk since it was read; Save did not write over it");
                     return message(&format!("The {path} file has been changed by another program since Notepad read it.\n\nTo keep both, use Save As to save this text under another name."));
+                }
+                document::Commit::Appeared => {
+                    return message(&format!("Another program made a file named {path} after you chose that name, so Notepad has not written over it.\n\nUse Save As again to choose whether to replace it."));
                 }
                 document::Commit::Unknown => {
                     log("Notepad: whether the file changed could not be told before saving; Save did not write over it");
