@@ -305,6 +305,11 @@ pub fn style_came_up(ours: bool) {
         close_process(l.take());
         *l = Some(Look31 { since: std::time::Instant::now(), process: None, started: start, seen: present });
     }
+    // A Program Manager kept from before (this bar started again while it stayed open) asks for
+    // the Notification Area list only when it starts or its look changes: it is taken as asking.
+    if present {
+        crate::notify_group::adopt_running();
+    }
     if !start {
         return;
     }
