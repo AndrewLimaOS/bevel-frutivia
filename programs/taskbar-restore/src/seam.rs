@@ -46,11 +46,12 @@ fn real_local() -> Option<PathBuf> {
     }
 }
 
-/// The restore here against the stand-in taskbar (scratch records only).
-pub fn restore(places: &Places, known: Known) -> (record::Restored, Outcome) {
+/// The restore here against the stand-in taskbar (scratch records only), as `guard` allows (None:
+/// skipped, as in the real watch mode).
+pub fn restore(places: &Places, known: Known, guard: crate::restore::Guard) -> Option<(record::Restored, Outcome)> {
     let pretend = Pretend(Cell::new(AUTOHIDE));
-    let restored = crate::restore::locked(|| record::restore_with(&pretend, places, &|_| {}));
-    (restored, crate::restore::seen_after(restored, &PretendView(&pretend), known))
+    let restored = crate::restore::guarded(guard, || record::restore_with(&pretend, places, &|_| {}))?;
+    Some((restored, crate::restore::seen_after(restored, &PretendView(&pretend), known)))
 }
 
 /// The bar's window class in a trial build's watch mode: the trials' own (`dummybar.ps1` makes a

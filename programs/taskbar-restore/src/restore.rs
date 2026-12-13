@@ -39,12 +39,27 @@ pub const RESTORE_WAIT: Duration = Duration::from_secs(10);
 /// never started again beside it, so no pile of stuck threads).
 static BUSY: AtomicBool = AtomicBool::new(false);
 
+/// How a restore takes the record's lock (the fourth round of the repairs after the outside review
+/// of 2026-12-12, 1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Guard {
+    /// The person's mode (the shortcut): the lock waited for at most `RECORD_WAIT`, then on without
+    /// it, as every restore a person asks for goes on.
+    Person,
+    /// The watch mode: only WITH the lock, and only while no bar holds the place named here, asked
+    /// again under the lock. The watcher was not asked by anyone: a new bar that took the place
+    /// (a Restart, an update) owns the record, and a restore beside its `hide` could leave auto-hide
+    /// on with no record at all.
+    Watch(&'static str),
+}
+
 /// The minimal restore (`decide`, "restore here"), then what is seen; on a thread of its own, waited
 /// for at most `limit` (never more than `RESTORE_WAIT`). None: it did not finish (a window it sent to
-/// is hung), or the one before still runs (then none is started). `strip`: the watch mode's bar's
-/// window (checked at the watcher's start to be the bar's), whose strip of the screen is given back
-/// first (ABM_REMOVE).
-pub fn restore_here(mode: Mode, places: Places, known: Known, strip: Option<usize>, limit: Duration) -> Option<(Restored, Outcome)> {
+/// is hung), the one before still runs (then none is started), or, in the watch mode (`guard`), the
+/// record's lock was not had or a bar holds the place (then nothing of the record or the strip is
+/// touched). `strip`: the watch mode's bar's window (checked at the watcher's start to be the bar's),
+/// whose strip of the screen is given back first (ABM_REMOVE), under the same guard.
+pub fn restore_here(mode: Mode, guard: Guard, places: Places, known: Known, strip: Option<usize>, limit: Duration) -> Option<(Restored, Outcome)> {
     if BUSY.swap(true, Ordering::SeqCst) {
         return None;
     }
@@ -52,34 +67,83 @@ pub fn restore_here(mode: Mode, places: Places, known: Known, strip: Option<usiz
     std::thread::spawn(move || {
         let done = match mode {
             #[cfg(feature = "test-seam")]
-            Mode::StandIn => crate::seam::restore(&places, known),
+            Mode::StandIn => crate::seam::restore(&places, known, guard),
             Mode::Real => {
                 // Windows' taskbar windows are shown FIRST (posted calls: nothing waits), before any
                 // call that waits on the first taskbar window (a review of round 2 of the repairs
                 // after an outside review of 2026-12-12: this ran after the record's calls).
                 show_trays();
-                // The strip given back (ABM_REMOVE waits on the first taskbar window without a
-                // limit) only when that window answered just now.
-                if let Some(window) = strip
-                    && Windows.first_answers()
-                {
-                    let mut abd = appbar_data(window as HWND);
-                    // SAFETY: a correctly sized APPBARDATA; harmless for a window Windows dropped.
-                    unsafe { SHAppBarMessage(ABM_REMOVE, &mut abd) };
-                }
-                let restored = locked(|| record::restore_with(&Windows, &places, &|_| {}));
-                broadcast_taskbar_created();
-                give_back_pointers();
-                (restored, seen_after(restored, &Live, known))
+                let restored = guarded(guard, || {
+                    // The strip given back (ABM_REMOVE waits on the first taskbar window without a
+                    // limit) only when that window answered just now.
+                    if let Some(window) = strip
+                        && Windows.first_answers()
+                    {
+                        let mut abd = appbar_data(window as HWND);
+                        // SAFETY: a correctly sized APPBARDATA; harmless for a window Windows dropped.
+                        unsafe { SHAppBarMessage(ABM_REMOVE, &mut abd) };
+                    }
+                    record::restore_with(&Windows, &places, &|_| {})
+                });
+                // Skipped (the watch mode without the lock, or a bar holds the place): nothing more
+                // either (the pointers and the broadcast belong to that bar now); the watcher looks
+                // again.
+                restored.map(|restored| {
+                    broadcast_taskbar_created();
+                    give_back_pointers();
+                    (restored, seen_after(restored, &Live, known))
+                })
             }
             // (Refused before; a released program has no stand-in.)
             #[allow(unreachable_patterns)]
-            _ => (Restored::Nothing, Outcome::NothingToRestore),
+            _ => Some((Restored::Nothing, Outcome::NothingToRestore)),
         };
         BUSY.store(false, Ordering::SeqCst);
         let _ = tx.send(done);
     });
-    rx.recv_timeout(limit.min(RESTORE_WAIT)).ok()
+    rx.recv_timeout(limit.min(RESTORE_WAIT)).ok().flatten()
+}
+
+/// `f` as `guard` allows (`Guard`): the person's mode under the lock if it comes within
+/// `RECORD_WAIT`, else without it; the watch mode only under the lock and only while no bar holds
+/// its place (None: nothing done).
+pub fn guarded<T>(guard: Guard, f: impl FnOnce() -> T) -> Option<T> {
+    match guard {
+        Guard::Person => Some(locked(f)),
+        Guard::Watch(place) => only_locked(RECORD_LOCK, RECORD_WAIT, || place_held(place), f),
+    }
+}
+
+/// `f` only under the named lock `lock`, waited for at most `wait` (not had: None, nothing done),
+/// and only when `held` (asked UNDER the lock, so a bar's `hide` cannot be in its middle) says no
+/// bar holds the place (held: None, nothing done). Each side then sees the other's finished work or
+/// none of it: a bar's `hide` reads the record only under the same lock.
+pub fn only_locked<T>(lock: &str, wait: Duration, held: impl FnOnce() -> bool, f: impl FnOnce() -> T) -> Option<T> {
+    let h = hold(lock, wait)?;
+    let out = if held() { None } else { Some(f()) };
+    // SAFETY: our own handle to a mutex this thread owns.
+    unsafe {
+        ReleaseMutex(h);
+        CloseHandle(h);
+    }
+    out
+}
+
+/// Whether a bar (of any copy) holds the place `name` now: the named mutex exists (a bar started with
+/// higher rights makes it one this program may not open: held too, as the bar itself reads it).
+pub fn place_held(name: &str) -> bool {
+    use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, GetLastError};
+    use windows_sys::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
+    let name = wide(name);
+    // SAFETY: a null-terminated name; a handle opened is closed at once.
+    unsafe {
+        let held = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, name.as_ptr());
+        if held.is_null() {
+            return GetLastError() == ERROR_ACCESS_DENIED;
+        }
+        CloseHandle(held);
+        true
+    }
 }
 
 pub fn seen_after(restored: Restored, view: &dyn View, known: Known) -> Outcome {
@@ -88,7 +152,7 @@ pub fn seen_after(restored: Restored, view: &dyn View, known: Known) -> Outcome 
 }
 
 /// `f` under the record's lock, waited for at most `RECORD_WAIT` (then without it, as every restore
-/// of Bevel95's goes on).
+/// a person asks for goes on; never the watch mode's way: `guarded`).
 pub fn locked<T>(f: impl FnOnce() -> T) -> T {
     let held = hold(RECORD_LOCK, RECORD_WAIT);
     let out = f();
@@ -367,4 +431,216 @@ fn windows_explorer_exe() -> String {
 
 pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    //! The watch mode's guard (the fourth round of the repairs after the outside review of
+    //! 2026-12-12, 1), on named locks and places of the tests' own (never the real bar's), and a
+    //! stand-in taskbar (never Windows' own).
+    use super::*;
+    use bevel_core::taskbar_record::{HidePlan, find_counted, hide_plan, places_for};
+    use std::sync::atomic::AtomicU32;
+    use std::sync::mpsc::channel;
+    use std::time::Instant;
+
+    /// A lock's and a place's names of this test's own.
+    fn names(what: &str) -> (&'static str, &'static str) {
+        let pid = std::process::id();
+        let lock = Box::leak(format!("Local\\Bevel95 test watch lock {what} {pid}").into_boxed_str());
+        let place = Box::leak(format!("Local\\Bevel95 test watch place {what} {pid}").into_boxed_str());
+        (lock, place)
+    }
+
+    fn release(h: HANDLE) {
+        // SAFETY: a handle `hold` gave this thread.
+        unsafe {
+            ReleaseMutex(h);
+            CloseHandle(h);
+        }
+    }
+
+    /// A taskbar shared by the threads of a test (the seam): takes every change.
+    struct Shared(AtomicU32);
+
+    impl Taskbar for Shared {
+        fn present(&self) -> bool {
+            true
+        }
+        fn stand_in_in_the_way(&self) -> bool {
+            false
+        }
+        fn state(&self) -> u32 {
+            self.0.load(Ordering::SeqCst)
+        }
+        fn set_state(&self, value: u32) {
+            self.0.store(value, Ordering::SeqCst);
+        }
+        fn first_answers(&self) -> bool {
+            true
+        }
+    }
+
+    /// The new bar's `hide`, as platform/win/src/explorer.rs does it: under the lock (waited for at
+    /// most `wait`, else nothing this time), the record read, the state recorded when there is none,
+    /// then (after `slow`: a slow Explorer's probe) auto-hide switched on.
+    fn bar_hide(lock: &str, wait: Duration, taskbar: &Shared, places: &Places, slow: impl FnOnce()) -> bool {
+        let Some(h) = hold(lock, wait) else { return false };
+        match hide_plan(&find_counted(places)) {
+            HidePlan::Recorded => {}
+            HidePlan::Record => std::fs::write(&places.list[0].path, format!("{}\n", taskbar.state())).unwrap(),
+            HidePlan::LeaveAlone => {
+                release(h);
+                return false;
+            }
+        }
+        slow();
+        taskbar.set_state(AUTOHIDE);
+        release(h);
+        true
+    }
+
+    /// The person's original setting (auto-hide off) is lost when auto-hide is on with no record left.
+    fn lost(taskbar: &Shared, places: &Places) -> bool {
+        taskbar.state() & AUTOHIDE != 0 && find_counted(places).is_empty()
+    }
+
+    fn scratch(what: &str) -> (PathBuf, Places) {
+        let base = std::env::temp_dir().join(format!("bevel95-watch-guard-{what}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let installed = base.join("Bevel95");
+        std::fs::create_dir_all(&installed).unwrap();
+        let places = places_for(None, &installed, true);
+        (base, places)
+    }
+
+    #[test]
+    fn the_watcher_does_nothing_while_the_lock_is_held_by_another() {
+        let (lock, place) = names("lock");
+        let (ready, is_ready) = channel();
+        let (stop, stopped) = channel::<()>();
+        let other = std::thread::spawn(move || {
+            let h = hold(lock, Duration::from_secs(1)).expect("free");
+            ready.send(()).unwrap();
+            let _ = stopped.recv();
+            release(h);
+        });
+        is_ready.recv().unwrap();
+        let started = Instant::now();
+        let done = only_locked(lock, Duration::from_millis(200), || place_held(place), || panic!("not done without the lock"));
+        assert_eq!(done, None::<()>, "skipped, never on without the lock");
+        assert!(started.elapsed() >= Duration::from_millis(150), "it waited its limit");
+        stop.send(()).unwrap();
+        other.join().unwrap();
+        assert_eq!(only_locked(lock, Duration::from_secs(1), || place_held(place), || 7), Some(7), "done once the lock is free");
+    }
+
+    #[test]
+    fn the_watcher_does_nothing_while_a_bar_holds_the_place() {
+        let (lock, place) = names("place");
+        assert!(!place_held(place));
+        let bar = hold(place, Duration::ZERO).expect("the place made");
+        assert!(place_held(place));
+        assert_eq!(only_locked(lock, Duration::from_secs(1), || place_held(place), || panic!("not done while a bar holds the place")), None::<()>);
+        // The lock was let go: another thread takes it at once.
+        let other = std::thread::spawn(move || hold(lock, Duration::from_millis(100)).map(release).is_some());
+        assert!(other.join().unwrap(), "the lock is not kept");
+        release(bar);
+        assert!(!place_held(place));
+        assert_eq!(only_locked(lock, Duration::from_secs(1), || place_held(place), || 1), Some(1));
+        // The watch mode's guard asks exactly this, with the real lock's name and wait.
+        let src = include_str!("restore.rs");
+        assert!(src.contains("Guard::Watch(place) => only_locked(RECORD_LOCK, RECORD_WAIT, || place_held(place), f)"));
+        let watch = include_str!("watch.rs");
+        assert!(watch.contains("restore::Guard::Watch(self.place)"));
+        assert_eq!(watch.matches("restore_here(").count(), 1, "every attempt of the watch goes through `attempt`");
+        // The strip's ABM_REMOVE (and its probe) only inside the guard.
+        let here = &src[src.find("pub fn restore_here(").unwrap()..src.find("pub fn guarded<").unwrap()];
+        let (inside, remove) = (here.find("guarded(guard, || {").unwrap(), here.find("SHAppBarMessage(ABM_REMOVE").unwrap());
+        assert!(inside < remove && here.find("Windows.first_answers()").unwrap() > inside);
+    }
+
+    /// The interleaving the guard is for: an old bar's exit kept the record (Explorer slow), its
+    /// watcher retries while a new bar (a Restart, an update) has taken the place and, holding the
+    /// lock, waits on the slow Explorer before it switches auto-hide on. The old way (on without the
+    /// lock after its wait) put the original back and removed the record in the middle: auto-hide on,
+    /// no record. The watch mode's way leaves the record to the new bar; and a watcher that went first
+    /// is seen whole by the new bar's `hide`.
+    #[test]
+    fn the_watcher_and_a_new_bar_never_leave_auto_hide_on_without_a_record() {
+        let short = Duration::from_millis(200);
+        for old_way in [true, false] {
+            let (lock, place) = names(if old_way { "old" } else { "new" });
+            let (base, places) = scratch(if old_way { "old" } else { "new" });
+            std::fs::write(&places.list[0].path, "0\n").unwrap();
+            let taskbar = std::sync::Arc::new(Shared(AtomicU32::new(AUTOHIDE)));
+            // The new bar: its place, then its `hide` under the lock, slow before the switch.
+            let bar_place = hold(place, Duration::ZERO).expect("the place made");
+            let (inside, is_inside) = channel();
+            let (go, gone) = channel::<()>();
+            let (t, p) = (taskbar.clone(), places.clone());
+            let bar = std::thread::spawn(move || {
+                bar_hide(lock, Duration::from_secs(1), &t, &p, || {
+                    inside.send(()).unwrap();
+                    let _ = gone.recv();
+                })
+            });
+            is_inside.recv().unwrap();
+            // The watcher's attempt meanwhile.
+            let restore = || bevel_core::taskbar_record::restore_with(&*taskbar, &places, &|_| {});
+            if old_way {
+                let held = hold(lock, short);
+                assert!(held.is_none());
+                restore();
+            } else {
+                assert_eq!(only_locked(lock, short, || place_held(place), restore), None);
+            }
+            go.send(()).unwrap();
+            assert!(bar.join().unwrap());
+            if old_way {
+                assert!(lost(&taskbar, &places), "the old way: auto-hide on, no record (the fault this guards against)");
+                release(bar_place);
+            } else {
+                assert!(!lost(&taskbar, &places), "the record stays for the new bar's own exit");
+                // Once the bar's hide is done the place is still held: still nothing.
+                assert_eq!(only_locked(lock, short, || place_held(place), restore), None);
+                assert_eq!(std::fs::read_to_string(&places.list[0].path).unwrap(), "0\n");
+                // The new bar's exit puts the person's setting back.
+                release(bar_place);
+                assert_eq!(only_locked(lock, short, || place_held(place), restore), Some(Restored::PutBack));
+                assert_eq!(taskbar.state(), 0);
+            }
+            std::fs::remove_dir_all(base).unwrap();
+        }
+        // The mirror: the watcher went first (no bar held the place under the lock) and restores
+        // slowly; a new bar takes the place meanwhile and its `hide` waits for the lock. It sees the
+        // watcher's work whole: no record, auto-hide off, so it records "off" (the person's own) and
+        // switches auto-hide on with that record.
+        let (lock, place) = names("mirror");
+        let (base, places) = scratch("mirror");
+        std::fs::write(&places.list[0].path, "0\n").unwrap();
+        let taskbar = std::sync::Arc::new(Shared(AtomicU32::new(AUTOHIDE)));
+        let (inside, is_inside) = channel();
+        let (go, gone) = channel::<()>();
+        let (t, p) = (taskbar.clone(), places.clone());
+        let watcher = std::thread::spawn(move || {
+            only_locked(lock, Duration::from_secs(1), || place_held(place), || {
+                inside.send(()).unwrap();
+                let _ = gone.recv();
+                bevel_core::taskbar_record::restore_with(&*t, &p, &|_| {})
+            })
+        });
+        is_inside.recv().unwrap();
+        let bar_place = hold(place, Duration::ZERO).expect("the place made");
+        let (t, p) = (taskbar.clone(), places.clone());
+        let bar = std::thread::spawn(move || bar_hide(lock, Duration::from_secs(10), &t, &p, || {}));
+        std::thread::sleep(Duration::from_millis(100));
+        go.send(()).unwrap();
+        assert_eq!(watcher.join().unwrap(), Some(Restored::PutBack));
+        assert!(bar.join().unwrap());
+        assert!(!lost(&taskbar, &places));
+        assert_eq!(std::fs::read_to_string(&places.list[0].path).unwrap(), "0\n", "the person's own, recorded by the new bar");
+        release(bar_place);
+        std::fs::remove_dir_all(base).unwrap();
+    }
 }

@@ -135,7 +135,7 @@ fn main() {
         return;
     }
     let known = Known { own_autohide: installed.join(record::SEEN_FILE).is_file() };
-    let outcome = restore::restore_here(mode, places, known, None, restore::RESTORE_WAIT).map(|(_, outcome)| outcome);
+    let outcome = restore::restore_here(mode, restore::Guard::Person, places, known, None, restore::RESTORE_WAIT).map(|(_, outcome)| outcome);
     let tell = decide::tell_after(outcome);
     if tell && real {
         let (text, title) = (wide(decide::COULD_NOT), wide(bevel_core::about::NAME));

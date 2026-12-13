@@ -21,7 +21,7 @@ use bevel_core::taskbar_report::Known;
 use bevel_core::taskbar_watch::Watch;
 
 use crate::decide::{self, Ended, Mode, Stayed, Waited, Watched, Watching};
-use crate::restore::{self, wide};
+use crate::restore::{self, place_held, wide};
 
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, HWND, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows_sys::Win32::System::Threading::{
@@ -51,10 +51,11 @@ impl Restoring<'_> {
         record::find_counted(&self.places()).is_empty() && (self.mode != Mode::Real || restore::taskbar_shows())
     }
 
-    /// One bounded attempt (none while one still runs).
+    /// One bounded attempt (none while one still runs), only under the record's lock and only while
+    /// no bar holds the place (`restore::Guard::Watch`: else skipped, None, and looked at again).
     fn attempt(&self, strip: Option<usize>, until: Instant) -> Option<(bevel_core::taskbar_record::Restored, bevel_core::taskbar_report::Outcome)> {
         let left = until.saturating_duration_since(Instant::now());
-        restore::restore_here(self.mode, self.places(), self.known, strip, left)
+        restore::restore_here(self.mode, restore::Guard::Watch(self.place), self.places(), self.known, strip, left)
     }
 }
 
@@ -212,23 +213,6 @@ fn place_name(mode: Mode) -> &'static str {
         #[cfg(feature = "test-seam")]
         Mode::StandIn => crate::seam::TRIAL_PLACE,
         _ => record::PLACE_NAME,
-    }
-}
-
-/// Whether a bar (of any copy) holds the place `name` now: the named mutex exists (a bar started with
-/// higher rights makes it one this program may not open: held too, as the bar itself reads it).
-fn place_held(name: &str) -> bool {
-    use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
-    use windows_sys::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
-    let name = wide(name);
-    // SAFETY: a null-terminated name; a handle opened is closed at once.
-    unsafe {
-        let held = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, name.as_ptr());
-        if held.is_null() {
-            return GetLastError() == ERROR_ACCESS_DENIED;
-        }
-        CloseHandle(held);
-        true
     }
 }
 
