@@ -340,6 +340,9 @@ enum StartedBy {
     LookChange,
 }
 
+/// How the reader of a tab brought to the front is started: by the person (`switch_tab`).
+const TAB_BROUGHT_FORWARD: StartedBy = StartedBy::Person;
+
 /// Whether a reader tells that its drive cannot be read: once, and only when the person's own
 /// doing started it (finding 1 of the review of 2026-11-23: a look change asked again).
 struct Unreadable {
@@ -1771,7 +1774,7 @@ fn bin_told(hwnd: HWND, outcome: recycle::Outcome, verb: bevel_core::folder::bin
     let message = match outcome {
         Outcome::Gone { asked, found } => {
             log(&format!("Recycle Bin: {verb:?} refused: {} of {asked} item(s) went elsewhere meanwhile", asked - found));
-            kit::scope::<FolderHost, _>(hwnd, || restart_reader(hwnd));
+            kit::scope::<FolderHost, _>(hwnd, || restart_reader(hwnd, StartedBy::LookChange));
             Some(bin::gone_message(era, asked - found, verb))
         }
         Outcome::Failed(hr) if hr < 0 => Some(match verb {
@@ -1863,7 +1866,7 @@ fn ask_empty_of(hwnd: HWND, items: Vec<(String, String)>, by_keyboard: bool) {
                     if let recycle::EmptyAnswer::Changed(now) = answer
                         && kit::windows::<FolderHost>().contains(&hwnd)
                     {
-                        kit::scope::<FolderHost, _>(hwnd, || restart_reader(hwnd));
+                        kit::scope::<FolderHost, _>(hwnd, || restart_reader(hwnd, StartedBy::LookChange));
                         ask_empty_of(hwnd, now, false);
                     }
                 },
@@ -4991,7 +4994,7 @@ fn new_tab(hwnd: HWND, shows: Shows) {
     let same = kit::with::<FolderHost, _>(|h| h.shows == shows).unwrap_or(false);
     if same {
         // The same place: a reader of its own (the one copied was stopped).
-        restart_reader(hwnd);
+        restart_reader(hwnd, StartedBy::LookChange);
     } else {
         IN_NEW_TAB.with(|t| t.set(true));
         navigate(hwnd, Some(shows.clone()), Go::New);
@@ -5014,8 +5017,10 @@ fn new_tab(hwnd: HWND, shows: Shows) {
 }
 
 /// A new window id and a reader for the place the tab in front shows (it came to the front),
-/// the title bar, the task button's picture and the tree following it.
-fn restart_reader(hwnd: HWND) {
+/// the title bar, the task button's picture and the tree following it. `by`: a tab the person
+/// brought to the front is their own doing (a drive that cannot be read says so, or Windows' unlock
+/// window comes); a reading again after a command or for a copied tab is not (said once already).
+fn restart_reader(hwnd: HWND, by: StartedBy) {
     let Some((era, _)) = the_look() else { return };
     let started = kit::with::<FolderHost, _>(|h| {
         let id = NEXT_ID.with(|n| n.replace(n.get() + 1));
@@ -5046,7 +5051,7 @@ fn restart_reader(hwnd: HWND) {
     unsafe { SetWindowTextW(hwnd, text.as_ptr()) };
     kit::set_program_icons::<FolderHost>(&icon, &icon);
     kit::update::<FolderHost>(|_| {});
-    start_reader(id, shows.clone(), era, stop, HUB.with(Cell::get), StartedBy::LookChange);
+    start_reader(id, shows.clone(), era, stop, HUB.with(Cell::get), by);
     // Its place's facts read again too: a reading that came while it was behind was dropped
     // (its id was another; the early review's finding 4). One reading out per tab and place.
     let tab = kit::with::<FolderHost, _>(|h| h.tab).unwrap_or(0);
@@ -5090,7 +5095,10 @@ fn switch_tab(hwnd: HWND, tab: u64) {
     .unwrap_or(false);
     if switched {
         front_changes(hwnd);
-        restart_reader(hwnd);
+        // The person's own doing: a drive that cannot be read (its earlier answer dropped while
+        // the tab was behind) is said again in this tab (an outside review of 2026-12-12, finding
+        // 30: classed as a look change, the tab came back empty without Retry or unlock).
+        restart_reader(hwnd, TAB_BROUGHT_FORWARD);
     }
 }
 
@@ -7284,6 +7292,13 @@ mod tests {
         assert!(!again.tell());
         // Refresh afterwards is the person's doing again.
         assert!(Unreadable::new(StartedBy::Person).tell());
+        // A tab brought back to the front (its earlier answer dropped while it was behind) tells
+        // it again (an outside review of 2026-12-12, finding 30), and `switch_tab` starts its reader
+        // so (read in the source: a tab needs a window).
+        assert!(Unreadable::new(super::TAB_BROUGHT_FORWARD).tell());
+        let source = include_str!("main.rs");
+        let switch = source.split("fn switch_tab(").nth(1).and_then(|s| s.split("\n}\n").next()).unwrap();
+        assert!(switch.contains("restart_reader(hwnd, TAB_BROUGHT_FORWARD)"));
     }
 
     /// The look changed, then Refresh: what each earlier reader of the window still delivers (a
