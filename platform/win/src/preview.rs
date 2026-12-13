@@ -84,10 +84,11 @@ struct Open {
     /// A window of the button closed or opened: where the previews were, the index there of each
     /// window now (None: new), and when (`preview::regroup`).
     regroup: Option<(Layout, Vec<Option<usize>>, Instant)>,
-    /// The entry under the pointer and whether on its close button; where the left button went
-    /// down (held).
+    /// The entry under the pointer and whether on its close button, as painted; the window whose
+    /// entry the left button went down on, and whether on its close button (held: by the window
+    /// itself, never by its place in the row).
     under: Option<(usize, bool)>,
-    held: Option<(usize, bool)>,
+    held: Option<(HWND, bool)>,
     /// The pointer is on the previews' button, on the previews; WM_MOUSELEAVE armed.
     on_button: bool,
     on_previews: bool,
@@ -589,10 +590,17 @@ impl Open {
     /// The pointer as the previews show it: the entry it is on (while the button is held, the one
     /// it went down on, pressed while the pointer is still on that part).
     fn pointer(&self) -> Pointer {
-        match self.held {
-            Some((entry, on_close)) => Pointer { entry: Some(entry), on_close, down: self.under == self.held },
+        let held = self.held.and_then(|(w, on_close)| Some((self.windows.iter().position(|&x| x == w)?, on_close)));
+        match held {
+            Some((entry, on_close)) => Pointer { entry: Some(entry), on_close, down: self.under == held },
             None => Pointer { entry: self.under.map(|u| u.0), on_close: self.under.is_some_and(|u| u.1), down: false },
         }
+    }
+
+    /// The entry painted at (x, y) of the window, and its close button only while it is drawn
+    /// (`preview::target_at`; not while the previews slide from another button's).
+    fn target_at(&self, x: i32, y: i32) -> Option<(usize, bool)> {
+        preview::target_at(&self.now().0, self.slide.is_none(), x, y)
     }
 }
 
@@ -603,7 +611,7 @@ fn pointer_at(hwnd: HWND, at: Option<(i32, i32)>) {
         let o = s.open.as_mut()?;
         o.on_previews = at.is_some();
         let before = o.pointer();
-        o.under = at.and_then(|(x, y)| preview::entry_at(&o.layout, x, y));
+        o.under = at.and_then(|(x, y)| o.target_at(x, y));
         // Not while they slide: the entries move under the pointer.
         let window = o.under.filter(|_| o.slide.is_none()).map(|u| o.windows[u.0]);
         Some((o.pointer() != before, window))
@@ -618,17 +626,22 @@ fn pointer_at(hwnd: HWND, at: Option<(i32, i32)>) {
     }
 }
 
-/// The left button went down (true) or up on the previews.
-fn button(hwnd: HWND, down: bool) {
+/// The left button went down (true) or up on the previews at (x, y): each event finds what is
+/// painted under it then (an outside review of 2026-12-12, finding 25: both reused the hover of the
+/// last move, against the final places); the press keeps the window itself, and the release acts on
+/// it only when the same window's same part is under the pointer.
+fn button(hwnd: HWND, down: bool, x: i32, y: i32) {
     let act = STATE.with(|s| {
         let mut s = s.borrow_mut();
         let o = s.open.as_mut()?;
+        o.under = o.target_at(x, y);
         if down {
-            o.held = o.under;
+            o.held = o.under.map(|(i, on_close)| (o.windows[i], on_close));
             return None;
         }
         let held = o.held.take()?;
-        (o.under == Some(held)).then(|| (o.windows[held.0], held.1))
+        let under = o.under.map(|(i, on_close)| (o.windows[i], on_close));
+        (under == Some(held)).then_some(held)
     });
     // SAFETY: our own window's capture.
     unsafe {
@@ -796,11 +809,13 @@ pub unsafe extern "system" fn preview_proc(hwnd: HWND, msg: u32, wparam: WPARAM,
             return 0;
         }
         WM_LBUTTONDOWN => {
-            button(hwnd, true);
+            let (x, y) = point(lparam);
+            button(hwnd, true, x, y);
             return 0;
         }
         WM_LBUTTONUP => {
-            button(hwnd, false);
+            let (x, y) = point(lparam);
+            button(hwnd, false, x, y);
             return 0;
         }
         WM_CAPTURECHANGED => {

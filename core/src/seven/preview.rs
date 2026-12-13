@@ -299,6 +299,15 @@ pub fn entry_at(l: &Layout, x: i32, y: i32) -> Option<(usize, bool)> {
     l.entries.iter().position(|e| e.entry.contains(x, y)).map(|i| (i, l.entries[i].close.contains(x, y)))
 }
 
+/// What a press or release at (x, y) acts on: the entry as it is painted now (`now`: mid-slide or
+/// mid-regroup the window and its entries stand between two places), and its close button only
+/// while that button is drawn (`close_drawn`: not while the previews slide from another button's,
+/// when no entry lights). An outside review of 2026-12-12, finding 25: the final places were hit
+/// while the moving ones were painted, and an invisible close button could ask a window to close.
+pub fn target_at(now: &Layout, close_drawn: bool, x: i32, y: i32) -> Option<(usize, bool)> {
+    entry_at(now, x, y).map(|(i, on_close)| (i, on_close && close_drawn))
+}
+
 /// The previews' see-through share (of 255) `ms` after they began to show: about 120 ms, quick
 /// then slow (the VM's films at 150%, 24 ms a frame: .47 .70 .87 .97 1).
 pub fn fade_in(ms: u32) -> u8 {
@@ -508,6 +517,31 @@ mod tests {
         // Slow, quick then slow over 280 ms: the films' .22-.36 at 100-120 ms, .65-.84 at 190-200.
         assert_eq!((regrouped(0.0), regrouped(REGROUP_MS), regrouped(1000.0)), (0.0, 1.0, 1.0));
         assert!((0.22..0.4).contains(&regrouped(110.0)) && (0.65..0.85).contains(&regrouped(195.0)) && regrouped(265.0) > 0.97);
+    }
+
+    /// Close A in a row A, B, C, then press and release on B where it is painted while the row
+    /// closes up (an outside review of 2026-12-12, finding 25): the entry painted there is B (index
+    /// 0 among the windows now), never the one the final places put there; and no close button acts
+    /// while none is drawn.
+    #[test]
+    fn a_click_acts_on_the_entry_painted_where_it_landed() {
+        let button = Rect::new(440, 1040, 62, 40);
+        let three = layout(Dpi::P100, &[(584, 362); 3], button, 1040, screen()).unwrap();
+        let two = layout(Dpi::P100, &[(584, 362); 2], button, 1040, screen()).unwrap();
+        // A (0) closed: B and C were 1 and 2.
+        let now = regroup(&three, &two, &[Some(1), Some(2)], 0.0);
+        // The middle of B as painted, in the window's pixels.
+        let b = now.entries[0].picture;
+        let (x, y) = (b.x + b.w / 2, b.y + b.h / 2);
+        // The window now stands where it was painted (`now.window`): the pointer is relative to it.
+        assert_eq!(target_at(&now, true, x, y), Some((0, false)), "B, as painted");
+        // The old way: the same point of the window against the final layout.
+        assert_ne!(entry_at(&two, x, y).map(|e| e.0), Some(0), "the final places put another entry (or none) there");
+        // A close button not drawn does not act; drawn, it does.
+        let c = now.entries[0].close;
+        let (cx, cy) = (c.x + c.w / 2, c.y + c.h / 2);
+        assert_eq!(target_at(&now, false, cx, cy), Some((0, false)));
+        assert_eq!(target_at(&now, true, cx, cy), Some((0, true)));
     }
 
     #[test]
