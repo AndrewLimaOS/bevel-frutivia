@@ -456,11 +456,11 @@ pub fn save_as(after: Option<After>) {
     let Some(ask) = ask("Save As", &name.unwrap_or_else(|| "*.txt".into()), Some("txt")) else { return };
     // A read-only file's own file, which Save As never writes over: whether the chosen file may be
     // that file is asked on the window's thread of its own, not Notepad's.
-    let protected = kit::with::<Notepad, _>(|p| p.form.read_only.and(p.form.path.clone())).flatten();
+    let protected = kit::with::<Notepad, _>(|p| p.form.read_only.and(p.form.path.clone()).map(|own| (own, p.stamp.map(|s| (s.volume, s.index))))).flatten();
     hold(true);
     let work = move || {
         file_window::save(&ask).map(|path| {
-            let same = protected.as_deref().map_or(SameFile::Other, |own| may_be_same_file(own, &path));
+            let same = protected.as_ref().map_or(SameFile::Other, |(own, opened)| may_be_same_file(own, *opened, &path));
             (path, same)
         })
     };
@@ -505,15 +505,32 @@ pub fn save_as(after: Option<After>) {
 /// mapped drive: their volume and file number), or a file whose identity cannot be read to tell
 /// (an outside review of 2026-12-12, finding 12: only the spelling was compared). A chosen file
 /// that does not exist is never the own one.
-fn may_be_same_file(own: &str, chosen: &str) -> SameFile {
+///
+/// `opened` is the own file's volume and number as taken from the handle that READ it (the
+/// window's stamp): the file is compared by that, wherever it is now. Before, the own file's
+/// identity was read again by its path at Save As, so a file another program had renamed or moved
+/// meanwhile had "no original" and its new name could be written over (an outside review of
+/// 2026-12-12, fifth round, item 2). Only when the opening could not note an identity is the path
+/// asked again, as before.
+fn may_be_same_file(own: &str, opened: Option<(u32, u64)>, chosen: &str) -> SameFile {
     if bevel_core::text::same_name(own, chosen) {
         return SameFile::Same;
     }
-    match (document::identity(Path::new(own)), document::identity(Path::new(chosen))) {
+    let chosen_identity = document::identity(Path::new(chosen));
+    if let Some(opened) = opened {
+        return match chosen_identity {
+            Some(b) if (b.volume, b.index) == opened => SameFile::Same,
+            Some(_) => SameFile::Other,
+            None if !Path::new(chosen).exists() => SameFile::Other,
+            None => SameFile::CannotTell,
+        };
+    }
+    match (document::identity(Path::new(own)), chosen_identity) {
         (Some(a), Some(b)) if (a.volume, a.index) == (b.volume, b.index) => SameFile::Same,
         (Some(_), Some(_)) => SameFile::Other,
         (_, None) if !Path::new(chosen).exists() => SameFile::Other,
-        (None, Some(_)) if !Path::new(own).exists() => SameFile::Other,
+        // The own file gone from its path (renamed or moved) with nothing noted at the opening:
+        // the chosen file may be it under its new name.
         _ => SameFile::CannotTell,
     }
 }
@@ -721,20 +738,57 @@ mod tests {
         let own_s = s(own.clone());
         let spelled = format!("{}\\sub\\..\\own.text", dir.display());
         assert!(!bevel_core::text::same_name(&own_s, &spelled), "the names differ");
-        assert_eq!(may_be_same_file(&own_s, &spelled), SameFile::Same, "the same file by another spelling");
-        assert_eq!(may_be_same_file(&own_s, &own_s), SameFile::Same);
-        assert_eq!(may_be_same_file(&own_s, &s(other.clone())), SameFile::Other, "another file");
-        assert_eq!(may_be_same_file(&own_s, &s(dir.join("new.text"))), SameFile::Other, "a new file");
+        // As the window has it: the stamp taken by the reading (none here: the path is asked).
+        assert_eq!(may_be_same_file(&own_s, None, &spelled), SameFile::Same, "the same file by another spelling");
+        assert_eq!(may_be_same_file(&own_s, None, &own_s), SameFile::Same);
+        assert_eq!(may_be_same_file(&own_s, None, &s(other.clone())), SameFile::Other, "another file");
+        assert_eq!(may_be_same_file(&own_s, None, &s(dir.join("new.text"))), SameFile::Other, "a new file");
         // Held by another program: not known, and said so, not "opened read-only" (a review of
         // round 1 of the repairs after an outside review of 2026-12-12).
         {
             use std::os::windows::fs::OpenOptionsExt;
             let _h = std::fs::OpenOptions::new().read(true).share_mode(0).open(&other).unwrap();
-            assert_eq!(may_be_same_file(&own_s, &s(other.clone())), SameFile::CannotTell);
+            assert_eq!(may_be_same_file(&own_s, None, &s(other.clone())), SameFile::CannotTell);
             let words = protected_refusal(SameFile::CannotTell, "C:\\x\\other.text").unwrap();
             assert!(words.contains("cannot read") && !words.contains("was opened read-only, so"));
         }
         assert_eq!(protected_refusal(SameFile::Other, "x"), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The fifth round's item 2: a file opened read-only is renamed, and then moved, by another
+    /// program while Notepad shows it; Save As to its new name is still refused. The file is read
+    /// by Notepad's own reading (`read_file`, which takes the stamp from its handle, as File > Open
+    /// does), then renamed on the disk; Save As's check goes by that stamp. Before, the check read
+    /// the identity again by the old path, found nothing there and allowed the overwrite.
+    #[test]
+    fn a_read_only_file_renamed_meanwhile_is_still_not_saved_over() {
+        let dir = std::env::temp_dir().join("bevel95-notepad-renamed-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("elsewhere")).unwrap();
+        let s = |p: &std::path::Path| p.to_string_lossy().into_owned();
+        let own = dir.join("own.text");
+        // A NUL byte: decoding cannot give it back, so the file opens read-only.
+        std::fs::write(&own, b"text\0more").unwrap();
+        let (decoded, stamp) = read_file(&s(&own), &Ansi::cp1252()).unwrap_or_else(|_| panic!("read"));
+        assert!(decoded.unfaithful.is_some(), "opened read-only");
+        let opened = stamp.map(|st| (st.volume, st.index));
+        assert!(opened.is_some(), "the reading noted the file's identity");
+        let renamed = dir.join("renamed.text");
+        std::fs::rename(&own, &renamed).unwrap();
+        assert_eq!(may_be_same_file(&s(&own), opened, &s(&renamed)), SameFile::Same, "renamed: still the protected file");
+        let moved = dir.join("elsewhere").join("moved.text");
+        std::fs::rename(&renamed, &moved).unwrap();
+        assert_eq!(may_be_same_file(&s(&own), opened, &s(&moved)), SameFile::Same, "moved: still the protected file");
+        assert!(protected_refusal(SameFile::Same, &s(&moved)).is_some(), "Save As refuses it");
+        // The old path itself is free now: a new file there is another file.
+        assert_eq!(may_be_same_file(&s(&own), opened, &s(&own)), SameFile::Same, "the old name is still refused by its spelling");
+        let other = dir.join("other.text");
+        std::fs::write(&other, b"x").unwrap();
+        assert_eq!(may_be_same_file(&s(&own), opened, &s(&other)), SameFile::Other, "another file may be replaced");
+        assert_eq!(may_be_same_file(&s(&own), opened, &s(&dir.join("new.text"))), SameFile::Other, "a new name");
+        // Without a stamp and with the original gone from its path: not told, so refused.
+        assert_eq!(may_be_same_file(&s(&own), None, &s(&moved)), SameFile::CannotTell);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
