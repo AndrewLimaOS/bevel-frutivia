@@ -1850,6 +1850,11 @@ impl FolderWindow {
         let r = self.rows_area();
         self.view.set_area(Rect::new(r.x - self.scroll.0, r.y - self.scroll.1, r.w, r.h));
         self.scroll_to(self.scroll);
+        // That second placing reflowed into other rows (a size just where a scroll bar comes or
+        // goes): the scrolling is kept in range of what it placed too.
+        if self.view.viewport != r {
+            self.scroll_to(self.scroll);
+        }
         // The focus frame's dots keep to the list view's own corner (Explorer's list beside the
         // tree starts at an odd x: `win95-truecolor-tree-large`).
         let inside = self.inside();
@@ -3841,6 +3846,54 @@ mod tests {
         assert_eq!(w.rows_area(), w.shown());
         check(&w);
     }
+
+    /// A window resized to just where a scroll bar comes or goes reflows twice in `fit`: the
+    /// scrolling is kept in range of the second reflow too, so no paint shows a place past the
+    /// end, and the rows shown are the painter's. Tiles at every width across their columns'
+    /// changes (the vertical bar coming and going among them), List at every height across its
+    /// rows' changes (the horizontal bar likewise), each from a window scrolled to its end.
+    #[test]
+    fn a_resize_where_the_scroll_bar_comes_or_goes_keeps_the_scrolling_in_range() {
+        let check = |w: &FolderWindow, what: &str| {
+            let fresh = w.clone();
+            fresh.tiles.set(None);
+            let g = fresh.geometry();
+            assert!(w.scroll.0 <= g.limit.0 && w.scroll.1 <= g.limit.1, "{what}: scroll {:?} past {:?}", w.scroll, g.limit);
+            assert_eq!(w.view.viewport, g.rows, "{what}");
+            g.bars
+        };
+        let mut bars_changed = [false; 2];
+        for n in [12, 31, 64] {
+            let mut tiles = tile_window();
+            tiles.set_items(items(n));
+            for start in [(840, 430), (200, 430)] {
+                for width in 200..840 {
+                    let mut w = tiles.clone();
+                    w.resize(start, false);
+                    w.scroll_to((i32::MAX, i32::MAX));
+                    let before = w.bars();
+                    w.resize((width, 430), false);
+                    let after = check(&w, &format!("Tiles, {n} items, from {start:?} to width {width}"));
+                    bars_changed[0] |= before.0 != after.0.is_some();
+                }
+            }
+            let mut list = window(n, (300, 200));
+            list.set_view_mode(ViewMode::List);
+            for start in [(300, 400), (300, 40)] {
+                for height in 40..400 {
+                    let mut w = list.clone();
+                    w.resize(start, false);
+                    w.scroll_to((i32::MAX, i32::MAX));
+                    let before = w.bars();
+                    w.resize((300, height), false);
+                    let after = check(&w, &format!("List, {n} items, from {start:?} to height {height}"));
+                    bars_changed[1] |= before.1 != after.1.is_some();
+                }
+            }
+        }
+        assert_eq!(bars_changed, [true, true], "the sizes cross where the scroll bars come and go");
+    }
+
 
     /// The pixels where two pictures of the same size differ.
     fn differing(a: &Framebuffer, b: &Framebuffer) -> Vec<(i32, i32)> {
