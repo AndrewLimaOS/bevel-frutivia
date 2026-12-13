@@ -4059,6 +4059,11 @@ pub fn apply_properties(values: bevel_core::properties::Values, style_chosen: bo
     if with_app(|app| std::mem::replace(&mut app.xp_upscaled, up) != up).unwrap_or(false) {
         save_setting("xp_drawn", if up { "upscaled" } else { "exact" });
         log(&format!("XP above size 1: {}", if up { "upscaled" } else { "exact" }));
+        // The bar's own pictures read the drawing way from `luna` too (its task buttons'), and the
+        // open programs follow it as they follow the look: they read settings.txt again (an outside
+        // review of 2026-12-12, finding 38: they kept the old way until they were started again).
+        bevel_core::luna::set_upscaled(up);
+        kit::tell_programs_look_changed();
         // SAFETY: our own window.
         unsafe { InvalidateRect(bar, null(), 0) };
     }
@@ -7145,6 +7150,20 @@ mod tests {
         assert!(release.contains("click_task(bar, index, seen)"), "the snapshot goes to the click");
         let click_body = source.split("fn click_task(").nth(1).and_then(|s| s.split("\n}\n").next()).unwrap();
         assert!(!click_body.contains("press_front"), "the click never reads what the capture's end may have cleared");
+    }
+
+    /// An outside review of 2026-12-12, finding 38: switching only XP's drawing way (upscaled or
+    /// exact) changes the bar's own flag (`luna`, which its task pictures read) and tells the open
+    /// programs, which read settings.txt again as at a change of look (`look::load` sets their
+    /// flag). Read in the source: the bar and the programs need a desktop.
+    #[test]
+    fn xps_drawing_way_reaches_the_bars_pictures_and_the_open_programs() {
+        let source = include_str!("bar.rs");
+        let branch = source.split("save_setting(\"xp_drawn\"").nth(1).and_then(|s| s.split("InvalidateRect").next()).unwrap();
+        assert!(branch.contains("bevel_core::luna::set_upscaled(up)"), "the bar's own flag");
+        assert!(branch.contains("kit::tell_programs_look_changed()"), "the open programs follow");
+        let look = include_str!("../../winkit/src/look.rs");
+        assert!(look.contains("bevel_core::luna::set_upscaled(settings.xp_upscaled)"), "a program's look sets it from settings.txt");
     }
 
     /// `check_place`'s readings become the rule's facts unchanged, Explorer's answer and setting
