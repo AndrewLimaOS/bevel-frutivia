@@ -482,21 +482,22 @@ fn install_panic_hook() {
         if on_main_thread {
             // Shown first; the strip asked back only of a first taskbar window that answers (the
             // core's order, `taskbar_record::give_back`).
+            // The ABM_REMOVE is sent straight after that proof (`remove_proven`: no second probe).
             bevel_core::taskbar_record::give_back(
                 explorer::show_trays,
                 || {},
                 || bar != 0 && explorer::first_window_answers(),
-                || {
-                    appbar::remove(bar as HWND);
-                },
-                || {},
+                || appbar::remove_proven(bar as HWND),
+                || strip_not_asked_back(bar),
                 explorer::restore,
             );
         } else {
             explorer::show_trays();
             let given_back = bevel_winkit::panic::within(GIVE_BACK_WAIT, move || {
                 if bar != 0 && explorer::first_window_answers() {
-                    appbar::remove(bar as HWND);
+                    appbar::remove_proven(bar as HWND);
+                } else {
+                    strip_not_asked_back(bar);
                 }
                 explorer::restore();
             });
@@ -517,6 +518,14 @@ fn install_panic_hook() {
         // above first (decisions.md, "When Bevel95 cannot start").
         start_failure::panic_before_shown(on_main_thread, bevel_core::start_failure::Taskbar::GivenBack);
     });
+}
+
+/// The panic hook's line when the strip was not asked back (a bar window there, Windows' taskbar not
+/// answering in time): nothing asks it again; the appbar goes with the bar's window.
+fn strip_not_asked_back(bar: usize) {
+    if bar != 0 {
+        log::log("the panic hook: Windows' taskbar did not answer in time; its strip is not asked for back (it follows the bar's window)");
+    }
 }
 
 /// How long the panic hook on a worker thread waits for the taskbar's setting to be given back.

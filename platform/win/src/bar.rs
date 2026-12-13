@@ -6177,15 +6177,14 @@ fn on_destroy(bar: HWND) {
     // Windows' taskbar is asked to show FIRST (posted calls: nothing waits), before any call that
     // waits on Explorer (a review of round 2 of the repairs after an outside review of 2026-12-12).
     // The strip is given back only by a taskbar that answers (ABM_REMOVE waits on it without a
-    // limit); one that does not drops the appbar of this window when the window goes. The order is
-    // the core's (`taskbar_record::give_back`), tested by behaviour.
+    // limit), sent straight after that proof (`remove_proven`); one that does not drops the appbar of
+    // this window when the window goes. The order is the core's (`taskbar_record::give_back`), tested
+    // by behaviour.
     let restored = bevel_core::taskbar_record::give_back(
         explorer::show_trays,
         tray::stop,
         explorer::first_window_answers,
-        || {
-            appbar::remove(bar);
-        },
+        || appbar::remove_proven(bar),
         || log("bar closing: Windows' taskbar did not answer in time; its strip is not asked for back (it follows the bar's window)"),
         explorer::restore,
     );

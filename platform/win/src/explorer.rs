@@ -1179,8 +1179,16 @@ mod tests {
         let main = include_str!("main.rs");
         let hook = body_of(main, "fn install_panic_hook(");
         assert!(hook.contains("taskbar_record::give_back("));
-        assert!(include_str!("start_failure.rs").contains("taskbar_record::give_back("));
+        let failure = include_str!("start_failure.rs");
+        assert!(failure.contains("taskbar_record::give_back("));
         assert_eq!(RESTORE_WAITS.other, std::time::Duration::from_secs(5));
+        // The sixth round, item 2: after the proof, the strip is asked back straight away
+        // (`appbar::remove_proven`, tested by behaviour in appbar.rs), never through a second probe.
+        let give_back = body_of(failure, "fn give_back(");
+        for (path, body, uses) in [("the bar's end", end, 1), ("the panic hook", hook, 2), ("could not start", give_back, 1)] {
+            assert_eq!(body.matches("appbar::remove_proven(").count(), uses, "{path}");
+            assert!(!body.contains("appbar::remove("), "{path}: a second probe");
+        }
     }
 
     /// The session's end (the fourth round of the repairs after the outside review of 2026-12-12,

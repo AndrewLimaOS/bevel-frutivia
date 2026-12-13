@@ -74,10 +74,11 @@ fn send(message: u32, abd: &mut APPBARDATA, what: &str, owes: bool) -> Option<us
         if owes {
             OWED.store(true, Ordering::SeqCst);
         }
+        // True on every path that comes here: an owed call is asked again by the bar's tick while it
+        // runs (`bar::settle_owed`); the give-back paths at the end never come here (`remove_proven`).
         if !SKIP_SAID.swap(true, Ordering::SeqCst) {
-            crate::log::log(&format!(
-                "appbar: Windows' taskbar did not answer at once; {what} is not asked of it now (it is asked again once it answers)"
-            ));
+            let again = if owes { "it is asked again once it answers" } else { "the next move tells it" };
+            crate::log::log(&format!("appbar: Windows' taskbar did not answer in time; {what} is not asked of it now ({again})"));
         }
         return None;
     }
@@ -98,6 +99,17 @@ pub fn register(hwnd: HWND, callback: u32) -> bool {
 pub fn remove(hwnd: HWND) -> bool {
     let mut abd = data(hwnd);
     send(ABM_REMOVE, &mut abd, "giving the bar's strip back", true).is_some()
+}
+
+/// Gives the reserved space back right after the CALLER proved the first taskbar window answers (the
+/// give-back's `answers`: `explorer::first_window_answers`, 5 s for Explorer): no probe of its own.
+/// The bar's end, the could-not-start box and the panic hook use it (the sixth round, item 2: a
+/// second, 200 ms probe right after `show_trays` had made Explorer busy skipped ABM_REMOVE at Exit,
+/// with nothing left to ask it again).
+pub fn remove_proven(hwnd: HWND) {
+    let mut abd = data(hwnd);
+    let shell = SHELL.with(std::cell::Cell::get);
+    let _ = (shell.send)(ABM_REMOVE, &mut abd);
 }
 
 /// Reserves a strip `height` pixels tall along the bottom of `monitor` and returns where the
@@ -210,6 +222,25 @@ mod tests {
         // The sixth round, item 1: every call but the move's proven with the restore's waits.
         let waits = WAITS.with(|w| std::mem::take(&mut *w.borrow_mut()));
         assert_eq!(waits, [RESTORE_WAITS, RESTORE_WAITS, RESTORE_WAITS, RESTORE_WAITS, LOOK_WAITS]);
+        SHELL.with(|s| s.set(Shell { answers: windows_answers, send: windows_send }));
+    }
+
+    /// The sixth round, item 2: at the give-back the caller has just proven the taskbar (5 s for
+    /// Explorer); `remove_proven` sends ABM_REMOVE straight away and asks no probe of its own, so a
+    /// busy moment right after `show_trays` can no longer skip it. The probe here would say no: it is
+    /// never asked.
+    #[test]
+    fn the_strip_given_back_after_the_callers_proof_asks_no_second_probe() {
+        let _turn = turn();
+        SHELL.with(|s| s.set(Shell { answers: fake_answers, send: fake_send }));
+        ANSWERS.with(|a| a.set(false));
+        clear_owed();
+        let bar = std::ptr::dangling_mut::<std::ffi::c_void>();
+        remove_proven(bar);
+        assert_eq!(sent(), vec![ABM_REMOVE]);
+        assert!(WAITS.with(|w| w.borrow().is_empty()), "no probe asked");
+        assert!(!owed());
+        ANSWERS.with(|a| a.set(true));
         SHELL.with(|s| s.set(Shell { answers: windows_answers, send: windows_send }));
     }
 
