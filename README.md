@@ -13,7 +13,7 @@
 <h1 align="center">Bevel95</h1>
 
 <p align="center">
-    Transform Windows 10/11 into pixel-perfect classic Windows (<b>95</b> / <b>98</b> / <b>2000</b> / <b>XP</b> / <b>7</b>) <b>without modifying a single system file!</b> Gone are the days where you had to spend hours nervously tweaking your system.
+    Transform Windows 10/11 into pixel-perfect classic Windows (<b>3.1</b> / <b>95</b> / <b>98</b> / <b>2000</b> / <b>XP</b> / <b>7</b>) <b>without modifying a single system file!</b> Gone are the days where you had to spend hours nervously tweaking your system.
 </p>
 <p align="center">
     If you enjoy the nostalgia, consider <b>donating</b> <a href="https://patreon.com/madkmedia">here</a> to support the project.
@@ -35,7 +35,7 @@ Bevel95 is an art project for nostalgia / educational purposes only. It is not a
 
 # Classic Features
 
-- Makes your system look like Windows **95**, **98**, **2000**, **XP**, or **7**.
+- Makes your system look like Windows **3.1**, **95**, **98**, **2000**, **XP**, or **7**.
 - Includes classic-looking **taskbar** and **start menu**.
 - Includes classic-looking **desktop** including wallpapers, icons, & display properties in 95/98/2000 themes.
 - Includes classic-looking apps like **Windows Explorer**, **Internet Explorer**, and **calculator** (Windows Explorer also in XP; the rest not in XP/7 yet).
