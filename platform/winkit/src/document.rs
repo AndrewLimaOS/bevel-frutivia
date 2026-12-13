@@ -162,6 +162,60 @@ impl Identity {
     }
 }
 
+/// The version a replace moved aside, compared with the one the save expected (`aside_is`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Aside {
+    Expected,
+    /// Proven another: kept beside the name.
+    Changed,
+    /// It could not be read just now: never claimed as a change.
+    CannotTell,
+}
+
+/// The moved-aside version `aside` (its identity, and whether its volume keeps file numbers
+/// stable; None: it could not be read) against the `expected` one. Only a volume that keeps them
+/// (FILE_SUPPORTS_OPEN_BY_FILE_ID: NTFS, ReFS) has its file number compared: on FAT and exFAT (USB
+/// sticks, SD cards) the number is the directory entry's place, which the rename aside changes, so
+/// there size and time of last change decide (a review of round 1 of the repairs after an outside
+/// review of 2026-12-12: every save of an existing file there kept a copy and said it was changed).
+fn aside_is(expected: &Identity, aside: Option<(Identity, bool)>) -> Aside {
+    let Some((a, stable_ids)) = aside else { return Aside::CannotTell };
+    let same = (a.len, a.written) == (expected.len, expected.written) && (!stable_ids || (a.volume, a.index) == (expected.volume, expected.index));
+    if same { Aside::Expected } else { Aside::Changed }
+}
+
+/// FILE_SUPPORTS_OPEN_BY_FILE_ID (windows-sys has it under System::SystemServices).
+const SUPPORTS_FILE_IDS: u32 = 0x0100_0000;
+
+/// The moved-aside file's identity and whether its volume keeps file numbers stable; tried a few
+/// times (an antivirus may hold it a moment); None when it cannot be read.
+fn read_aside(path: &Path) -> Option<(Identity, bool)> {
+    for i in 0..5 {
+        if i > 0 {
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        let Ok(file) = verbatim(path).and_then(std::fs::File::open) else { continue };
+        let Some(id) = identity_of(&file) else { continue };
+        let mut flags = 0u32;
+        // SAFETY: an open file's handle; only the flags are asked for.
+        let ok = unsafe {
+            windows_sys::Win32::Storage::FileSystem::GetVolumeInformationByHandleW(
+                file.as_raw_handle() as _,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut flags,
+                std::ptr::null_mut(),
+                0,
+            )
+        } != 0;
+        // Flags that cannot be read: the number is not trusted (size and time decide).
+        return Some((id, ok && flags & SUPPORTS_FILE_IDS != 0));
+    }
+    None
+}
+
 /// What a save that expects a version of the file found (`write_document_expecting`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Commit {
@@ -397,10 +451,14 @@ fn replace(target: &Path, temp: &Path, dir: &Path, short: &str, calls: &dyn Call
     loop {
         let code = match calls.replace_file(&w_target, &w_temp, &w_backup) {
             Ok(()) => {
-                let unexpected = expected.is_some_and(|e| identity(&backup).is_none_or(|b| !b.same_version(&e)));
-                if unexpected && backup.exists() {
-                    log("a save found the file changed by another program at the last moment; that version is kept beside it (.bevel95-old-...tmp)");
-                    return Ok(Some(backup.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+                match expected.map(|e| aside_is(&e, read_aside(&backup))) {
+                    Some(Aside::Changed) if backup.exists() => {
+                        log("a save found the file changed by another program at the last moment; that version is kept beside it (.bevel95-old-...tmp)");
+                        return Ok(Some(backup.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+                    }
+                    // Not proven changed: no claim of a change, no copy kept.
+                    Some(Aside::CannotTell) => log("a save could not read the version it moved aside just now; it is not counted as changed"),
+                    _ => {}
                 }
                 remove_or_say(&backup);
                 return Ok(None);
@@ -540,6 +598,33 @@ mod tests {
     use super::*;
     use std::fs;
     use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, GetFileAttributesW, SetFileAttributesW};
+
+    /// The version a replace moved aside (a review of round 1 of the repairs after an outside
+    /// review of 2026-12-12): on FAT and exFAT the rename aside gives the old file another number,
+    /// so there only size and time decide; on NTFS and ReFS the number counts too; a version that
+    /// cannot be read just now is never claimed as changed. No FAT volume can be made here without
+    /// elevation: the volume's kind is the input.
+    #[test]
+    fn the_version_moved_aside_is_judged_by_what_its_volume_keeps() {
+        let expected = Identity { len: 10, written: 500, volume: 7, index: 41, links: 1 };
+        let renumbered = Identity { index: 99, ..expected };
+        assert_eq!(aside_is(&expected, Some((renumbered, false))), Aside::Expected, "FAT: a new number alone is no change");
+        assert_eq!(aside_is(&expected, Some((renumbered, true))), Aside::Changed, "NTFS: another file");
+        assert_eq!(aside_is(&expected, Some((expected, true))), Aside::Expected);
+        for stable in [false, true] {
+            assert_eq!(aside_is(&expected, Some((Identity { written: 501, ..expected }, stable))), Aside::Changed, "written again");
+            assert_eq!(aside_is(&expected, Some((Identity { len: 11, ..renumbered }, stable))), Aside::Changed, "another size");
+        }
+        assert_eq!(aside_is(&expected, None), Aside::CannotTell, "not readable just now: no claim");
+        // This disk (the scratch folder's) answers its kind; a file of it is read with its flags.
+        let dir = std::env::temp_dir().join(format!("bevel95-aside-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("aside.bin");
+        fs::write(&f, b"x").unwrap();
+        assert!(read_aside(&f).is_some());
+        assert!(read_aside(&dir.join("none.bin")).is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("bevel95-document-{name}-{}", std::process::id()));
