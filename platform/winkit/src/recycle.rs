@@ -691,7 +691,7 @@ pub fn would_empty() -> Option<Vec<BinItem>> {
 }
 
 /// Empty Recycle Bin through `empty` (the real one is `SHEmptyRecycleBinW` without Windows' own
-/// question, `file_ops::empty_recycle_bin`); the tests give their own and never empty this PC's.
+/// question, reached only through `empty_checked`); the tests give their own and never empty this PC's.
 pub fn empty_with(empty: impl FnOnce() -> HRESULT) -> HRESULT {
     let hr = empty();
     log(&format!("Empty Recycle Bin: 0x{hr:08X}"));
