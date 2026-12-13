@@ -477,6 +477,14 @@ pub fn on_screen_rows(top: i32, height: i32, screen_bottom: i32) -> Option<i32> 
     (visible < height).then_some(visible)
 }
 
+/// The bar window's clip as a region: `(width, rows)` from its top-left corner, or None for the whole
+/// window. Kept and compared whole, so a change of width alone (another screen width, a size) sets a
+/// new region (a review of round 2 of the repairs after an outside review of 2026-12-12: the clip was
+/// remembered by its rows only, and a wider bar kept the narrower region).
+pub fn clip_region(top: i32, height: i32, width: i32, screen_bottom: i32) -> Option<(i32, i32)> {
+    on_screen_rows(top, height, screen_bottom).map(|rows| (width, rows))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -493,6 +501,10 @@ mod tests {
         assert_eq!(on_screen_rows(bottom - height, height, bottom), None, "shown: no clip");
         assert_eq!(on_screen_rows(bottom - height - 4, height, bottom), None, "higher (a taller work area): whole");
         assert_eq!(on_screen_rows(bottom + 5, height, bottom), Some(0), "wholly below: nothing left");
+        // The region is its width and rows: the same rows at another width are another region.
+        assert_eq!(clip_region(bottom - 2, height, 1920, bottom), Some((1920, 2)));
+        assert_ne!(clip_region(bottom - 2, height, 1920, bottom), clip_region(bottom - 2, height, 2560, bottom));
+        assert_eq!(clip_region(bottom - height, height, 1920, bottom), None, "shown: no clip, whatever the width");
     }
 
     /// That Windows Terminal: its frame 0,0 to 2560,1392 under a work area to 1400 grows by 8;

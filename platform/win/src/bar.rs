@@ -482,9 +482,9 @@ pub struct App {
     /// The task buttons as last drawn (each one's windows, in `groups`' order then): a click finds
     /// the button drawn where it landed among the buttons now (`tasks::shown_target`).
     shown_tasks: Vec<Vec<u64>>,
-    /// The bar window's clip to the main screen (`clip_to_screen`): None, the whole window; else the
-    /// rows from its top that are on the main screen.
-    clipped: Option<i32>,
+    /// The bar window's clip to the main screen (`clip_to_screen`): None, the whole window; else its
+    /// width and the rows from its top that are on the main screen (`bar_place::clip_region`).
+    clipped: Option<(i32, i32)>,
     /// The task button the left mouse button went down on, and whether the pointer is
     /// still over it (then it is drawn pushed in, as in Windows 95).
     pressed: Option<usize>,
@@ -3861,16 +3861,17 @@ fn slide_step(bar: HWND) {
 /// is whole on the screen again (an outside review of 2026-12-12, finding 36: a screen directly
 /// below the main one showed the hidden bar's rows and took their clicks). Set only when it changes.
 fn clip_to_screen(bar: HWND, rc: &RECT, monitor: &RECT) {
-    let rows = bevel_core::bar_place::on_screen_rows(rc.top, rect_h(rc), monitor.bottom);
-    if with_app(|app| std::mem::replace(&mut app.clipped, rows) == rows).unwrap_or(true) {
+    // Remembered by width and rows (`clip_region`): a new width alone sets a new region.
+    let clip = bevel_core::bar_place::clip_region(rc.top, rect_h(rc), rect_w(rc), monitor.bottom);
+    if with_app(|app| std::mem::replace(&mut app.clipped, clip) == clip).unwrap_or(true) {
         return;
     }
     // SAFETY: our own window; a region handed to SetWindowRgn belongs to Windows from then on (and
     // null takes the clip away).
     unsafe {
         use windows_sys::Win32::Graphics::Gdi::{CreateRectRgn, SetWindowRgn};
-        let region = match rows {
-            Some(r) => CreateRectRgn(0, 0, rect_w(rc), r),
+        let region = match clip {
+            Some((width, rows)) => CreateRectRgn(0, 0, width, rows),
             None => null_mut(),
         };
         if SetWindowRgn(bar, region, 1) == 0 {
