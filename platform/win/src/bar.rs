@@ -3646,11 +3646,6 @@ fn hide_windows_taskbar() {
     }
 }
 
-/// `reposition` in a new situation (Explorer's restart, a display change, a change of look, style
-/// or size, switching back from Windows' taskbar): the look at the bar's strip gets its tries in a
-/// row back (`bar_place::Watch::fresh`; the review of 2026-12-08, finding 1). A plain tick and
-/// ABN_POSCHANGED (which the look's own corrections cause) use `reposition`, which does not.
-fn reposition_anew(bar: HWND) {
 /// Whether Bevel95's bar is in charge at this very moment: not switched to Windows' taskbar, the
 /// session not ending, no panic. Asked again right before the tick hides Windows' taskbar: a
 /// message box inside the tick (the 3.1 fallback's) lets Ctrl+Win+T switch to Windows' taskbar
@@ -3660,6 +3655,11 @@ fn in_charge_now() -> bool {
     with_app(|app| app.ours && !app.ending).unwrap_or(false) && !bevel_winkit::panic::happened()
 }
 
+/// `reposition` in a new situation (Explorer's restart, a display change, a change of look, style
+/// or size, switching back from Windows' taskbar): the look at the bar's strip gets its tries in a
+/// row back (`bar_place::Watch::fresh`; the review of 2026-12-08, finding 1). A plain tick and
+/// ABN_POSCHANGED (which the look's own corrections cause) use `reposition`, which does not.
+fn reposition_anew(bar: HWND) {
     with_app(|app| app.place_watch.fresh());
     reposition(bar);
 }
