@@ -323,7 +323,9 @@ unsafe extern "system" fn target_drop(this: *mut Target, data: *mut c_void, stat
         let way = way_of(data, over.own.is_some());
         let answered_after = matches!(way, Way::Wait);
         WAY.with(|w| *w.borrow_mut() = Some(way));
+        WAITED_INSTEAD.with(|w| w.set(false));
         let _ = allowed((t.handler)(t.hwnd, Phase::Drop, &over), offered);
+        let answered_after = answered_after || WAITED_INSTEAD.with(|w| w.replace(false));
         // Taken whatever it is, so no way is left for a later copy outside a drop (XP's task
         // pane's Move and Copy; checked for the review of 2026-11-30, 11).
         if let Some(Way::Later(cap)) = WAY.with(|w| w.borrow_mut().take()) {
@@ -675,6 +677,9 @@ thread_local! {
     /// afterwards (if telling them from the job's thread could not be arranged).
     static WAITS: RefCell<Vec<(HANDLE, Finished)>> = const { RefCell::new(Vec::new()) };
     static END_AFTER: RefCell<Vec<(*mut c_void, Finished)>> = const { RefCell::new(Vec::new()) };
+    /// This drop's source said it can wait but refused StartOperation: the drop waited for its job
+    /// instead and answers as for a source that cannot wait (`drop_job`, `target_drop`).
+    static WAITED_INSTEAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// What a source that can wait is told by EndOperation for what `finished`: its result (S_OK
@@ -809,22 +814,36 @@ impl Drop for DropJob {
 pub(crate) fn drop_job() -> DropJob {
     let job = |finish| DropJob { finish, finished: None };
     let way = WAY.with(|w| w.borrow_mut().take());
+    // The drop waits for this job before it answers (a source that cannot wait, or one that would
+    // not start waiting).
+    let waited = || {
+        // SAFETY: a plain call; the event is closed by `wait_for_drop_jobs`.
+        let event = unsafe { windows_sys::Win32::System::Threading::CreateEventW(null(), 1, 0, null()) };
+        if event.is_null() {
+            log_win32("CreateEventW (a drop that waits for its copy)");
+            return job(Finish::Nothing);
+        }
+        let out = Finished::default();
+        WAITS.with(|w| w.borrow_mut().push((event, out.clone())));
+        job(Finish::Signal(event, out))
+    };
     // SAFETY: plain calls; the capability is ours (from `way_of`) and released here.
     unsafe {
         match way {
             None | Some(Way::Now) => job(Finish::Nothing),
-            Some(Way::Wait) => {
-                let event = windows_sys::Win32::System::Threading::CreateEventW(null(), 1, 0, null());
-                if event.is_null() {
-                    log_win32("CreateEventW (a drop that waits for its copy)");
-                    return job(Finish::Nothing);
-                }
-                let out = Finished::default();
-                WAITS.with(|w| w.borrow_mut().push((event, out.clone())));
-                job(Finish::Signal(event, out))
-            }
+            Some(Way::Wait) => waited(),
             Some(Way::Later(cap)) => {
-                method::<StartOperation>(cap, START_OPERATION)(cap, null_mut());
+                // A source that said it can wait but refuses to start: it never agreed to keep its
+                // files, so the drop waits for the job as for a source that cannot wait, answers
+                // with what finished, and is never told an end of a start it did not take (an
+                // outside review of 2026-12-12, finding 28).
+                let started = method::<StartOperation>(cap, START_OPERATION)(cap, null_mut());
+                if started < 0 {
+                    log(&format!("drag and drop: the source would not start waiting (0x{started:08X}); the drop waits for its copy instead"));
+                    release(cap);
+                    WAITED_INSTEAD.with(|w| w.set(true));
+                    return waited();
+                }
                 let mut stream: *mut c_void = null_mut();
                 let hr = windows_sys::Win32::System::Com::Marshal::CoMarshalInterThreadInterfaceInStream(&IID_ASYNC, cap, &mut stream);
                 if hr >= 0 && !stream.is_null() {
@@ -1648,6 +1667,8 @@ mod tests {
         vtbl: *const FakeCapVtbl,
         on: bool,
         started: Cell<bool>,
+        /// StartOperation is refused (E_FAIL): the source would not start waiting.
+        refuses_start: bool,
         /// EndOperation's calls: (result, effect).
         ended: RefCell<Vec<(HRESULT, u32)>>,
     }
@@ -1677,7 +1698,12 @@ mod tests {
     }
     unsafe extern "system" fn cap_start(this: *mut FakeCap, _: *mut c_void) -> HRESULT {
         // SAFETY: test object.
-        unsafe { (*this).started.set(true) };
+        unsafe {
+            if (*this).refuses_start {
+                return windows_sys::Win32::Foundation::E_FAIL;
+            }
+            (*this).started.set(true)
+        };
         S_OK
     }
     unsafe extern "system" fn cap_in(_: *mut FakeCap, on: *mut windows_sys::core::BOOL) -> HRESULT {
@@ -1745,6 +1771,7 @@ mod tests {
         item: &'static str,
         set_fails: bool,
         can_wait: bool,
+        refuses_start: bool,
         right: bool,
         offered: u32,
     }
@@ -1752,7 +1779,16 @@ mod tests {
     impl Default for Drag {
         fn default() -> Drag {
             // As 7-Zip offers (since its 18.04): a move and a copy.
-            Drag { does: None, error_at_drop: None, item: ITEM, set_fails: false, can_wait: false, right: false, offered: DROPEFFECT_MOVE | DROPEFFECT_COPY }
+            Drag {
+                does: None,
+                error_at_drop: None,
+                item: ITEM,
+                set_fails: false,
+                can_wait: false,
+                refuses_start: false,
+                right: false,
+                offered: DROPEFFECT_MOVE | DROPEFFECT_COPY,
+            }
         }
     }
 
@@ -1789,7 +1825,7 @@ mod tests {
             item: how.item,
             told: RefCell::new(Vec::new()),
             set_fails: how.set_fails,
-            cap: FakeCap { vtbl: &CAP_VTBL, on: how.can_wait, started: Cell::new(false), ended: RefCell::new(Vec::new()) },
+            cap: FakeCap { vtbl: &CAP_VTBL, on: how.can_wait, started: Cell::new(false), refuses_start: how.refuses_start, ended: RefCell::new(Vec::new()) },
         }));
         let mut target = Target {
             vtbl: &TARGET_VTBL,
@@ -1892,6 +1928,18 @@ mod tests {
             assert_eq!(seen.ended, [ended], "finished {finishes}");
             assert_eq!(seen.answer, DROPEFFECT_NONE, "answered before its work is done: nothing");
             assert!(seen.told.is_empty());
+        }
+        FINISHES.with(|f| f.set(true));
+        // A source that says it can wait but refuses StartOperation (an outside review of
+        // 2026-12-12, finding 28): never told an end of a start it did not take; the drop waits for
+        // its copy as for a source that cannot wait, and answers with what finished.
+        for (finishes, answer) in [(true, DROPEFFECT_COPY), (false, DROPEFFECT_NONE)] {
+            fresh();
+            FINISHES.with(|f| f.set(finishes));
+            let seen = drag_from_archive(&folder, Drag { does: Some(Effect::Copy), can_wait: true, refuses_start: true, ..Drag::default() });
+            assert!(!seen.started);
+            assert!(seen.ended.is_empty(), "no EndOperation without a start");
+            assert_eq!(seen.answer, answer, "finished {finishes}: answered once its work was done");
         }
         FINISHES.with(|f| f.set(true));
         assert_eq!(files_at_drop(vec!["a".into()], vec!["b".into()]), vec!["b".to_string()]);
