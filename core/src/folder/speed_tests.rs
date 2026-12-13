@@ -1,5 +1,5 @@
-//! Headless XP folder measurements. Run with
-//! cargo test -p bevel-core --release --lib folder::speed_tests::xp_folder_views -- --ignored --nocapture
+//! Headless XP folder measurements. Run it alone (`--exact`, one thread), nothing else building:
+//! cargo test -p bevel-core --release --lib folder::speed_tests::xp_folder_views -- --ignored --exact --nocapture --test-threads=1
 
 use super::*;
 use crate::file_kinds::Kind;

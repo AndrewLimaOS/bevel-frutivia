@@ -1,6 +1,7 @@
 //! Opt-in UI timings. Set BEVEL95_TIMINGS=1 before starting a program. Post the registered
-//! message Bevel95.Timings.Summary to its UI thread for a cumulative summary. The outer
-//! message loop also writes one on normal return. Only metric names and numbers are recorded.
+//! message Bevel95.Timings.Summary to its UI thread for a cumulative summary (a request
+//! within 1 s of the last answered one on that thread is ignored). The outer message loop
+//! also writes one on normal return. Only metric names and numbers are recorded.
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -125,6 +126,17 @@ thread_local! {
     static STATS: RefCell<Stats> = RefCell::default();
     static INPUT: Cell<Option<Instant>> = const { Cell::new(None) };
     static DEPTH: Cell<usize> = const { Cell::new(0) };
+    static LAST_REQUEST: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+/// A summary request answered at `now`? One within a second of the last answered one on this
+/// thread is ignored, so no flood of requests can flood the log.
+fn request_due(now: Instant) -> bool {
+    let due = LAST_REQUEST.get().is_none_or(|last| now.saturating_duration_since(last) >= Duration::from_secs(1));
+    if due {
+        LAST_REQUEST.set(Some(now));
+    }
+    due
 }
 
 fn summarize() {
@@ -211,7 +223,9 @@ pub fn event(msg: &MSG, folders: bool) -> Option<Event> {
         return None;
     }
     if msg.message == REQUEST.id() {
-        summarize();
+        if request_due(Instant::now()) {
+            summarize();
+        }
         return None;
     }
     // SAFETY: returns the system tick count, no arguments or pointers.
@@ -266,6 +280,20 @@ mod tests {
             assert!((i..=i.saturating_add(i / 128)).contains(&s.percentile(50)));
             assert_eq!(s.percentile(95), u64::MAX);
         }
+    }
+
+    #[test]
+    fn a_summary_request_within_a_second_of_the_last_is_ignored() {
+        let t0 = Instant::now();
+        assert!(request_due(t0), "the first request");
+        assert!(!request_due(t0), "the same moment");
+        assert!(!request_due(t0 + Duration::from_millis(999)));
+        assert!(request_due(t0 + Duration::from_secs(1)), "a second later");
+        // Ignored requests do not push the next one back.
+        assert!(!request_due(t0 + Duration::from_millis(1500)));
+        assert!(request_due(t0 + Duration::from_secs(2)));
+        // A clock read before the last answered one counts as no time passed.
+        assert!(!request_due(t0));
     }
 
     #[test]
