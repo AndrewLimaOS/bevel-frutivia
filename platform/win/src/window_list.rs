@@ -848,14 +848,14 @@ pub fn launch(path: &str) {
     start(path);
 }
 
-/// One of Windows' own programs with Bevel95's own arguments (never text from outside Bevel95:
-/// they are logged on a failure).
+/// One of Windows' own programs with Bevel95's own arguments. A failure logs the program's kind
+/// only, never the arguments (the fifth round, item 7: no part of any argument in the log).
 pub fn launch_with(program: &str, params: &str) {
     let (verb, file, args) = (wide("open"), wide(program), wide(params));
     // SAFETY: valid null-terminated strings.
     let result = unsafe { ShellExecuteW(null_mut(), verb.as_ptr(), file.as_ptr(), args.as_ptr(), null(), SW_SHOWNORMAL) };
     if result as usize <= 32 {
-        log(&format!("could not start {} {params} (ShellExecute error {})", crate::log::typed_kind(program), result as usize));
+        log(&format!("could not start {} with arguments (ShellExecute error {})", crate::log::typed_kind(program), result as usize));
     }
 }
 

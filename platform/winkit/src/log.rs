@@ -528,6 +528,15 @@ pub fn path_kind(path: &Path) -> String {
     kind_of(path.extension().map(|e| e.to_string_lossy().into_owned()).as_deref(), path.is_dir())
 }
 
+/// What a program or document about to be started or opened is, as the log may show it: its kind
+/// only ("a .exe file", "a folder"), never any part of its path, also not inside Bevel95's own
+/// installed or portable folder, which `path_kind` names (an outside review of 2026-12-12, fifth
+/// round, item 7: a start as administrator logged "the portable folder\notes\letter.txt"). Every
+/// line about a start or an opening goes by this or `typed_kind`.
+pub fn target_kind(path: &Path) -> String {
+    kind_of(path.extension().map(|e| e.to_string_lossy().into_owned()).as_deref(), path.is_dir())
+}
+
 /// `a folder`, `a .txt file`, `a file without an extension`.
 fn kind_of(extension: Option<&str>, is_dir: bool) -> String {
     match extension {

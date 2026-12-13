@@ -90,7 +90,7 @@ pub fn try_start(target: &str, asked: Verb, owner: HWND) -> Option<Ended> {
     let runs = runs_now(target);
     let verb = elevate::verb_for(asked, runs);
     if verb == Verb::Default {
-        log(&format!("elevate: {} cannot be started {}", crate::log::path_kind(Path::new(target)), words(asked)));
+        log(&format!("elevate: {} cannot be started {}", crate::log::target_kind(Path::new(target)), words(asked)));
         return None;
     }
     let dir = crate::shell::own_folder_of(target);
@@ -187,15 +187,19 @@ pub fn start_with(file: &str, params: Option<&str>, dir: Option<&Path>, verb: Ve
     let ok = unsafe { ShellExecuteExW(&mut info) } != 0;
     // SAFETY: a plain query, right after the call.
     let ended = elevate::ended(ok, if ok { 0 } else { unsafe { GetLastError() } });
-    let kind = crate::log::path_kind(Path::new(file));
-    match ended {
-        Ended::Started => log(&format!("elevate: {kind} started {}", words(verb))),
-        Ended::Cancelled => {
-            log(&format!("elevate: Windows' prompt for {kind} {} was cancelled (not an error)", words(verb)))
-        }
-        Ended::Failed(e) => log(&format!("elevate: {kind} could not be started {} (error {e})", words(verb))),
-    }
+    log(&ended_line(file, verb, ended));
     ended
+}
+
+/// The log's line for a start with a verb that ended so: the item's kind only (`log::target_kind`:
+/// no part of its path, also not inside Bevel95's folders), the verb, Windows' error number.
+fn ended_line(file: &str, verb: Verb, ended: Ended) -> String {
+    let kind = crate::log::target_kind(Path::new(file));
+    match ended {
+        Ended::Started => format!("elevate: {kind} started {}", words(verb)),
+        Ended::Cancelled => format!("elevate: Windows' prompt for {kind} {} was cancelled (not an error)", words(verb)),
+        Ended::Failed(e) => format!("elevate: {kind} could not be started {} (error {e})", words(verb)),
+    }
 }
 
 /// A live test's seam (2026-12-11): `BEVEL95_TEST_ELEVATION` set, honoured only by a portable copy:
@@ -219,6 +223,31 @@ fn test_record_in(wanted: bool, portable: bool, data: &Path) -> Option<PathBuf> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The fifth round's item 7: a start as administrator never logs any part of its target, also
+    /// not inside Bevel95's own folder (where `log::path_kind` showed the rest of the path). A
+    /// document inside the (scratch) installed folder is asked to run as administrator: it is
+    /// refused before anything starts, and the log, read back, holds the line without the path; the
+    /// lines of a start's every end are made from such a path too.
+    #[test]
+    fn a_start_as_administrator_logs_no_part_of_its_target() {
+        let token = "private-token-q7x";
+        let target = crate::log::installed_dir().join(token).join("letter-q7x.doc");
+        let target = target.to_string_lossy().into_owned();
+        let log_file = crate::log::data_dir().join("bevel95.log");
+        let before = std::fs::read_to_string(&log_file).unwrap_or_default().len();
+        assert_eq!(try_start(&target, Verb::Admin, std::ptr::null_mut()), None, "a document is not started that way");
+        let text = std::fs::read_to_string(&log_file).unwrap_or_default();
+        let added = text.get(before..).unwrap_or("");
+        assert!(added.contains("elevate: a .doc file cannot be started as administrator"), "the line was written: {added:?}");
+        assert!(!added.contains(token) && !added.contains("letter-q7x"), "{added:?}");
+        for ended in [Ended::Started, Ended::Cancelled, Ended::Failed(5)] {
+            let line = ended_line(&target, Verb::Admin, ended);
+            assert!(!line.contains(token) && !line.contains("letter-q7x") && !line.contains("Bevel95\\"), "{line}");
+            assert!(line.contains("a .doc file"), "{line}");
+        }
+        assert_eq!(crate::log::target_kind(Path::new(&target)), "a .doc file");
+    }
 
     /// The seam is taken only by a portable copy that asks for it; an installed copy never.
     #[test]

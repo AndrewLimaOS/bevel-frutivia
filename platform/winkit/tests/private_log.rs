@@ -29,6 +29,12 @@ const FORBIDDEN: &[(&str, &str)] = &[
     (".name,", "a program's, document's or network's name"),
     ("doc.name", "a document's name"),
     ("{target}", "a program or document"),
+    // A started program's arguments (the fifth round of the repairs after the outside review of
+    // 2026-12-12, item 7: no part of any argument, not even Bevel95's own).
+    ("{params}", "a program's arguments"),
+    ("{args}", "a program's arguments"),
+    ("{arguments}", "a program's arguments"),
+    ("{command_line", "a command line"),
     // An icon's or item's id is a file's whole path unless it is one of the look's own icons
     // ("::my-computer"); found 2026-11-21 in the desktop's "opening {id}" lines, which only an
     // `if id.starts_with("::")` before them kept from naming a file (log it by its kind).
@@ -328,6 +334,43 @@ fn log_calls_carry_no_private_text() {
     }
     assert!(calls > 300, "the log calls were found ({calls})");
     assert!(found.is_empty(), "log calls with private text:\n{}", found.join("\n"));
+}
+
+/// The files of every way Bevel95 starts or opens something the person chose (Run, the Start menu
+/// and 7's search, Quick Search, Jump Lists, 7's slots, Quick Launch's start, the desktop's icons,
+/// folder windows, the shell's starts, a start as administrator, the window list's starts).
+const LAUNCH_FILES: &[&str] = &[
+    "platform/winkit/src/elevate.rs",
+    "platform/winkit/src/shell.rs",
+    "platform/win/src/window_list.rs",
+    "platform/win/src/desktop.rs",
+    "platform/win/src/find_window.rs",
+    "platform/win/src/jump_list.rs",
+    "platform/win/src/seven_store.rs",
+    "platform/win/src/popup.rs",
+    "platform/win/src/start_search.rs",
+    "programs/folders/src/main.rs",
+];
+
+/// The fifth round's item 7: in the files of the launch paths `log::path_kind` is never used (it
+/// names the rest of a path inside Bevel95's installed or portable folder); their lines go by
+/// `log::target_kind` or `log::typed_kind`, which never show any part of a path. (A test of the
+/// behaviour, `elevate::tests::a_start_as_administrator_logs_no_part_of_its_target`, reads the
+/// log back after a refused start.)
+#[test]
+fn a_launch_path_never_names_its_target() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut found = Vec::new();
+    for file in LAUNCH_FILES {
+        let source = fs::read_to_string(root.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
+        let code = source.split("#[cfg(test)]").next().unwrap_or("");
+        for (n, line) in code.lines().enumerate() {
+            if line.contains("path_kind(") {
+                found.push(format!("{file}:{}: {}", n + 1, line.trim()));
+            }
+        }
+    }
+    assert!(found.is_empty(), "path_kind in a launch path (use log::target_kind):\n{}", found.join("\n"));
 }
 
 #[test]

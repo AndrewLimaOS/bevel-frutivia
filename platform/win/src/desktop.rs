@@ -1973,7 +1973,9 @@ pub(crate) fn start_asked(target: String, asked: bevel_core::elevate::Verb) {
 
 /// What an icon's `id` is, as the log may show it (decisions.md, "No private text in the log"):
 /// the look's own icons by their fixed names, anything else (a path with the person's file or
-/// folder name) by its kind only (`log::path_kind`: "a folder", "a .txt file").
+/// folder name) by its kind only (`log::target_kind`: "a folder", "a .txt file"; never
+/// `path_kind`, which names the rest of a path inside a portable folder, and a portable copy kept
+/// on the desktop makes every desktop item such a path: the fifth round, item 7).
 fn item_kind(id: &str) -> String {
     match id {
         "::my-computer" => String::from("My Computer"),
@@ -1983,7 +1985,7 @@ fn item_kind(id: &str) -> String {
         "::windows-explorer" => String::from("Windows Explorer"),
         "::my-network-places" => String::from("My Network Places"),
         _ if id.starts_with("::") => String::from("one of the desktop's own icons"),
-        _ => crate::log::path_kind(std::path::Path::new(id)),
+        _ => crate::log::target_kind(std::path::Path::new(id)),
     }
 }
 
