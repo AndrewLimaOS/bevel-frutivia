@@ -411,19 +411,22 @@ pub fn split_access_key(label: &str) -> (String, Option<usize>) {
 /// a keyboard of either kind finds both), and Greek final sigma is sigma (a word typed in
 /// capitals, then continued, still finds it). One character in, one character out.
 pub fn fold(text: &str) -> String {
-    text.chars()
-        .map(|c| match c {
-            '\u{0130}' | '\u{0131}' => 'i',
-            '\u{03C2}' => '\u{03C3}',
-            c => {
-                let mut lower = c.to_lowercase();
-                match (lower.next(), lower.next()) {
-                    (Some(l), None) => l,
-                    _ => c,
-                }
+    text.chars().map(fold_char).collect()
+}
+
+/// `fold` of one character (a search can fold as it goes, without a folded copy of the text).
+pub fn fold_char(c: char) -> char {
+    match c {
+        '\u{0130}' | '\u{0131}' => 'i',
+        '\u{03C2}' => '\u{03C3}',
+        c => {
+            let mut lower = c.to_lowercase();
+            match (lower.next(), lower.next()) {
+                (Some(l), None) => l,
+                _ => c,
             }
-        })
-        .collect()
+        }
+    }
 }
 
 /// Whether two names are the same name to Windows' file system, case aside: letter by letter,

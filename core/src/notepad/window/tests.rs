@@ -467,8 +467,10 @@ fn replace_all_one_by_one(w: &mut NotepadWindow, search: &Search, with: &str) ->
 }
 
 /// The one-pass Replace All gives what replacing one place after another gave: the count, the
-/// text, the caret, and every Undo step (undone one by one), for overlapping patterns, case
-/// folding, replacements holding the pattern, empty and several-line replacements.
+/// text and the caret, for overlapping patterns, case folding, replacements holding the pattern,
+/// empty and several-line replacements; and it is ONE Undo step (the fifth round of the repairs
+/// after the outside review of 2026-12-12, item 9): one Undo brings the whole text back, one Redo
+/// the result again.
 #[test]
 fn replace_all_in_one_pass_gives_what_one_by_one_gave() {
     let texts = ["", "a", "aaa", "aaaa", "abab a", "aAaA\r\nAAA\r\naa", "İi ıI iİ", "ba\r\n\r\naab\r\naaaaa", "xyz"];
@@ -484,15 +486,16 @@ fn replace_all_in_one_pass_gives_what_one_by_one_gave() {
                     assert_eq!(new.replace_all(&s, with), replace_all_one_by_one(&mut old, &s, with), "{case}: the count");
                     assert_eq!(all(&new), all(&old), "{case}: the text");
                     assert_eq!(new.selection(), old.selection(), "{case}: the caret");
-                    assert_eq!(new.history.changes, old.history.changes, "{case}: the changes counted");
-                    loop {
-                        let (a, b) = (new.undo(), old.undo());
-                        assert_eq!(a, b, "{case}: an Undo step more or less");
-                        assert_eq!(all(&new), all(&old), "{case}: after an Undo");
-                        assert_eq!(new.selection(), old.selection(), "{case}: the selection after an Undo");
-                        if !a {
-                            break;
-                        }
+                    let unchanged = window(text).history.changes;
+                    let replaced = old.history.changes > unchanged;
+                    assert_eq!(new.history.changes - unchanged, u64::from(replaced), "{case}: one change, or none");
+                    let after = all(&new);
+                    assert_eq!(new.undo(), replaced, "{case}: one Undo step");
+                    assert_eq!(all(&new), all(&window(text)), "{case}: the whole text back");
+                    assert!(!new.undo(), "{case}: nothing more to undo");
+                    if replaced {
+                        assert!(new.redo());
+                        assert_eq!(all(&new), after, "{case}: Redo does it again");
                     }
                 }
             }
