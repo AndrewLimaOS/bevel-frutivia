@@ -138,6 +138,8 @@ fn hold(name: &str, limit: std::time::Duration) -> Option<Held> {
 
 /// Logged once per program run: the records could not be understood.
 static LEFT_ALONE_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Logged once per program run: the setting could not be read for certain before a record.
+static UNKNOWN_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The main Windows taskbar window: the first "Shell_TrayWnd" that is not our stand-in.
 pub fn main_tray() -> HWND {
@@ -346,7 +348,16 @@ fn hide_with(taskbar: &dyn Taskbar, places: &Places) -> bool {
             }
         }
         HidePlan::Record => {
-            let original = taskbar.state();
+            // Only a certain answer is recorded as the person's own setting; an unknown one (a
+            // stand-in's passing-on that ran out of time reads 0, "off") is never recorded as known:
+            // nothing is recorded or changed this time, and a later hide asks again (an outside
+            // review of 2026-12-12, finding 20).
+            let Some(original) = taskbar.state_known() else {
+                if !UNKNOWN_LOGGED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    log("hide: Windows' taskbar's setting could not be read for certain (Explorer did not answer in time); nothing recorded, its auto-hide setting is left alone this time");
+                }
+                return false;
+            };
             match record(shared, original) {
                 Ok(()) => {
                     if original & ABS_AUTOHIDE != 0 {
@@ -442,6 +453,18 @@ impl Taskbar for Windows {
     }
     fn state(&self) -> u32 {
         state(main_tray())
+    }
+    /// Certain only when the first taskbar window that is not Bevel95's stand-in is Explorer's own,
+    /// and, with the stand-in in front, its passing-on was taken in time (`tray::not_taken`, as
+    /// `autohide_now` asks).
+    fn state_known(&self) -> Option<u32> {
+        let tray = main_tray();
+        if tray.is_null() || tray != explorer_tray() {
+            return None;
+        }
+        let before = crate::tray::not_taken();
+        let s = state(tray);
+        (crate::tray::not_taken() == before).then_some(s)
     }
     fn set_state(&self, value: u32) {
         set_state(main_tray(), value);
@@ -617,11 +640,13 @@ mod tests {
         takes: bool,
         state: std::cell::Cell<u32>,
         told: std::cell::RefCell<Vec<u32>>,
+        /// Its answer is not certain (a passing-on that ran out of time): `state` then reads 0.
+        unknown: bool,
     }
 
     impl Fake {
         fn new(state: u32) -> Fake {
-            Fake { present: true.into(), stand_in: false, takes: true, state: state.into(), told: Vec::new().into() }
+            Fake { present: true.into(), stand_in: false, takes: true, state: state.into(), told: Vec::new().into(), unknown: false }
         }
     }
 
@@ -633,7 +658,10 @@ mod tests {
             self.stand_in
         }
         fn state(&self) -> u32 {
-            self.state.get()
+            if self.unknown { 0 } else { self.state.get() }
+        }
+        fn state_known(&self) -> Option<u32> {
+            (!self.unknown).then(|| self.state.get())
         }
         fn set_state(&self, value: u32) {
             self.told.borrow_mut().push(value);
@@ -708,6 +736,25 @@ mod tests {
         assert_eq!(fs::read_to_string(&own[0].path).unwrap(), "0\n");
         assert_eq!(fresh.state(), ABS_AUTOHIDE);
         assert!(SWITCHED_ON.with(|s| s.replace(false)), "switched on: the bar's look waits for Explorer to settle");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// An outside review of 2026-12-12, finding 20: a start whose question goes through the
+    /// stand-in while Explorer does not answer in time reads 0, "auto-hide off". That unknown answer
+    /// is never recorded as the person's own setting, and nothing is changed; once the answer is
+    /// certain, the person's own setting (auto-hide on here) is recorded.
+    #[test]
+    fn an_unknown_answer_is_never_recorded_as_the_persons_setting() {
+        let (dir, places) = scratch("unknown");
+        let run = &run_of(&places[..1], None);
+        let own = &places[..1];
+        let lost = Fake { unknown: true, ..Fake::new(ABS_AUTOHIDE) };
+        assert!(!hide_with(&lost, run), "nothing recorded: auto-hide is not switched");
+        assert!(!own[0].path.exists(), "no record");
+        assert!(lost.told.borrow().is_empty(), "the setting is left alone");
+        let answered = Fake::new(ABS_AUTOHIDE);
+        assert!(hide_with(&answered, run));
+        assert_eq!(fs::read_to_string(&own[0].path).unwrap(), format!("{ABS_AUTOHIDE}\n"), "the person's own: on");
         fs::remove_dir_all(dir).unwrap();
     }
 

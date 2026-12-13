@@ -229,6 +229,13 @@ pub trait Taskbar {
     fn stand_in_in_the_way(&self) -> bool;
     /// The taskbar's state bits (ABM_GETSTATE).
     fn state(&self) -> u32;
+    /// The state bits only when the answer is certainly Explorer's: None when it may be a message
+    /// not taken (through a stand-in whose passing-on ran out of time it reads 0, which looks like
+    /// "auto-hide off") or another program's taskbar answered. What is recorded as the person's own
+    /// setting comes from here (an outside review of 2026-12-12, finding 20). By default `state`.
+    fn state_known(&self) -> Option<u32> {
+        Some(self.state())
+    }
     /// Sets them (ABM_SETSTATE, the documented call).
     fn set_state(&self, state: u32);
     /// A short wait before looking again.
