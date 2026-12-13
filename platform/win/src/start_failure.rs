@@ -113,7 +113,12 @@ pub fn wait() {
 #[cfg(not(test))]
 fn give_back() {
     let bar = crate::bar::BAR_HWND.load(Ordering::SeqCst);
-    if bar != 0 {
+    // Windows' taskbar shown first (posted); the strip asked back only of a first taskbar window
+    // that answers (as the bar's end and the panic hook do; fifth round, item 4: unproven here, a
+    // stalled Explorer held this give-back without a limit). One that does not answer drops the
+    // appbar of the bar's window when the window goes.
+    crate::explorer::show_trays();
+    if bar != 0 && crate::explorer::first_window_answers() {
         crate::appbar::remove(bar as windows_sys::Win32::Foundation::HWND);
     }
     crate::explorer::restore();

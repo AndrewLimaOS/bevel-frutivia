@@ -2,8 +2,10 @@
 //! It reserves its space like the real taskbar (an appbar), never takes the keyboard focus
 //! from your apps, and paints itself with `bevel_core` at 1×, scaled up by a whole number.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+
+use bevel_core::taskbar_record::Owed;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -1721,6 +1723,8 @@ fn show_ours(bar: HWND) {
     // Bevel95's own notification icon leaves Windows' taskbar first: once the stand-in below
     // is up, it would be taken for an icon of Bevel95's own notification area.
     own_icon::hide(bar);
+    // A setting a switch left owed is the hide's to settle now (its record is kept as it was).
+    OWED.with(|o| o.set(Owed::default()));
     hide_windows_taskbar();
     appbar::register(bar, WM_APPBAR.id());
     with_app(|app| {
@@ -3694,8 +3698,15 @@ fn show_windows_taskbar(bar: HWND) {
     // SAFETY: our own window.
     unsafe { ShowWindow(bar, SW_HIDE) };
     tray::stop();
+    // The strip is given back only by a first taskbar window that answers at once (`appbar`), and
+    // the restore asks only one that answers (`taskbar_record::restore_with`); what either could not
+    // do for want of an answer is owed and settled on the tick once Explorer answers
+    // (`settle_owed`; fifth round, item 4: ABM_REMOVE here waited on a stalled Explorer without a
+    // limit, and a restore that met no answer left auto-hide on for as long as Windows' taskbar was
+    // in charge).
     appbar::remove(bar);
-    explorer::restore();
+    let restored = explorer::restore();
+    OWED.with(|o| o.set(Owed { setting: bevel_core::taskbar_record::setting_owed(restored), ..Owed::default() }));
     tray::broadcast_taskbar_created();
     // With the stand-in gone, Bevel95's own icon goes to Windows' notification area: a sign
     // that Bevel95 still runs, and the way back (`own_icon.rs`).
@@ -3727,6 +3738,45 @@ fn toggle(bar: HWND) {
         log("switching back to Bevel95");
         show_ours(bar);
     }
+}
+
+thread_local! {
+    /// What the bar still owes Windows' taskbar (`settle_owed`): the setting a switch's restore could
+    /// not put back, and the looks so far; the strip's call owed is `appbar::owed`.
+    static OWED: Cell<Owed> = const { Cell::new(Owed { strip: false, setting: false, looks: 0 }) };
+}
+
+/// The bar's tick, every 2 s (fifth round, item 4): an appbar call skipped for want of an answer
+/// (`appbar::owed`: while in charge the reservation, asked again by `reposition_anew`; while
+/// switched the strip given back) and, while switched, the setting a restore could not put back,
+/// settled once the first taskbar window answers (`taskbar_record::settle`: the quick probe before
+/// each step; at once for a minute, then every 30 s; never given up while the bar runs). The bar's
+/// end restores as before, owed or not.
+fn settle_owed(bar: HWND, ours: bool) {
+    let owed = Owed { strip: appbar::owed(), ..OWED.with(Cell::get) };
+    if !owed.any() {
+        OWED.with(|o| o.set(Owed::default()));
+        return;
+    }
+    let after = bevel_core::taskbar_record::settle(
+        owed,
+        ours,
+        explorer::first_window_answers_soon,
+        || {
+            appbar::clear_owed();
+            reposition_anew(bar);
+            !appbar::owed()
+        },
+        || {
+            appbar::clear_owed();
+            appbar::remove(bar)
+        },
+        explorer::restore,
+    );
+    if owed.any() && !after.any() {
+        log("appbar: what was owed to Windows' taskbar (its strip or its setting) is settled now that it answers");
+    }
+    OWED.with(|o| o.set(after));
 }
 
 /// Hides Windows' own taskbar (`explorer::hide`); when that switched its auto-hide on, the look at
@@ -4426,6 +4476,11 @@ fn tick(bar: HWND) {
     if ticks.is_multiple_of(5) {
         let in_charge = with_app(|app| app.ours && app.bar_style.is_bar_less()).unwrap_or(false);
         crate::notify_group::tick(bar, in_charge && !ending);
+    }
+    // What a call skipped for want of an answer left owed to Windows' taskbar, in charge or
+    // switched (fifth round, item 4); never while the session ends or after a panic.
+    if ticks % REFRESH_TICKS == 0 && !ending && !bevel_winkit::panic::happened() {
+        settle_owed(bar, ours);
     }
     // While the session may be ending, the Windows taskbar stays as it was put back; so it does
     // after a panic, until the bar's window closes (`main::install_panic_hook`).
