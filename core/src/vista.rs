@@ -218,6 +218,7 @@ pub fn quick_layout(tasks_right: i32, shape: &Shape) -> QuickLayout {
 
 /// Where everything of `bar` goes on a Vista bar `width` wide.
 pub fn bar_layout(_fonts: &Fonts, width: i32, bar: &Bar) -> BarLayout {
+    let _layout = crate::perf::layout_pass();
     let start = Rect::new(0, 0, START_W, H);
     let (w, arrow) = tray(width, bar.tray.len(), bar.system_icons, &bar.clock, &bar.clock_widest, bar.xp_arrow.is_some());
     let tasks_right = w.well.x;

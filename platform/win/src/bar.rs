@@ -63,6 +63,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::fullscreen::{Fullscreen, HSHELL_FULLSCREENENTER, HSHELL_FULLSCREENEXIT};
 use crate::log::{data_dir, log, log_win32};
+use bevel_winkit::perf::{self, Metric};
 use bevel_winkit::state_file;
 use crate::util::{Private, blit, point, rect_h, rect_w, wide};
 use crate::{
@@ -1406,9 +1407,11 @@ pub fn run() -> u32 {
     }
 
     let mut msg = MSG::default();
+    let _session = perf::Session::start();
     // SAFETY: the standard message loop.
     unsafe {
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            let _event = perf::event(&msg, false);
             if msg.message == WM_TIMER {
                 crate::frame::took(msg.hwnd, msg.wParam);
             }
@@ -2034,6 +2037,7 @@ fn run_desktop_command_now(code: usize, by_keyboard: bool, ticket: u32) {
 /// Re-reads the taskbar windows and rebuilds the buttons; repaints if anything changed.
 /// Looking windows up talks to other programs, so it happens outside the app state.
 fn refresh(bar: HWND) {
+    let _refresh = perf::timer(Metric::Refresh);
     let hwnds = window_list::taskbar_windows();
     let front = window_list::active_window() as u64;
     let Some((mut programs, known_icons, known_big, later)) = with_app(|app| {
@@ -4805,6 +4809,7 @@ fn paint_bar(bar: HWND) {
     let mut ps = PAINTSTRUCT::default();
     // SAFETY: paired BeginPaint/EndPaint on our own window.
     let hdc = unsafe { BeginPaint(bar, &mut ps) };
+    let paint_time = perf::enabled().then(|| (Instant::now(), bevel_core::perf::BarLayoutTime::begin()));
     let icons = tray::shown();
     let painted = with_app(|app| {
         // Bevel95's own icons first (Windows' system icons were the first to arrive), then the
@@ -5172,6 +5177,13 @@ fn paint_bar(bar: HWND) {
                 paint::draw_final_icon(&mut fb, final_scale, *r, icon);
             }
         }
+        if let Some((start, layout_time)) = paint_time {
+            let elapsed = start.elapsed();
+            let layout = layout_time.finish();
+            perf::record(Metric::BarLayout, layout);
+            perf::record(Metric::BarPaint, elapsed.saturating_sub(layout));
+        }
+        let present = perf::timer(Metric::BarPresent);
         let mut screen = if upscaled { bevel_core::xp4::upscale(&fb, &ops, bar_scale) } else { bar_scale.enlarge(&fb) };
         // XP's and 7's live pictures at their final size over the enlarged bar (the owner,
         // 2026-11-25: a deliberate exception to "paint at 1x and enlarge").
@@ -5181,6 +5193,7 @@ fn paint_bar(bar: HWND) {
             }
         }
         blit(hdc, &screen, width);
+        drop(present);
         // Where the icons and the well are on the screen: for programs that ask where their
         // icon is, and for the stand-in windows (only moved when that changed).
         app.tray_keys = on_bar.iter().map(|&i| all_keys[i]).collect();

@@ -3171,6 +3171,7 @@ fn merge(rects: Vec<Rect>) -> Vec<Rect> {
 
 /// A label's lines (see the module's note).
 pub fn label_lines(font: &Font, name: &str, era: Era, expanded: bool) -> Vec<String> {
+    crate::perf::label();
     let lines = wrap(font, name, era == Era::Win2000 && expanded);
     if expanded || era == Era::Win95 || lines.len() <= 2 {
         return lines.into_iter().map(|(l, _)| l).collect();

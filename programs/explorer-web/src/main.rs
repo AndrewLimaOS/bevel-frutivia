@@ -817,12 +817,14 @@ fn main() {
         return;
     }
     let mut msg = MSG::default();
+    let _session = bevel_winkit::perf::Session::start();
     while !kit::windows::<Browser>().is_empty() {
         // SAFETY: the standard message loop.
         unsafe {
             if GetMessageW(&mut msg, null_mut(), 0, 0) <= 0 {
                 break;
             }
+            let _event = bevel_winkit::perf::event(&msg, false);
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }

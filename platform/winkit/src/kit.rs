@@ -57,6 +57,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::log::{log, log_win32};
+use crate::perf::{self, Metric};
 use crate::util::{blit, point, take_focus, wide};
 
 pub const KIT_CLASS: &str = "Bevel95Window";
@@ -299,6 +300,7 @@ impl<H: Hosted> Host<H> {
     }
 
     fn relayout(&mut self) {
+        let _layout = perf::timer(Metric::Layout);
         let fonts = Fonts { regular: &self.look.regular, bold: &self.look.bold };
         self.hosted.form_mut().layout(&fonts);
     }
@@ -389,7 +391,7 @@ impl<H: Hosted> Host<H> {
     /// Paints only the parts the form named (`parts`) into the kept picture, enlarges and copies
     /// just those, when they are all Windows wants painted (`exact`). False: the whole window
     /// must be painted.
-    fn paint_parts(&self, hdc: windows_sys::Win32::Graphics::Gdi::HDC, exact: bool) -> bool {
+    fn paint_parts(&self, hdc: windows_sys::Win32::Graphics::Gdi::HDC, exact: bool, paint: &mut Option<perf::Timer>) -> bool {
         let parts = std::mem::take(&mut *self.parts.borrow_mut());
         let form = self.hosted.form();
         let (w, h) = form.size();
@@ -405,6 +407,8 @@ impl<H: Hosted> Host<H> {
                 return false;
             }
         }
+        drop(paint.take());
+        let _present = perf::timer(Metric::Present);
         for r in rects {
             crate::util::blit_at(hdc, &s.enlarge_part(fb, r), r.x, r.y);
         }
@@ -413,7 +417,9 @@ impl<H: Hosted> Host<H> {
 
     /// `clip`: what Windows asked to have painted (screen pixels of the window).
     fn paint(&self, hdc: windows_sys::Win32::Graphics::Gdi::HDC, exact: bool, clip: RECT) {
-        if self.uses_parts.get() && self.paint_parts(hdc, exact) {
+        // A failed part and the full redraw it needs count as a single paint.
+        let mut paint = Some(perf::timer(Metric::Paint));
+        if self.uses_parts.get() && self.paint_parts(hdc, exact, &mut paint) {
             return;
         }
         self.parts.borrow_mut().clear();
@@ -473,10 +479,13 @@ impl<H: Hosted> Host<H> {
         let (x0, y0) = (clip.left.max(0), clip.top.max(0));
         let (x1, y1) = (clip.right.min(full_w), clip.bottom.min(full_h));
         let laid_over = (masters && !ops.is_empty()) || !icons.is_empty() || !frame_icons.is_empty();
+        drop(paint);
+        let present = perf::timer(Metric::Present);
         if !laid_over && x1 > x0 && y1 > y0 && (x0, y0, x1, y1) != (0, 0, full_w, full_h) {
             let r = bevel_core::fb::Rect::new(x0, y0, x1 - x0, y1 - y0);
             let mut part = s.enlarge_part(&fb, r);
             crate::util::blit_at(hdc, &part, r.x, r.y);
+            drop(present);
             if H::holds_secret() {
                 scrub(&mut part);
                 scrub(&mut fb);
@@ -497,6 +506,7 @@ impl<H: Hosted> Host<H> {
             bevel_core::luna::lay_icons(&mut big, &frame_icons, whole, (ox, oy));
         }
         blit(hdc, &big, big.width);
+        drop(present);
         // A window that shows a secret (a Wi-Fi key, shown): its pictures are overwritten once on
         // the screen, and none is kept.
         if H::holds_secret() {
@@ -1235,12 +1245,14 @@ pub fn ensure_class() {
 /// comes before the bar and its message loop, and for a program's main window).
 pub fn run_until_closed<H: Hosted>() {
     let mut msg = windows_sys::Win32::UI::WindowsAndMessaging::MSG::default();
+    let _session = perf::Session::start();
     while hwnd::<H>().is_some() {
         // SAFETY: the standard message loop.
         unsafe {
             if windows_sys::Win32::UI::WindowsAndMessaging::GetMessageW(&mut msg, null_mut(), 0, 0) <= 0 {
                 break;
             }
+            let _event = perf::event(&msg, false);
             windows_sys::Win32::UI::WindowsAndMessaging::TranslateMessage(&msg);
             windows_sys::Win32::UI::WindowsAndMessaging::DispatchMessageW(&msg);
         }
@@ -1257,6 +1269,7 @@ pub fn run_while(alive: impl Fn() -> bool) {
             if windows_sys::Win32::UI::WindowsAndMessaging::GetMessageW(&mut msg, null_mut(), 0, 0) <= 0 {
                 break;
             }
+            let _event = perf::event(&msg, true);
             windows_sys::Win32::UI::WindowsAndMessaging::TranslateMessage(&msg);
             windows_sys::Win32::UI::WindowsAndMessaging::DispatchMessageW(&msg);
         }
@@ -1301,7 +1314,10 @@ pub fn open_another<H: Hosted>(
     ensure_class();
     register::<H>();
     let scale = look.scale;
-    hosted.form_mut().layout(&look.fonts());
+    {
+        let _layout = perf::timer(Metric::Layout);
+        hosted.form_mut().layout(&look.fonts());
+    }
     // XP's frame (XP folder windows): the window `TALLER` rows taller than the form, above it.
     let luna = luna_of(hosted.form(), &look);
     let dy = luna.as_ref().map_or(0, bevel_core::luna::Record::taller);
@@ -1932,6 +1948,7 @@ fn message<H: Hosted>(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> O
     // This window is the one of its kind every call by kind acts on while it handles this.
     let _scope = Scope::enter(TypeId::of::<H>(), hwnd);
     if msg == WM_PAINT {
+        let _kit_paint = perf::timer(Metric::KitPaint);
         let mut ps = PAINTSTRUCT::default();
         // Asked before BeginPaint, which empties the update region.
         let exact = lift::<H, bool>(|host| host.update_is_parts(hwnd)).unwrap_or(false);

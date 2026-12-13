@@ -157,6 +157,7 @@ impl Desktop {
 
     /// Item `i`'s lines in its tile and how many of them are its name.
     pub(super) fn tile_lines(&self, font: &Font, i: usize) -> (Vec<String>, usize) {
+        crate::perf::label();
         let item = &self.items[i];
         let mut lines = wrap_within(font, &item.name, WRAP);
         if lines.len() > 2 {

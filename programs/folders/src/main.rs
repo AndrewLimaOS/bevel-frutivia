@@ -2390,6 +2390,7 @@ fn wait_for_asked() {
             ASKED.with(|a| a.borrow_mut().clear());
             return;
         }
+        let _event = bevel_winkit::perf::event(&msg, true);
         // SAFETY: a message this thread just took.
         unsafe {
             TranslateMessage(&msg);
@@ -6993,6 +6994,8 @@ fn main() {
     kit::after_each_message(after_message);
     log("folders: started");
     bevel_winkit::log::watch_gui_resources();
+    // One session across the gaps between the last window closing and another opening.
+    let _session = bevel_winkit::perf::Session::start();
     open_arg(&arg);
     loop {
         // The first window opens once its place is read (`ask`): until then there is none.

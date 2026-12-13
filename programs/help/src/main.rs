@@ -491,6 +491,7 @@ fn run(caller: Caller, book: Catalog, target: Target) -> Result<(), String> {
     }
 
     let mut msg = MSG::default();
+    let _session = bevel_winkit::perf::Session::start();
     'windows: while kit::hwnd::<Classic>().is_some() || kit::hwnd::<Modern>().is_some() {
         for target in rx.try_iter() {
             match target {
@@ -505,6 +506,7 @@ fn run(caller: Caller, book: Catalog, target: Target) -> Result<(), String> {
             if GetMessageW(&mut msg, null_mut(), 0, 0) <= 0 {
                 break;
             }
+            let _event = bevel_winkit::perf::event(&msg, false);
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }

@@ -440,6 +440,7 @@ impl Desktop {
 
     /// The label's text in a small view (Details: cut to the Name column with "...").
     fn small_text(&self, font: &Font, i: usize) -> String {
+        crate::perf::label();
         let name = &self.items[i].name;
         if self.mode == ViewMode::Details {
             let room = self.columns.first().copied().unwrap_or(0) - DETAILS_LABEL_X - self.xp_inset() - DETAILS_LABEL_ROOM;

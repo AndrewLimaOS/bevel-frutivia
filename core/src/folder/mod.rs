@@ -39,6 +39,8 @@ pub mod xp_files;
 pub mod xp_tasks;
 #[cfg(test)]
 mod arrange_tests;
+#[cfg(test)]
+mod speed_tests;
 
 use std::collections::HashMap;
 

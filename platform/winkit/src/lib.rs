@@ -50,6 +50,7 @@ pub mod menu;
 pub mod off_thread;
 pub mod on_top;
 pub mod panic;
+pub mod perf;
 pub mod picture_file;
 pub mod pointer;
 pub mod preview;

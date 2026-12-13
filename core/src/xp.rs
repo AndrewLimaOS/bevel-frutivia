@@ -170,6 +170,7 @@ fn tray(fonts: &Fonts, width: i32, icons: usize, number: Option<usize>, clock: &
 /// off as XP shipped, switched on from Toolbars) right of the Start button, the task buttons after
 /// it (`xp_quick::layout`).
 pub fn bar_layout(theme: &Theme, fonts: &Fonts, width: i32, bar: &Bar) -> BarLayout {
+    let _layout = crate::perf::layout_pass();
     let number = bar.tray_number.as_ref().filter(|(_, text)| !text.is_empty()).map(|&(i, _)| i);
     let start = Rect::new(0, 0, START_W, theme.bar.height);
     let (w, arrow) = tray(fonts, width, bar.tray.len(), number, &bar.clock, &bar.clock_widest, bar.xp_arrow.is_some());

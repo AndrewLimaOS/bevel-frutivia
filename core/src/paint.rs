@@ -193,6 +193,7 @@ pub fn bar_layout(theme: &Theme, fonts: &Fonts, width: i32, bar: &Bar) -> BarLay
         crate::theme::BarStyle::Vista => return crate::vista::bar_layout(fonts, width, bar),
         crate::theme::BarStyle::Classic | crate::theme::BarStyle::Win31 => {}
     }
+    let _layout = crate::perf::layout_pass();
     let number = bar.tray_number.as_ref().filter(|(_, text)| !text.is_empty()).map(|&(i, _)| i);
     let quick = bar.quick_launch.as_ref().map(quick_launch::Band::shape);
     layout::bar_with(theme, fonts, width, bar.tasks.len(), bar.tray.len(), number, &bar.clock, &bar.clock_widest, bar.row, quick)

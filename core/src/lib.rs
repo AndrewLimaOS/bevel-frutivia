@@ -65,6 +65,7 @@ pub mod own_shortcuts;
 pub mod package;
 pub mod paint;
 pub mod paint_app;
+pub mod perf;
 pub mod picture_store;
 pub mod progman;
 pub mod programs;

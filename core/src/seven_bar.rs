@@ -123,6 +123,7 @@ pub fn plan(dpi: seven::Dpi, order: &[SlotOf], zone: i32, page: usize) -> Plan {
 
 /// The plan and the 7 layout of `bar` on a bar `width` wide.
 fn planned(fonts: &Fonts, width: i32, bar: &Bar) -> (Plan, seven::Layout) {
+    let _layout = crate::perf::layout_pass();
     let space = clock_space(fonts, bar);
     let dpi = bar.seven_dpi;
     // (the hidden-icons arrow only while some icon is hidden: brief 125)

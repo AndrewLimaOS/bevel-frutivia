@@ -725,12 +725,14 @@ fn main() {
     // Until the main window and every New Message window are closed (a message being written
     // outlives the main window, as in 98).
     let mut msg = windows_sys::Win32::UI::WindowsAndMessaging::MSG::default();
+    let _session = bevel_winkit::perf::Session::start();
     while kit::hwnd::<Mail>().is_some() || !kit::windows::<compose::Compose>().is_empty() {
         // SAFETY: the standard message loop.
         unsafe {
             if windows_sys::Win32::UI::WindowsAndMessaging::GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) <= 0 {
                 break;
             }
+            let _event = bevel_winkit::perf::event(&msg, false);
             windows_sys::Win32::UI::WindowsAndMessaging::TranslateMessage(&msg);
             windows_sys::Win32::UI::WindowsAndMessaging::DispatchMessageW(&msg);
         }
