@@ -428,11 +428,48 @@ fn hide_with(taskbar: &dyn Taskbar, places: &Places) -> bool {
 }
 
 /// The last hide could not finish for an answer it did not get: the bar's tick asks again
-/// (`ask_again_due`), a bounded number of times.
+/// (`ask_again_due`), a bounded number of times. A hide for another reason (Explorer restarted, the
+/// taskbar popped up, a switch back) starts the count afresh, so the tick's asking can begin again
+/// after it stopped; the tick's own tries count on.
 fn ask_again_later() {
-    UNKNOWN_TRIES.with(|t| t.set(t.get().saturating_add(1)));
-    if UNKNOWN_TRIES.with(|t| t.get()) == ASK_AGAIN_MOST {
-        log("hide: Windows' taskbar's setting stayed unknown; it is no longer asked on the tick (its strip may stay reserved until Explorer answers)");
+    let retrying = RETRYING.with(std::cell::Cell::get);
+    UNKNOWN_TRIES.with(|t| t.set(if retrying { t.get().saturating_add(1) } else { 1 }));
+    if UNKNOWN_TRIES.with(|t| t.get()) == ASK_AGAIN_MOST && !STOPPED_LOGGED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        log("hide: Windows' taskbar's setting stayed unknown; it is no longer asked on the tick (its strip may stay reserved until Explorer answers; asked again at the next hide, when the taskbar shows or Explorer restarts)");
+    }
+}
+
+thread_local! {
+    /// The hide running now is the tick's ask again (`ask_again_on_tick`).
+    static RETRYING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Logged once per program run: the tick stopped asking.
+static STOPPED_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Logged once per program run: a tick's ask was skipped because Explorer did not answer.
+static SKIPPED_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The bar's 2-second tick, while the last hide's answer is unknown (`ask_again_due`): asked again
+/// only when Explorer's own taskbar answers now (`answers`: IsHungAppWindow, then WM_NULL within
+/// 200 ms), so a slow Explorer right after sign-in never holds the bar's thread for the stand-in's
+/// 2 s passing-on (a review of round 2 of the repairs after an outside review of 2026-12-12: up to
+/// a minute of a frozen bar and 30 log lines). A skipped tick counts as a try: after
+/// `ASK_AGAIN_MOST` ticks (about a minute) the tick stops until another hide starts afresh.
+pub fn ask_again_on_tick(answers: impl FnOnce() -> bool, hide: impl FnOnce()) {
+    if !ask_again_due() {
+        return;
+    }
+    if answers() {
+        RETRYING.with(|r| r.set(true));
+        hide();
+        RETRYING.with(|r| r.set(false));
+    } else {
+        if !SKIPPED_LOGGED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            log("hide: Windows' taskbar does not answer yet; its setting is asked again on a later tick");
+        }
+        RETRYING.with(|r| r.set(true));
+        ask_again_later();
+        RETRYING.with(|r| r.set(false));
     }
 }
 
@@ -882,7 +919,9 @@ mod tests {
         // Marked: the tick asks again, a bounded number of times.
         assert!(ask_again_due(), "asked again on the next ticks");
         for _ in 1..ASK_AGAIN_MOST {
-            hide_with(&lost, run);
+            ask_again_on_tick(|| true, || {
+                hide_with(&lost, run);
+            });
         }
         assert!(!ask_again_due(), "no longer asked after {ASK_AGAIN_MOST} tries");
         UNKNOWN_TRIES.with(|t| t.set(1));
@@ -944,6 +983,40 @@ mod tests {
         assert!(hide_with(&fine, run));
         assert_eq!(fine.told.borrow().as_slice(), [ABS_AUTOHIDE]);
         assert!(!ask_again_due());
+        SWITCHED_ON.with(|s| s.set(false));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A review of round 2 of the repairs after an outside review of 2026-12-12: the tick asks again
+    /// only when Explorer answers now (a tick it does not is skipped, with no hide and so no call
+    /// through the stand-in), a skipped tick counts toward the limit, and after the limit a hide for
+    /// another reason starts the asking afresh.
+    #[test]
+    fn the_ticks_ask_again_waits_for_explorer_and_can_start_again() {
+        let (dir, places) = scratch("tick");
+        let run = &run_of(&places[..1], None);
+        let lost = Fake { unknown: true, ..Fake::new(0) };
+        UNKNOWN_TRIES.with(|t| t.set(0));
+        assert!(!hide_with(&lost, run));
+        assert!(ask_again_due());
+        // Explorer does not answer: no hide on these ticks, each counted.
+        let hides = std::cell::Cell::new(0);
+        for _ in 1..ASK_AGAIN_MOST {
+            ask_again_on_tick(|| false, || hides.set(hides.get() + 1));
+        }
+        assert_eq!(hides.get(), 0, "nothing asked of a taskbar that does not answer");
+        assert!(!ask_again_due(), "stopped after {ASK_AGAIN_MOST} ticks");
+        ask_again_on_tick(|| panic!("not asked once stopped"), || panic!("no hide once stopped"));
+        // A hide for another reason (the taskbar showed again): the tick may ask again.
+        assert!(!hide_with(&lost, run));
+        assert!(ask_again_due());
+        // Explorer answers now: the tick's hide runs and a certain answer ends the asking.
+        let answered = Fake::new(0);
+        ask_again_on_tick(|| true, || {
+            hide_with(&answered, run);
+        });
+        assert!(!ask_again_due());
+        assert_eq!(answered.told.borrow().as_slice(), [ABS_AUTOHIDE]);
         SWITCHED_ON.with(|s| s.set(false));
         fs::remove_dir_all(dir).unwrap();
     }

@@ -4423,8 +4423,9 @@ fn tick(bar: HWND) {
         hide_windows_taskbar();
     } else if ticks % REFRESH_TICKS == 0 && explorer::ask_again_due() && in_charge_now() {
         // The last hide could not read Windows' auto-hide answer for certain: asked again (a few
-        // dozen times at most, `explorer::ask_again_due`), so its strip is freed once it answers.
-        hide_windows_taskbar();
+        // dozen times at most, `explorer::ask_again_due`), so its strip is freed once it answers;
+        // only when Explorer's taskbar answers now (200 ms at most on this thread).
+        explorer::ask_again_on_tick(|| explorer::answers(explorer::explorer_tray()), hide_windows_taskbar);
     }
     // Screen size or Windows display scale changed?
     let (now_monitor, now_dpi) = primary_monitor();
