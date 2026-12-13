@@ -3179,7 +3179,7 @@ fn front_at_press() -> (Option<u64>, Option<u64>) {
 
 /// A click on a task button: one window comes to the front (or is minimized if it already
 /// is); several windows get a list to pick from (`tasks::click` decides).
-fn click_task(bar: HWND, index: usize) {
+fn click_task(bar: HWND, index: usize, seen: Option<(Option<u64>, Option<u64>)>) {
     let Some((windows, list_was_open)) = with_app(|app| {
         let list_was_open = std::mem::take(&mut app.pressed_closed_list);
         app.groups.get(index).map(|g| (g.windows.clone(), list_was_open))
@@ -3188,10 +3188,10 @@ fn click_task(bar: HWND, index: usize) {
         return;
     };
     // The window in front as the press saw it (`tasks::front_seen`: not the tick's, which can be
-    // 100 ms old, nor the release's, after a menu the press closed had handed the front on);
-    // read now only without a press (a click made otherwise). Outside the app state: whether the
-    // button's one window is minimized.
-    let (front, raw) = with_app(|app| app.press_front.take()).flatten().unwrap_or_else(|| {
+    // 100 ms old, nor the release's, after a menu the press closed had handed the front on), handed
+    // over by the release (`seen`); read now only without a press (a click made otherwise). Outside
+    // the app state: whether the button's one window is minimized.
+    let (front, raw) = seen.unwrap_or_else(|| {
         let front = window_list::active_window();
         let front = (!front.is_null()).then_some(front as u64);
         (front, front)
@@ -6491,9 +6491,13 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
                 }
                 return 0;
             }
-            let Some((index, press, from, count)) = with_app(|app| {
+            // The window in front as the press saw it is taken with the press, before the mouse is
+            // given back: ReleaseCapture sends WM_CAPTURECHANGED at once, which forgets it (an
+            // outside review of 2026-12-12, finding 26: the click then read the new front and could
+            // minimize the window it should have raised).
+            let Some((index, press, from, count, seen)) = with_app(|app| {
                 let index = app.pressed.take()?;
-                Some((index, app.press.take(), app.drag_from.take(), app.groups.len()))
+                Some((index, app.press.take(), app.drag_from.take(), app.groups.len(), app.press_front.take()))
             })
             .flatten() else {
                 // Nothing of the bar's was held: the mouse must not stay with the bar all the same.
@@ -6524,12 +6528,10 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
                         static BACK: AtomicU32 = AtomicU32::new(0);
                         bevel_winkit::log::counted(&BACK, "task buttons: a press went past the drag threshold, the button stayed in its place: a click");
                     }
-                    click_task(bar, index);
+                    click_task(bar, index, seen);
                 }
                 // Let go elsewhere: nothing (the review of brief 90, R2).
-                Release::Nothing => {
-                    with_app(|app| app.press_front = None);
-                }
+                Release::Nothing => {}
             }
             return 0;
         }
@@ -7085,6 +7087,31 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An outside review of 2026-12-12, finding 26, in the order of the events: a task button
+    /// pressed while one of Bevel95's menus was in front (the press closes it, so the window seen in
+    /// front is none: `tasks::front_seen`); the front changes to the button's window before the
+    /// release; the release gives the mouse back (ReleaseCapture sends WM_CAPTURECHANGED at once,
+    /// which forgets `press_front`); then the click. Decided from what the press saw, the window
+    /// comes forward; decided from the front read after the capture went, it was minimized. The
+    /// release takes the snapshot with the press, before ReleaseCapture, and hands it to the click
+    /// (read in the source: the window procedure needs a live desktop).
+    #[test]
+    fn a_task_click_decides_from_the_front_its_press_saw() {
+        use bevel_core::tasks::{Click, ClickState, click, front_seen};
+        let seen = front_seen(Some(99), None, true);
+        let state = |front| ClickState { front, minimized: false, list_was_open: false };
+        assert_eq!(click(&[7], state(seen)), Click::Activate(7), "from the press's snapshot");
+        assert_eq!(click(&[7], state(Some(7))), Click::Minimize(7), "from the front read after the capture went");
+        let source = include_str!("bar.rs");
+        let release = source.split("WM_LBUTTONUP => {").nth(1).and_then(|s| s.split("WM_CAPTURECHANGED => {").next()).unwrap();
+        let taken = release.find("app.press_front.take()").expect("the release takes the snapshot");
+        let given_back = release[taken..].find("ReleaseCapture()").expect("then gives the mouse back");
+        assert!(given_back > 0);
+        assert!(release.contains("click_task(bar, index, seen)"), "the snapshot goes to the click");
+        let click_body = source.split("fn click_task(").nth(1).and_then(|s| s.split("\n}\n").next()).unwrap();
+        assert!(!click_body.contains("press_front"), "the click never reads what the capture's end may have cleared");
+    }
 
     /// `check_place`'s readings become the rule's facts unchanged, Explorer's answer and setting
     /// not yet asked; and only a look that would correct asks them (the review of 2026-12-08).
