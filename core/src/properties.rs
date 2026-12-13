@@ -499,9 +499,9 @@ fn check_label(check: Check) -> &'static str {
         Check::QuarterSizes => "Allow &quarter sizes (not as sharp)",
         // Ours (PROVISIONAL), under the group's title "Properties".
         Check::WindowsDisplay => "&Open Windows' own display settings",
-        // Ours (brief 120, step 4), in the quarter sizes' place under 7: its words say Windows 7 had
-        // no such thing.
-        Check::ThickLines => "T&hicker lines at larger sizes (not in Windows 7)",
+        // Ours (brief 120, step 4), in the quarter sizes' place under 7: its words say it is Bevel95's
+        // own (2026-12-12: "(not in Windows 7)" read as if it were unavailable in the 7 look).
+        Check::ThickLines => "T&hicker lines at larger sizes (Bevel95's own)",
         // Windows 7's Enable transparency (Window Color and Appearance), shortened to fit beside
         // the Aero list.
         Check::Transparency => "&Transparency",
@@ -4654,7 +4654,7 @@ mod tests {
         Font::new("test".into(), false, 13, 11, vec![glyph]).unwrap()
     }
 
-    /// Brief 120, step 4: "Thicker lines at larger sizes (not in Windows 7)" stands inside its group
+    /// Brief 120, step 4: "Thicker lines at larger sizes (Bevel95's own)" stands inside its group
     /// in every look's letters (MS Sans Serif for 95 and 98, Tahoma for 2000): since brief 123 the
     /// Windows 7 group under the Size group on the Theme page, the quarter sizes' box grey.
     #[test]
