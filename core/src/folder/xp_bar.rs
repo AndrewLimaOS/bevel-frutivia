@@ -259,6 +259,11 @@ const SEARCH_NUDGE: (i32, i32) = (0, 1);
 const SEARCH_32: crate::art::Pic = crate::art::pic_exactly::<{ 32 * 32 * 4 }>("xp4/icon/search-32", Look::WinXp);
 const SEARCH_48: crate::art::Pic = crate::art::pic_exactly::<{ 48 * 48 * 4 }>("xp4/icon/search-48", Look::WinXp);
 
+/// Whether XP supplies a larger picture for this cell, without opening the picture.
+pub(crate) fn has_tool_native(state: i32) -> bool {
+    SEARCH_FROM_ICON && (0..24).contains(&state) && state % 6 == 3
+}
+
 /// The toolbar picture of state `state` of `tools_with_grayed` (0..5 normal, 6..11 lit, 12..23 the
 /// same grayed) at `n` square, drawn from XP's larger pictures of the same drawing, and where it sits
 /// against the 1x box (1x pixels); `None` where XP has no larger picture of it (Back, Forward, Up,
@@ -266,15 +271,14 @@ const SEARCH_48: crate::art::Pic = crate::art::pic_exactly::<{ 48 * 48 * 4 }>("x
 /// the plain one (`xp4::hot_from`: shell32 215 is 214 recoloured, same outline); grayed: the picture
 /// at its size grayed by `grayed`, as comctl32 grays the picture it is given.
 pub fn tool_native(state: i32, n: i32) -> Option<(Icon, (i32, i32))> {
-    let base = state.rem_euclid(12);
-    if !SEARCH_FROM_ICON || base % 6 != 3 || !(0..24).contains(&state) || n <= 0 {
+    if !has_tool_native(state) || n <= 0 {
         return None;
     }
     let sizes = [32, 48];
     let natives: [&[u8]; 2] = [&SEARCH_32, &SEARCH_48];
     let i = crate::xp4::native_for(&sizes, n);
     let native = crate::luna::icon_of(natives[i], sizes[i]);
-    let native = if base >= 6 {
+    let native = if state % 12 >= 6 {
         crate::xp4::hot_from(&native, &tool_picture(Tool::Search, false)?, &tool_picture(Tool::Search, true)?)
     } else {
         native

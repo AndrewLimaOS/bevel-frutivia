@@ -58,7 +58,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::log::{log, log_win32};
 use crate::perf::{self, Metric};
-use crate::util::{blit, point, take_focus, wide};
+use crate::util::{point, take_focus, wide};
+
+mod paint;
+#[cfg(test)]
+mod paint_tests;
 
 pub const KIT_CLASS: &str = "Bevel95Window";
 /// The caret's blink timer; a window's own timers use other ids.
@@ -215,10 +219,8 @@ struct Host<H: Hosted> {
     hot_part: Option<PartOf<H>>,
     /// The hot area inside that part (`Form::hot_area`), for a part with several.
     hot_area: Option<bevel_core::fb::Rect>,
-    /// Partial repaints (Paint's canvas, 2026-12-01): the window's 1x picture as last painted,
-    /// kept only for a form that has named the parts it changed (`Form::take_dirty`), and those
-    /// parts waiting to be painted. Every other window paints whole as before.
-    kept: RefCell<Option<Framebuffer>>,
+    /// Storage for this window, distinct from whether a partial repaint is valid.
+    buffers: paint::Buffers,
     parts: RefCell<Vec<bevel_core::fb::Rect>>,
     uses_parts: Cell<bool>,
 }
@@ -235,13 +237,16 @@ fn scrub(fb: &mut Framebuffer) {
 
 /// Whether XP's frame goes around `form` painted with `look`, and the frame it paints: a dry
 /// painting at 1x, recorded (`luna::record`).
-fn luna_of<F: Form>(form: &F, look: &Look) -> Option<bevel_core::luna::Record> {
+fn luna_of<F: Form>(form: &F, look: &Look, secret: bool) -> Option<bevel_core::luna::Record> {
     if look.theme.bar_style != bevel_core::theme::BarStyle::Xp {
         return None;
     }
     let (w, h) = form.size();
     let mut fb = Framebuffer::new(w.max(1), h.max(1), 0);
     let ((), recs) = bevel_core::luna::record(|| form.paint(&mut fb, look.theme, &look.fonts()));
+    if secret {
+        scrub(&mut fb);
+    }
     bevel_core::luna::window_frame(recs, (w, h))
 }
 
@@ -312,7 +317,7 @@ impl<H: Hosted> Host<H> {
 
     /// Finds whether XP's frame goes around the window (at the start and after a change of look).
     fn find_luna(&mut self) {
-        let rec = luna_of(self.hosted.form(), &self.look);
+        let rec = luna_of(self.hosted.form(), &self.look, H::holds_secret());
         self.luna = rec.is_some();
         *self.luna_rec.borrow_mut() = rec;
         if !self.luna {
@@ -344,7 +349,7 @@ impl<H: Hosted> Host<H> {
     /// those). The redraw job of 2026-12-06: these used to paint the whole window.
     fn repaint_parts(&self, parts: &[bevel_core::fb::Rect]) -> Todo<H> {
         self.uses_parts.set(true);
-        let kept = self.kept.borrow().is_some() && self.plain();
+        let kept = self.buffers.valid && self.plain();
         let s = self.look.scale;
         let (ox, oy) = self.origin;
         let (ew, eh) = (s.len(self.extent.0), s.len(self.extent.1));
@@ -386,137 +391,6 @@ impl<H: Hosted> Host<H> {
             DeleteObject(update);
             same
         }
-    }
-
-    /// Paints only the parts the form named (`parts`) into the kept picture, enlarges and copies
-    /// just those, when they are all Windows wants painted (`exact`). False: the whole window
-    /// must be painted.
-    fn paint_parts(&self, hdc: windows_sys::Win32::Graphics::Gdi::HDC, exact: bool, paint: &mut Option<perf::Timer>) -> bool {
-        let parts = std::mem::take(&mut *self.parts.borrow_mut());
-        let form = self.hosted.form();
-        let (w, h) = form.size();
-        let mut kept = self.kept.borrow_mut();
-        let Some(fb) = kept.as_mut().filter(|fb| (fb.width, fb.height) == (w, h)) else { return false };
-        if !exact || parts.is_empty() || !self.plain() {
-            return false;
-        }
-        let s = self.look.scale;
-        let rects: Vec<_> = parts.iter().filter_map(|&r| self.screen_part(r)).collect();
-        for &r in &parts {
-            if !form.paint_part(fb, self.look.theme, &self.look.fonts(), r) {
-                return false;
-            }
-        }
-        drop(paint.take());
-        let _present = perf::timer(Metric::Present);
-        for r in rects {
-            crate::util::blit_at(hdc, &s.enlarge_part(fb, r), r.x, r.y);
-        }
-        true
-    }
-
-    /// `clip`: what Windows asked to have painted (screen pixels of the window).
-    fn paint(&self, hdc: windows_sys::Win32::Graphics::Gdi::HDC, exact: bool, clip: RECT) {
-        // A failed part and the full redraw it needs count as a single paint.
-        let mut paint = Some(perf::timer(Metric::Paint));
-        if self.uses_parts.get() && self.paint_parts(hdc, exact, &mut paint) {
-            return;
-        }
-        self.parts.borrow_mut().clear();
-        let form = self.hosted.form();
-        let (w, h) = form.size();
-        let mut fb = Framebuffer::new(w, h, 0);
-        // Under XP's frame at a whole size above 1 (`xp_drawn = upscaled`): XP's own icons noted at
-        // 1x and laid again smoothly over the enlarged picture (`luna::lay_icons`).
-        let q = self.look.scale.quarters();
-        let whole = if self.luna && q > 4 && q % 4 == 0 { q / 4 } else { 1 };
-        // And every part of XP's that has a 4x master noted at 1x and laid again from it
-        // (`luna::lay_masters`), at whole and quarter sizes alike.
-        let masters = self.luna && q > 4 && bevel_core::luna::upscaled();
-        let ((((), recs), icons), form_ops) =
-            bevel_core::luna::parts(masters, || {
-                bevel_core::luna::with_icons(whole, || {
-                    bevel_core::luna::record(|| bevel_core::luna_controls::with_hot(self.hot_at, || form.paint(&mut fb, self.look.theme, &self.look.fonts())))
-                })
-            });
-        let (ox, mut oy) = self.origin;
-        let mut ops: Vec<bevel_core::luna::Op> = form_ops.into_iter().map(|op| op.moved(ox, self.origin.1)).collect();
-        // The caption's icon, noted as the form's icons are (XP's own laid smooth above size 1).
-        let mut frame_icons = Vec::new();
-        if self.luna {
-            // XP's frame around the classic picture, `TALLER` rows above it (XP folder windows).
-            let rec = bevel_core::luna::window_frame(recs, (w, h));
-            if let Some(rec) = &rec {
-                let taller = rec.taller();
-                let mut framed = Framebuffer::new(w, h + taller, 0);
-                framed.blit(&fb, 0, taller);
-                let (frame_ops, caption_icons) = bevel_core::luna::with_icons(whole, || bevel_core::luna::paint(&mut framed, rec, self.luna_hot, &self.look.regular));
-                frame_icons = caption_icons;
-                fb = framed;
-                oy -= taller;
-                ops.extend(frame_ops.into_iter().map(|op| op.moved(ox, oy)));
-            }
-            *self.luna_rec.borrow_mut() = rec;
-        }
-        if self.extent != (fb.width, fb.height) || (ox, oy) != (0, 0) || form.drop_rect().is_some() {
-            // An open list (past the form's edges or not): the form and the list, each where
-            // it goes.
-            let mut whole = Framebuffer::new(self.extent.0, self.extent.1, 0);
-            whole.blit(&fb, ox, oy);
-            if let Some(d) = form.drop_rect() {
-                let mut list = Framebuffer::new(d.w, d.h, 0);
-                form.paint_drop(&mut list, self.look.theme, &self.look.fonts());
-                whole.blit(&list, d.x + ox, d.y + self.origin.1);
-            }
-            fb = whole;
-        }
-        // Windows asked for part of the window only (a blinking caret, the status bar's help): only
-        // that part of the picture is enlarged and copied, each pixel what the whole would have
-        // there (`Scale::enlarge_part`). Not where pictures are laid over the enlarged one (XP's
-        // masters and icons above size 1).
-        let s = self.look.scale;
-        let (full_w, full_h) = (s.len(fb.width), s.len(fb.height));
-        let (x0, y0) = (clip.left.max(0), clip.top.max(0));
-        let (x1, y1) = (clip.right.min(full_w), clip.bottom.min(full_h));
-        let laid_over = (masters && !ops.is_empty()) || !icons.is_empty() || !frame_icons.is_empty();
-        drop(paint);
-        let present = perf::timer(Metric::Present);
-        if !laid_over && x1 > x0 && y1 > y0 && (x0, y0, x1, y1) != (0, 0, full_w, full_h) {
-            let r = bevel_core::fb::Rect::new(x0, y0, x1 - x0, y1 - y0);
-            let mut part = s.enlarge_part(&fb, r);
-            crate::util::blit_at(hdc, &part, r.x, r.y);
-            drop(present);
-            if H::holds_secret() {
-                scrub(&mut part);
-                scrub(&mut fb);
-                return;
-            }
-            let plain = self.plain() && (fb.width, fb.height) == (w, h) && ops.is_empty();
-            *self.kept.borrow_mut() = (self.uses_parts.get() && plain).then_some(fb);
-            return;
-        }
-        let mut big = self.look.scale.enlarge(&fb);
-        if masters && !ops.is_empty() {
-            bevel_core::luna::lay_masters(&mut big, &fb, &ops, self.look.scale);
-        }
-        if !icons.is_empty() {
-            bevel_core::luna::lay_icons(&mut big, &icons, whole, (ox, self.origin.1));
-        }
-        if !frame_icons.is_empty() {
-            bevel_core::luna::lay_icons(&mut big, &frame_icons, whole, (ox, oy));
-        }
-        blit(hdc, &big, big.width);
-        drop(present);
-        // A window that shows a secret (a Wi-Fi key, shown): its pictures are overwritten once on
-        // the screen, and none is kept.
-        if H::holds_secret() {
-            scrub(&mut big);
-            scrub(&mut fb);
-            return;
-        }
-        // A window that paints in parts keeps its 1x picture for the next part.
-        let plain = self.plain() && (fb.width, fb.height) == (w, h) && ops.is_empty() && icons.is_empty();
-        *self.kept.borrow_mut() = (self.uses_parts.get() && plain).then_some(fb);
     }
 
     /// Handles one message; returns its answer (`None`: Windows' default) and what to do after.
@@ -783,7 +657,7 @@ impl<H: Hosted> Host<H> {
                 let dirty = self.hosted.form_mut().take_dirty();
                 if let Some(parts) = dirty.clone()
                     && self.uses_parts.get()
-                    && self.kept.borrow().is_some()
+                    && self.buffers.valid
                     && self.plain()
                 {
                     let mut later = Vec::new();
@@ -897,7 +771,7 @@ impl<H: Hosted> Host<H> {
             // then is kept.
             match self.hosted.form_mut().take_dirty() {
                 Some(parts) if !reshape && !luna_repaint => {
-                    let first = !self.uses_parts.replace(true) || self.kept.borrow().is_none();
+                    let first = !self.uses_parts.replace(true) || !self.buffers.valid;
                     if first {
                         later.push(Later::Repaint);
                     } else {
@@ -1189,7 +1063,15 @@ pub fn picture<H: Hosted>() -> Option<bevel_core::fb::Framebuffer> {
                 fb.set(x, v, 0);
             }
         }
-        host.look.scale.enlarge(&fb)
+        if host.look.scale.whole_number() == Some(1) {
+            fb
+        } else {
+            let big = host.look.scale.enlarge(&fb);
+            if H::holds_secret() {
+                scrub(&mut fb);
+            }
+            big
+        }
     })
 }
 
@@ -1319,7 +1201,7 @@ pub fn open_another<H: Hosted>(
         hosted.form_mut().layout(&look.fonts());
     }
     // XP's frame (XP folder windows): the window `TALLER` rows taller than the form, above it.
-    let luna = luna_of(hosted.form(), &look);
+    let luna = luna_of(hosted.form(), &look, H::holds_secret());
     let dy = luna.as_ref().map_or(0, bevel_core::luna::Record::taller);
     let (w, h) = hosted.form().size();
     let (w, h) = (scale.len(w), scale.len(h + dy));
@@ -1369,7 +1251,7 @@ pub fn open_another<H: Hosted>(
         hot_at: None,
         hot_part: None,
         hot_area: None,
-        kept: RefCell::new(None),
+        buffers: paint::Buffers::default(),
         parts: RefCell::new(Vec::new()),
         uses_parts: Cell::new(false),
     };
@@ -1449,6 +1331,7 @@ pub fn close<H: Hosted>() {
 pub fn retheme_with<H: Hosted>(look: Look, place: impl FnOnce(i32, i32, RECT) -> (i32, i32)) {
     let scale = look.scale;
     let Some((hwnd, w, h, dy)) = lift::<H, _>(|host| {
+        host.buffers = paint::Buffers::default();
         host.look = Look { scale, ..look };
         host.relayout();
         // XP's frame comes or goes with the look (XP folder windows).
@@ -1954,7 +1837,9 @@ fn message<H: Hosted>(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> O
         let exact = lift::<H, bool>(|host| host.update_is_parts(hwnd)).unwrap_or(false);
         // SAFETY: paired BeginPaint/EndPaint on our own window.
         let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
-        lift::<H, ()>(|host| host.paint(hdc, exact, ps.rcPaint));
+        lift::<H, ()>(|host| {
+            host.paint(exact, ps.rcPaint, |fb, src, x, y| crate::util::blit_region(hdc, fb, src, x, y));
+        });
         // SAFETY: see above.
         unsafe { EndPaint(hwnd, &ps) };
         return Some(0);

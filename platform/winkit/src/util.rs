@@ -151,14 +151,21 @@ pub fn rect_h(r: &RECT) -> i32 {
 
 /// Copies `fb` (a part of the window's picture, already enlarged) to (x, y) of the window.
 pub fn blit_at(hdc: HDC, fb: &Framebuffer, x: i32, y: i32) {
-    if fb.width <= 0 || fb.height <= 0 {
+    blit_region(hdc, fb, bevel_core::fb::Rect::new(0, 0, fb.width, fb.height), x, y);
+}
+
+/// Copy rows directly from a top-down picture, including a narrow clip at 1×. Keep the
+/// original stride and let GDI start at the first requested column.
+pub(crate) fn blit_region(hdc: HDC, fb: &Framebuffer, src: bevel_core::fb::Rect, x: i32, y: i32) {
+    if src.w <= 0 || src.h <= 0 || src.x < 0 || src.y < 0 || src.right() > fb.width || src.bottom() > fb.height {
         return;
     }
+    let rows = &fb.pixels[src.y as usize * fb.width as usize..src.bottom() as usize * fb.width as usize];
     let info = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: size_of::<BITMAPINFOHEADER>() as u32,
             biWidth: fb.width,
-            biHeight: -fb.height,
+            biHeight: -src.h,
             biPlanes: 1,
             biBitCount: 32,
             biCompression: BI_RGB,
@@ -166,9 +173,10 @@ pub fn blit_at(hdc: HDC, fb: &Framebuffer, x: i32, y: i32) {
         },
         ..Default::default()
     };
-    // SAFETY: `fb.pixels` holds width*height 32-bit pixels matching `info`, alive for the call.
+    // SAFETY: rows contains src.h full rows of fb.width 32-bit pixels and lives for
+    // the call. The requested columns lie within each of those rows.
     unsafe {
-        SetDIBitsToDevice(hdc, x, y, fb.width as u32, fb.height as u32, 0, 0, 0, fb.height as u32, fb.pixels.as_ptr().cast(), &info, DIB_RGB_COLORS)
+        SetDIBitsToDevice(hdc, x, y, src.w as u32, src.h as u32, src.x, 0, 0, src.h as u32, rows.as_ptr().cast(), &info, DIB_RGB_COLORS)
     };
 }
 
@@ -210,6 +218,57 @@ pub fn blit(hdc: HDC, fb: &Framebuffer, width: i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_clip_uses_the_original_stride_and_first_column() {
+        use bevel_core::fb::Rect;
+        use windows_sys::Win32::Graphics::Gdi::{
+            CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetPixel, SelectObject,
+        };
+
+        let mut source = Framebuffer::new(17, 13, 0);
+        for (i, pixel) in source.pixels.iter_mut().enumerate() {
+            *pixel = 0xff00_0000 | ((i + 1) as u32 * 0x010101);
+        }
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: 9,
+                biHeight: -7,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut got = Vec::new();
+        // SAFETY: a memory DC with a private 32-bit bitmap. All coordinates are inside
+        // that bitmap. Its previous selection is restored before the bitmap is deleted.
+        unsafe {
+            let dc = CreateCompatibleDC(null_mut());
+            assert!(!dc.is_null());
+            let mut pixels = null_mut();
+            let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut pixels, null_mut(), 0);
+            assert!(!bitmap.is_null());
+            let previous = SelectObject(dc, bitmap);
+            blit_at(dc, &Framebuffer::new(9, 7, 0), 0, 0);
+            blit_region(dc, &source, Rect::new(5, 4, 6, 3), 2, 1);
+            blit_region(dc, &source, Rect::new(16, 12, 1, 1), 8, 6);
+            for y in 0..7 {
+                for x in 0..9 {
+                    got.push(GetPixel(dc, x, y));
+                }
+            }
+            SelectObject(dc, previous);
+            DeleteObject(bitmap);
+            DeleteDC(dc);
+        }
+        let mut expected = Framebuffer::new(9, 7, 0);
+        expected.blit_part(&source, Rect::new(5, 4, 6, 3), 2, 1);
+        expected.blit_part(&source, Rect::new(16, 12, 1, 1), 8, 6);
+        assert!(got.iter().zip(expected.pixels).all(|(&a, b)| a == b & 0x00ff_ffff));
+    }
 
     /// A name Windows refuses is asked for once, logged once, and then stays failed (the fourth
     /// safety review of 2026-11-18, C5: every guard asked again and logged again).

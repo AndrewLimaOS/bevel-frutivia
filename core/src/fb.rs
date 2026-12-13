@@ -89,7 +89,7 @@ impl Icon {
 
 /// Pixels are `0xAARRGGBB`. Stored little-endian that is B,G,R,A in memory, which is the
 /// layout of a 32-bit Windows DIB section, so the platform layer can copy rows straight in.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Framebuffer {
     pub width: i32,
     pub height: i32,
@@ -100,6 +100,17 @@ impl Framebuffer {
     pub fn new(width: i32, height: i32, color: u32) -> Framebuffer {
         assert!(width >= 0 && height >= 0, "negative framebuffer size");
         Framebuffer { width, height, pixels: vec![color; (width * height) as usize] }
+    }
+
+    /// Start a fresh canvas, keeping the allocation when it is large enough.
+    pub fn reset(&mut self, width: i32, height: i32, color: u32) {
+        assert!(width >= 0 && height >= 0, "negative framebuffer size");
+        let len = (width * height) as usize;
+        self.pixels.clear();
+        self.pixels.reserve_exact(len);
+        self.pixels.resize(len, color);
+        self.width = width;
+        self.height = height;
     }
 
     pub fn get(&self, x: i32, y: i32) -> u32 {
@@ -265,6 +276,17 @@ fn blend(dst: u32, src: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resetting_a_canvas_replaces_every_pixel_and_reuses_its_storage() {
+        let mut fb = Framebuffer::new(9, 7, 0xffff_ffff);
+        let storage = fb.pixels.as_ptr();
+        for (w, h, color) in [(9, 7, 0), (3, 5, 0xff12_3456), (0, 0, 0), (7, 9, 0xff00_0000)] {
+            fb.reset(w, h, color);
+            assert_eq!(fb, Framebuffer::new(w, h, color));
+            assert_eq!(fb.pixels.as_ptr(), storage);
+        }
+    }
 
     /// A picture laid over black and over white gives back its own see-through share and its
     /// premultiplied colour: opaque, see-through and half see-through pixels (brief 125).

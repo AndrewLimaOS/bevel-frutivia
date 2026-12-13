@@ -146,7 +146,7 @@ fn note(
     r: Rect,
     icon: bool,
 ) {
-    if !noting() || (master(part, state).is_none() && !has_native(part, state)) {
+    if !noting() || (master_source(part, state).is_none() && !has_native(part, state)) {
         return;
     }
     let ((ox, oy), clip) = PLACE.with(Cell::get);
@@ -466,16 +466,19 @@ pub fn use_folder_masters() {
     let _ = crate::luna::CAPTION_BIGGER.set(crate::xp_icons::bigger);
 }
 
-/// THE one lookup for a part's 4x master in `state` (straight alpha), `None` without one.
-pub fn master(part: Part, state: i32) -> Option<Icon> {
+/// Recording a part needs only the table entry. Decode its pixels on a cache miss in `shrunk`.
+fn master_source(part: Part, state: i32) -> Option<Pic> {
     if matches!(part, Part::Folder(crate::folder::xp_bar::Part::Tools)) && !TOOL_PICTURES {
         return None;
     }
     let name = name(part, state)?;
     let folder: &[(&str, Pic)] = FOLDER.get().copied().unwrap_or(&[]);
-    let (_, bytes) = MASTERS.iter().chain(folder).find(|(n, _)| *n == name)?;
-    let w = 4 * one_x_width(part);
-    Some(crate::luna::icon_of(bytes, w))
+    MASTERS.iter().chain(folder).find(|(n, _)| *n == name).map(|&(_, pic)| pic)
+}
+
+/// A part's 4x master in `state` (straight alpha), `None` without one.
+pub fn master(part: Part, state: i32) -> Option<Icon> {
+    Some(crate::luna::icon_of(master_source(part, state)?, 4 * one_x_width(part)))
 }
 
 /// A part drawn above size 1 from XP's OWN larger pictures of the same drawing rather than from a
@@ -503,7 +506,7 @@ fn native(part: Part, state: i32, n: i32) -> Option<Placed> {
 
 /// Whether `part` in `state` is drawn from XP's own larger pictures above size 1 (`native`).
 fn has_native(part: Part, state: i32) -> bool {
-    native(part, state, 48).is_some()
+    matches!(part, Part::Folder(crate::folder::xp_bar::Part::Tools)) && crate::folder::xp_bar::has_tool_native(state)
 }
 
 /// The 1x width of a part's picture (the masters are 4 times it).
@@ -594,6 +597,97 @@ pub fn corner_insets(scale: Scale) -> Vec<(i32, i32)> {
     rows
 }
 
+/// Each covered 1x row can have separate runs, e.g. the left and right frame edges.
+/// Merging overlapping runs before painting keeps one original for every covered pixel.
+struct Run {
+    y: i32,
+    left: i32,
+    right: i32,
+    offset: usize,
+}
+
+impl Run {
+    fn screen(&self, scale: Scale, big: &Framebuffer) -> Rect {
+        let r = scale.rect(Rect::new(self.left, self.y, self.right - self.left, 1));
+        meet(r, Rect::new(0, 0, big.width, big.height))
+    }
+}
+
+struct Coverage {
+    runs: Vec<Run>,
+    known: Vec<Option<u32>>,
+    exact: Vec<u32>,
+}
+
+impl Coverage {
+    fn capture(big: &Framebuffer, scale: Scale, areas: impl Iterator<Item = Rect>) -> Self {
+        let mut runs = Vec::new();
+        for r in areas.filter(|r| r.w > 0) {
+            runs.extend((r.y..r.bottom()).map(|y| Run { y, left: r.x, right: r.right(), offset: 0 }));
+        }
+        runs.sort_unstable_by_key(|r| (r.y, r.left));
+        runs.dedup_by(|next, prev| {
+            if next.y != prev.y || next.left > prev.right {
+                return false;
+            }
+            prev.right = prev.right.max(next.right);
+            true
+        });
+
+        // Pack each of the two pictures into a single allocation. Scale the absolute
+        // endpoints of each run to preserve fractional rounding at both ends.
+        let (mut logical, mut screen) = (0, 0);
+        for run in &mut runs {
+            run.offset = logical;
+            logical += (run.right - run.left) as usize;
+            let r = run.screen(scale, big);
+            screen += (r.w * r.h) as usize;
+        }
+        let mut exact = Vec::with_capacity(screen);
+        for run in &runs {
+            let r = run.screen(scale, big);
+            if r.w > 0 {
+                for y in r.y..r.bottom() {
+                    let start = (y * big.width + r.x) as usize;
+                    exact.extend_from_slice(&big.pixels[start..start + r.w as usize]);
+                }
+            }
+        }
+        Self { runs, known: vec![None; logical], exact }
+    }
+
+    /// A clipped operation's row is wholly within a single merged run.
+    fn row(&mut self, area: Rect, y: i32) -> &mut [Option<u32>] {
+        let i = self.runs.partition_point(|r| (r.y, r.right) <= (y, area.x));
+        let run = &self.runs[i];
+        debug_assert!(run.y == y && run.left <= area.x && run.right >= area.right());
+        let start = run.offset + (area.x - run.left) as usize;
+        &mut self.known[start..start + area.w as usize]
+    }
+
+    /// Restore text and other pixels painted over the parts, exactly as enlarged.
+    fn restore(&self, big: &mut Framebuffer, full: &Framebuffer, scale: Scale) {
+        let mut offset = 0;
+        for run in &self.runs {
+            let r = run.screen(scale, big);
+            for x in run.left..run.right {
+                if let Some(k) = self.known[run.offset + (x - run.left) as usize]
+                    && k != full.get(x, run.y)
+                {
+                    let start = scale.at(x).max(r.x);
+                    let end = scale.at(x + 1).min(r.right());
+                    for y in r.y..r.bottom() {
+                        for xx in start..end {
+                            big.set(xx, y, self.exact[offset + ((y - r.y) * r.w + xx - r.x) as usize]);
+                        }
+                    }
+                }
+            }
+            offset += (r.w * r.h) as usize;
+        }
+    }
+}
+
 /// Above size 1 in the "upscaled" way: every part noted at 1x (`ops`, in the order laid; their
 /// places in `full`, the window's whole 1x picture) laid again over `big` (`full` enlarged) from
 /// its master at the size. Parts without a master stay as enlarged; every 1x pixel the parts do not
@@ -602,19 +696,15 @@ pub fn lay_masters(big: &mut Framebuffer, full: &Framebuffer, ops: &[Op], scale:
     if scale.quarters() <= 4 || !crate::luna::upscaled() || ops.is_empty() {
         return;
     }
-    let exact = big.clone();
-    let (fw, fh) = (full.width, full.height);
-    let whole = Rect::new(0, 0, fw, fh);
-    // What the parts laid so far make of each 1x pixel.
-    let mut known: Vec<Option<u32>> = vec![None; (fw.max(0) * fh.max(0)) as usize];
-    let block = |big: &mut Framebuffer, x: i32, y: i32, color: Option<u32>| {
-        let r = scale.rect(Rect::new(x, y, 1, 1));
-        for yy in r.y.max(0)..r.bottom().min(big.height) {
-            for xx in r.x.max(0)..r.right().min(big.width) {
-                big.set(xx, yy, color.unwrap_or_else(|| exact.get(xx, yy)));
-            }
-        }
-    };
+    let whole = Rect::new(0, 0, full.width, full.height);
+    let areas = ops.iter().map(|op| meet(meet(op.rect, op.clip), whole));
+    let mut coverage = Coverage::capture(big, scale, areas);
+    paint_masters(big, full, ops, scale, &mut coverage);
+    coverage.restore(big, full, scale);
+}
+
+fn paint_masters(big: &mut Framebuffer, full: &Framebuffer, ops: &[Op], scale: Scale, coverage: &mut Coverage) {
+    let whole = Rect::new(0, 0, full.width, full.height);
     for op in ops {
         let area = meet(meet(op.rect, op.clip), whole);
         if area.w <= 0 || area.h <= 0 {
@@ -649,11 +739,12 @@ pub fn lay_masters(big: &mut Framebuffer, full: &Framebuffer, ops: &[Op], scale:
         }
         // What lies under it, where the parts laid before do not already show it.
         for y in area.y..area.bottom() {
-            for x in area.x..area.right() {
+            for (x, known) in (area.x..area.right()).zip(coverage.row(area, y)) {
                 let u = op.under.get(x - op.rect.x, y - op.rect.y);
-                if known[(y * fw + x) as usize] != Some(u) {
-                    block(big, x, y, Some(u | 0xFF00_0000));
+                if *known != Some(u) {
+                    big.fill(scale.rect(Rect::new(x, y, 1, 1)), u | 0xFF00_0000);
                 }
+                *known = Some(one.get(x - op.rect.x, y - op.rect.y));
             }
         }
         if nudge != (0, 0) {
@@ -669,11 +760,6 @@ pub fn lay_masters(big: &mut Framebuffer, full: &Framebuffer, ops: &[Op], scale:
             for y in c.y.max(0)..c.bottom().min(big.height) {
                 for x in c.x.max(0)..c.right().min(big.width) {
                     big.set(x, y, patch.get(x - r.x, y - r.y));
-                }
-            }
-            for y in area.y..area.bottom() {
-                for x in area.x..area.right() {
-                    known[(y * fw + x) as usize] = Some(one.get(x - op.rect.x, y - op.rect.y));
                 }
             }
             continue;
@@ -705,30 +791,15 @@ pub fn lay_masters(big: &mut Framebuffer, full: &Framebuffer, ops: &[Op], scale:
                 big.set(x, y, patch.get(x - r.x, y - r.y));
             }
         }
-        for y in area.y..area.bottom() {
-            for x in area.x..area.right() {
-                known[(y * fw + x) as usize] = Some(one.get(x - op.rect.x, y - op.rect.y));
-            }
-        }
         if op.part == Part::Caption {
             // XP's own cut corners at 1x are the window's shape, not something over the caption.
             for (y, &inset) in crate::luna::CORNER.iter().enumerate() {
                 for x in (0..inset).chain(op.rect.w - inset..op.rect.w) {
                     let (px, py) = (op.rect.x + x, op.rect.y + y as i32);
                     if area.contains(px, py) {
-                        known[(py * fw + px) as usize] = Some(full.get(px, py));
+                        coverage.row(area, py)[(px - area.x) as usize] = Some(full.get(px, py));
                     }
                 }
-            }
-        }
-    }
-    // Every 1x pixel the parts do not explain: the EXACT way's picture there.
-    for y in 0..fh {
-        for x in 0..fw {
-            if let Some(k) = known[(y * fw + x) as usize]
-                && k != full.get(x, y)
-            {
-                block(big, x, y, None);
             }
         }
     }
@@ -817,6 +888,94 @@ mod tests {
         }
         // Back and Folders' pictures are in art but not laid (`TOOL_PICTURES`).
         assert_eq!(found + 4, MASTERS.len() + FOLDER_MASTERS.len(), "every master is asked for");
+    }
+
+    #[test]
+    fn presence_checks_match_the_pictures() {
+        for (part, states) in every_part() {
+            for state in 0..states {
+                assert_eq!(master_source(part, state).is_some(), master(part, state).is_some());
+            }
+        }
+        let tools = Part::Folder(F::Tools);
+        for state in -1..=24 {
+            assert_eq!(has_native(tools, state), native(tools, state, 48).is_some());
+        }
+    }
+
+    #[test]
+    fn coverage_of_a_frame_leaves_the_client_area_alone() {
+        let big = Framebuffer::new(3840, 2160, 0);
+        let areas = [
+            Rect::new(0, 0, 1920, 30),
+            Rect::new(1893, 6, 21, 21), // a button already inside the caption
+            Rect::new(0, 30, 4, 1046),
+            Rect::new(1916, 30, 4, 1046),
+            Rect::new(0, 1076, 1920, 4),
+        ];
+        let coverage = Coverage::capture(&big, Scale::whole(2), areas.into_iter());
+        let covered = 1920 * 34 + 8 * 1046;
+        assert_eq!(coverage.known.len(), covered);
+        assert_eq!(coverage.exact.len(), covered * 4);
+        assert_eq!(coverage.runs.len(), 34 + 2 * 1046);
+    }
+
+    #[test]
+    fn sparse_replay_matches_whole_window_coverage() {
+        use crate::luna::{Kind, Record};
+        use crate::scale::Way;
+        use crate::window::ButtonLook;
+
+        let mut full = Framebuffer::new(141, 87, 0xffaf_bfaa);
+        let rec = Record {
+            kind: Kind::Fixed,
+            title: "Test".into(),
+            icon: None,
+            active: true,
+            buttons: vec![ButtonLook { button: TitleButton::Close, rect: Rect::default(), pressed: false, enabled: true }],
+            size: (141, 80),
+            menu_bar: None,
+        };
+        let font = crate::text::stored("Tahoma", 11, false).unwrap();
+        let mut ops = crate::luna::paint(&mut full, &rec, Some(TitleButton::Close), &font);
+        let tools = Part::Folder(F::Tools);
+        let (_, clipped) = parts(true, || {
+            within((0, 0), Some(Rect::new(11, 39, 54, 16)), || {
+                lay_icon_part(&mut full, tools, &one_x(tools), 12, 3, 8, 33);
+                lay_part(&mut full, Part::Button, &one_x(Part::Button), 8, 2, (5, 5, 5, 5), Rect::new(27, 37, 21, 21));
+            });
+        });
+        assert_eq!(clipped.len(), 2);
+        ops.extend(clipped);
+        full.hline(1, 45, 104, 0xff00_0000);
+        full.vline(32, 1, 86, 0xff33_2211);
+
+        for q in [5, 6, 7, 8, 11, 16] {
+            for way in [Way::Nearest, Way::Even, Way::EvenLight, Way::Smooth] {
+                let scale = Scale::from_quarters(q).with_way(way);
+                let exact = scale.enlarge(&full);
+                let mut result = exact.clone();
+                lay_masters(&mut result, &full, &ops, scale);
+
+                // Reference path: one continuous row across the entire window, and a
+                // complete copy of the enlarged picture indexed by screen coordinates.
+                let mut expected = exact.clone();
+                let whole = Rect::new(0, 0, full.width, full.height);
+                let mut dense = Coverage::capture(&exact, scale, std::iter::once(whole));
+                paint_masters(&mut expected, &full, &ops, scale, &mut dense);
+                for y in 0..full.height {
+                    for x in 0..full.width {
+                        if let Some(color) = dense.known[(y * full.width + x) as usize]
+                            && color != full.get(x, y)
+                        {
+                            let r = scale.rect(Rect::new(x, y, 1, 1));
+                            expected.blit_part(&exact, r, r.x, r.y);
+                        }
+                    }
+                }
+                assert!(result.pixels == expected.pixels, "{q} quarters, {way:?}");
+            }
+        }
     }
 
     /// The masters' corner fits XP's at 1x in spirit: a smooth arc of radius about 7.5 at 2 (15

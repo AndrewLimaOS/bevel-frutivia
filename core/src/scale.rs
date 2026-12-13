@@ -32,19 +32,31 @@ pub fn scale_for_dpi(dpi: u32) -> i32 {
 /// Every 1× pixel becomes a `factor`×`factor` block: the whole sizes' way, the only one used
 /// at a whole size.
 pub fn upscale(src: &Framebuffer, factor: i32) -> Framebuffer {
+    let mut out = Framebuffer::default();
+    upscale_into(src, factor, &mut out);
+    out
+}
+
+fn upscale_into(src: &Framebuffer, factor: i32, out: &mut Framebuffer) {
     assert!(factor >= 1, "scale factor must be at least 1");
     let (w, h) = (src.width * factor, src.height * factor);
-    let mut out = Vec::with_capacity((w * h) as usize);
+    (out.width, out.height) = (w, h);
+    let pixels = &mut out.pixels;
+    pixels.clear();
+    pixels.reserve_exact((w * h) as usize);
+    if factor == 1 {
+        pixels.extend_from_slice(&src.pixels);
+        return;
+    }
     for y in 0..src.height {
-        let start = out.len();
+        let start = pixels.len();
         for &p in &src.pixels[(y * src.width) as usize..((y + 1) * src.width) as usize] {
-            out.extend(std::iter::repeat_n(p, factor as usize));
+            pixels.extend(std::iter::repeat_n(p, factor as usize));
         }
         for _ in 1..factor {
-            out.extend_from_within(start..start + w as usize);
+            pixels.extend_from_within(start..start + w as usize);
         }
     }
-    Framebuffer { width: w, height: h, pixels: out }
 }
 
 /// How a size between whole numbers is drawn (`scaling` in settings.txt). At a whole size every
@@ -253,9 +265,17 @@ impl Scale {
 
     /// The 1× picture `src` enlarged for the screen: `len(width)` by `len(height)` pixels.
     pub fn enlarge(self, src: &Framebuffer) -> Framebuffer {
+        let mut out = Framebuffer::default();
+        self.enlarge_into(src, &mut out);
+        out
+    }
+
+    /// Enlarge into a window's reusable screen buffer. At 1× the window can present
+    /// `src` directly when it does not need a separate owned image.
+    pub fn enlarge_into(self, src: &Framebuffer, out: &mut Framebuffer) {
         match self.whole_number() {
-            Some(n) => upscale(src, n),
-            None => self.enlarge_part(src, Rect::new(0, 0, self.len(src.width), self.len(src.height))),
+            Some(n) => upscale_into(src, n, out),
+            None => self.enlarge_part_into(src, Rect::new(0, 0, self.len(src.width), self.len(src.height)), out),
         }
     }
 
@@ -271,20 +291,31 @@ impl Scale {
     /// The screen pixels `part` (screen coordinates of the enlarged picture) of `src` enlarged:
     /// each pixel exactly what `enlarge` gives there, so a part painted again joins the rest.
     pub fn enlarge_part(self, src: &Framebuffer, part: Rect) -> Framebuffer {
+        let mut out = Framebuffer::default();
+        self.enlarge_part_into(src, part, &mut out);
+        out
+    }
+
+    /// The part has its own output size, but sampling still starts at its screen position.
+    pub fn enlarge_part_into(self, src: &Framebuffer, part: Rect, out: &mut Framebuffer) {
         let (pw, ph) = (part.w.max(0), part.h.max(0));
-        let mut out = Framebuffer::new(pw, ph, 0);
         if src.width <= 0 || src.height <= 0 || pw == 0 || ph == 0 {
-            return out;
+            out.reset(pw, ph, 0);
+            return;
         }
+        // Each sampler writes every output pixel. Only a growing buffer needs initialization.
+        (out.width, out.height) = (pw, ph);
+        let len = (pw * ph) as usize;
+        out.pixels.reserve_exact(len.saturating_sub(out.pixels.len()));
+        out.pixels.resize(len, 0);
         let (k, m) = self.fraction();
         let way = if m == 1 { Way::Nearest } else { self.way };
         match way {
-            Way::Nearest => nearest(src, k, m, part, &mut out),
-            Way::Even => area(src, k, m, part, &mut out, false),
-            Way::EvenLight => area(src, k, m, part, &mut out, true),
-            Way::Smooth => bilinear(src, k, m, part, &mut out),
+            Way::Nearest => nearest(src, k, m, part, out),
+            Way::Even => area(src, k, m, part, out, false),
+            Way::EvenLight => area(src, k, m, part, out, true),
+            Way::Smooth => bilinear(src, k, m, part, out),
         }
-        out
     }
 }
 
@@ -615,6 +646,40 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_reused_screen_buffer_matches_fresh_full_and_clipped_pictures() {
+        let pixels = (0..35).map(|i: u32| i.wrapping_mul(0x9E37_79B9)).collect();
+        let src = Framebuffer { width: 7, height: 5, pixels };
+        let mut out = Framebuffer::new(7 * 8, 5 * 8, 0xdead_beef);
+        let storage = out.pixels.as_ptr();
+        for q in MIN_QUARTERS..=MAX_QUARTERS {
+            for way in Way::ALL {
+                let s = Scale::from_quarters(q).with_way(way);
+                let w = s.len(src.width);
+                let h = s.len(src.height);
+                // Use the region sampler for the reference, including at integer
+                // factors where the full-screen path uses a different algorithm.
+                let reference = s.enlarge_part(&src, Rect::new(0, 0, w, h));
+                out.pixels.fill(0xdead_beef);
+                s.enlarge_into(&src, &mut out);
+                assert_eq!(out, reference, "{q} quarters {way:?}");
+                assert_eq!(out.pixels.as_ptr(), storage);
+                let r = Rect::new(3, 1, w - 3, h - 1);
+                s.enlarge_part_into(&src, r, &mut out);
+                assert_eq!((out.width, out.height), (r.w, r.h));
+                assert_eq!(out.pixels.as_ptr(), storage);
+                for y in 0..r.h {
+                    for x in 0..r.w {
+                        assert_eq!(out.get(x, y), reference.get(r.x + x, r.y + y), "{q} quarters {way:?}");
+                    }
+                }
+            }
+        }
+        Scale::whole(2).enlarge_part_into(&Framebuffer::default(), Rect::new(2, 1, 7, 5), &mut out);
+        assert_eq!(out, Framebuffer::new(7, 5, 0));
+        assert_eq!(out.pixels.as_ptr(), storage);
     }
 
     #[test]
