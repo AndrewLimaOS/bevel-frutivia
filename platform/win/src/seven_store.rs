@@ -336,8 +336,10 @@ fn stamp_of(file: &str) -> Option<(u64, u64)> {
     std::fs::metadata(file).ok().map(|m| (m.len(), m.last_write_time()))
 }
 
+/// Compared as bytes (`find_window::is_shortcut`): cutting the text four bytes from its end
+/// panicked inside a letter of another alphabet ("文.7z"), and the panic rule ended the bar.
 fn is_shortcut(file: &str) -> bool {
-    file.len() > 4 && file[file.len() - 4..].eq_ignore_ascii_case(".lnk")
+    crate::find_window::is_shortcut(file)
 }
 
 fn read((file, size): &Key, stamp: Option<(u64, u64)>) -> Entry {
@@ -563,6 +565,17 @@ mod tests {
         assert!(!is_file(""));
         assert!(is_shortcut("C:\\a\\Some program.LNK"));
         assert!(!is_shortcut("C:\\a\\Some program.exe"));
+    }
+
+    /// An outside review of 2026-12-12, finding 2: a name whose fourth byte from the end falls inside
+    /// a letter of another alphabet ("文.7z": a three-byte letter, then three bytes) panicked, and the
+    /// panic rule ended the bar. Short endings, none, multibyte names and mixed case.
+    #[test]
+    fn any_name_is_tested_for_a_shortcut_without_a_panic() {
+        for name in ["文.7z", "C:\\d\\文.7z", "文", "a", "", ".lnk", "ab", "C:\\d\\noext", "C:\\d\\名前.lnk", "C:\\d\\x.LnK", "\u{1F600}.z", "é.lnk"] {
+            let want = name.len() > 4 && name.to_ascii_lowercase().ends_with(".lnk");
+            assert_eq!(is_shortcut(name), want, "{name}");
+        }
     }
 
     /// The review of brief 114, finding 2: wanting and looking up never touch a file on the

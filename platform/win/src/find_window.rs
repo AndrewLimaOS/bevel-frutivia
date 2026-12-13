@@ -135,8 +135,9 @@ fn target_kind(entry: &str, look_inside: bool) -> find::Target {
 
 /// Whether `entry` is a shortcut's file (its name ends in ".lnk", case as it may be). Compared
 /// as bytes: the fourth byte from the end may fall inside a letter of another alphabet, where
-/// cutting the text would panic.
-fn is_shortcut(entry: &str) -> bool {
+/// cutting the text would panic (also the one test for Windows 7's slots, `seven_store`: an
+/// outside review of 2026-12-12, finding 2, found it cut there and end the bar).
+pub fn is_shortcut(entry: &str) -> bool {
     let bytes = entry.as_bytes();
     bytes.len() > 4 && bytes[bytes.len() - 4..].eq_ignore_ascii_case(b".lnk")
 }
