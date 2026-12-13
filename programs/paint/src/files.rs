@@ -220,13 +220,27 @@ pub fn copy_to() {
     let Some(bytes) = kit::with::<Paint, _>(|p| p.form.selection_content().map(|s| bmp::write24(&s))).flatten() else { return };
     let Some(ask) = ask("Copy To", &file::SAVE_KINDS, "", Some("bmp")) else { return };
     hold(true);
-    let started = off_thread::run("paint copy-to window", move || file_window::save(&ask), move |chosen| {
-        let Some(path) = chosen else { return hold(false) };
+    // As Save As: an existing file that is not a bitmap (or cannot be read to tell) is never written
+    // over with one (an outside review of 2026-12-12, finding 16: Copy To wrote a bitmap into any
+    // file the person confirmed, a photo among them). Read on the window's thread of its own.
+    let work = move || {
+        file_window::save(&ask).map(|p| {
+            let other = not_a_bitmap(Path::new(&p));
+            (p, other)
+        })
+    };
+    let started = off_thread::run("paint copy-to window", work, move |chosen| {
+        let Some((path, other)) = chosen else { return hold(false) };
         // The window's path exactly as it gave it (it added ".bmp" itself and asked before a file
         // that exists); a name Windows cannot keep is refused (the review of 2026-12-01, 6).
         if document::bad_name(&path) {
             hold(false);
             return message(&file::bad_name(&path));
+        }
+        if other {
+            hold(false);
+            log("Paint: Copy To onto an existing file that is not a bitmap was refused");
+            return message(&other_kind_words(&path));
         }
         let writing = path.clone();
         let started = off_thread::run(
@@ -355,10 +369,16 @@ pub fn save_as(after: Option<After>) {
 }
 
 /// Whether `path` is an existing file that is not a bitmap: its name does not end in .bmp or .dib,
-/// or its first bytes are not a bitmap's ("BM"), as Open judges a file by its bytes.
+/// or its first bytes are not a bitmap's ("BM"), as Open judges a file by its bytes. A file that
+/// exists but cannot be opened to tell counts as not a bitmap (it is never written over on a guess);
+/// only a missing file is free (an outside review of 2026-12-12, finding 16).
 fn not_a_bitmap(path: &Path) -> bool {
     use std::io::Read;
-    let Ok(mut f) = std::fs::File::open(path) else { return false };
+    let mut f = match std::fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
+        Err(_) => return true,
+    };
     let named = path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("bmp") || e.eq_ignore_ascii_case("dib"));
     let mut head = [0u8; 2];
     let bitmap = f.read_exact(&mut head).is_ok() && &head == b"BM";
@@ -478,6 +498,25 @@ mod tests {
         assert!(not_a_bitmap(&file("photo.bmp", b"\xFF\xD8\xFF")), "a JPEG named .bmp: judged by its bytes");
         assert!(not_a_bitmap(&file("odd.jpg", b"BM rest")), "a .jpg name is never written as a bitmap");
         assert!(other_kind_words("C:\\x\\holiday.jpg").contains("holiday.bmp"));
+        // An outside review of 2026-12-12, finding 16 (the check Copy To now shares): a file that
+        // exists but cannot be opened to tell is never taken for a free name.
+        let held = file("held.bmp", b"BM rest");
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let _h = std::fs::OpenOptions::new().read(true).share_mode(0).open(&held).unwrap();
+            assert!(not_a_bitmap(&held), "held by another program: not known, not written over");
+        }
+        assert!(!not_a_bitmap(&held));
+        assert!(not_a_bitmap(&dir), "a folder");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Copy To takes the same check as Save As before it writes a selection (the source: its work
+    /// asks `not_a_bitmap` and refuses with the same words).
+    #[test]
+    fn copy_to_writes_only_over_a_bitmap() {
+        let text = include_str!("files.rs");
+        let body = text.split("pub fn copy_to()").nth(1).and_then(|t| t.split("\n}\n").next()).unwrap();
+        assert!(body.contains("not_a_bitmap(") && body.contains("other_kind_words(&path)"));
     }
 }
