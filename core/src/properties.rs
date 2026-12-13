@@ -300,6 +300,30 @@ impl Sheet {
             Sheet::Bevel95 => Values { options: in_effect.options, start: in_effect.start, colors: in_effect.colors, ..shown },
         }
     }
+
+    /// `merge`, knowing what the window showed when it opened or last applied (`opened`): a setting
+    /// it offers that the person did not change goes in as it is in effect now, never as the window
+    /// remembered it (an outside review of 2026-12-12): the look and the bar's style, which a 3.1
+    /// fallback changes for one run only (finding 22: an unrelated Apply made the fallback's classic
+    /// look the saved one), and starting with Windows, which Task Manager can switch off meanwhile
+    /// (finding 23: an unrelated Apply switched it on again).
+    pub fn merge_changed(self, shown: Values, opened: Values, in_effect: Values) -> Values {
+        let mut v = self.merge(shown, in_effect);
+        if shown.start_with_windows == opened.start_with_windows {
+            v.start_with_windows = in_effect.start_with_windows;
+        }
+        if !self.style_chosen(shown, opened) {
+            v.era = in_effect.era;
+            v.bar_style = in_effect.bar_style;
+        }
+        v
+    }
+
+    /// Whether the look or the bar's style was chosen in this window: only Bevel95 Settings offers
+    /// them, and only a change from what it showed counts.
+    pub fn style_chosen(self, shown: Values, opened: Values) -> bool {
+        self == Sheet::Bevel95 && (shown.era, shown.bar_style) != (opened.era, opened.bar_style)
+    }
 }
 
 /// The parts of the window that the mouse and the keyboard act on.
@@ -690,6 +714,10 @@ pub struct Properties {
     /// values just after, and the size and `changed` just before (ticking the box again with
     /// nothing else changed puts them back, so that OK then saves nothing).
     quarter_before: Option<(Values, Scale, bool)>,
+    /// What the window showed when it opened or last applied (or what came from outside since):
+    /// a setting the person did not change from this goes in as it is in effect at OK or Apply
+    /// (`Sheet::merge_changed`; an outside review of 2026-12-12, findings 22 and 23).
+    pub opened: Values,
 }
 
 impl Properties {
@@ -699,6 +727,7 @@ impl Properties {
             era,
             page: 0,
             values,
+            opened: values,
             changed: false,
             focus: first_control(era, sheet.pages()[0], &values),
             pressed: None,
@@ -1125,6 +1154,9 @@ impl Properties {
         }
         self.values.era = in_effect.era;
         self.values.bar_style = in_effect.bar_style;
+        // Come from outside, not chosen here.
+        self.opened.era = in_effect.era;
+        self.opened.bar_style = in_effect.bar_style;
         true
     }
 
@@ -3764,6 +3796,45 @@ mod tests {
         assert!(settings.choose(Part::Look(Era::Win98)));
         let applied = Sheet::Bevel95.merge(settings.values, now);
         assert_eq!((applied.era, applied.options.show_clock), (Era::Win98, false));
+    }
+
+    /// An outside review of 2026-12-12, findings 22 and 23: a sheet's OK or Apply puts in only what
+    /// the person changed there. During a 3.1 fallback (classic for this run, 3.1 saved) an
+    /// unrelated change in either window chooses no style, so the bar writes none; starting with
+    /// Windows, switched off in Task Manager while Bevel95 Settings was open, stays off unless its
+    /// box was changed; a look chosen in Bevel95 Settings is a choice.
+    #[test]
+    fn a_sheet_puts_in_only_what_the_person_changed() {
+        use crate::theme::BarStyle;
+        let opened = Values { era: Era::Win98, bar_style: BarStyle::Classic, start_with_windows: true, ..values() };
+        // Task Manager switched starting with Windows off since the window opened.
+        let in_effect = Values { start_with_windows: false, ..opened };
+        let mut taskbar = Properties::new(Sheet::Taskbar, Era::Win98, opened);
+        assert!(taskbar.choose(Part::Check(Check::AutoHide)));
+        assert!(!Sheet::Taskbar.style_chosen(taskbar.values, taskbar.opened), "Taskbar Properties offers no style");
+        let applied = Sheet::Taskbar.merge_changed(taskbar.values, taskbar.opened, in_effect);
+        assert!(applied.options.auto_hide && !applied.start_with_windows);
+        // Bevel95 Settings: something else changed (the battery's percentage).
+        let mut settings = Properties::new(Sheet::Bevel95, Era::Win98, opened);
+        settings.values.battery_percent = !opened.battery_percent;
+        assert!(!Sheet::Bevel95.style_chosen(settings.values, settings.opened), "no look chosen");
+        let applied = Sheet::Bevel95.merge_changed(settings.values, settings.opened, in_effect);
+        assert!(!applied.start_with_windows, "unchanged box: as in effect now (off)");
+        assert_eq!((applied.era, applied.bar_style), (Era::Win98, BarStyle::Classic));
+        // The box changed: the person's choice.
+        settings.values.start_with_windows = false;
+        let back_on = Values { start_with_windows: true, ..in_effect };
+        assert!(!Sheet::Bevel95.merge_changed(settings.values, settings.opened, back_on).start_with_windows);
+        // A look chosen: a choice, put in.
+        let mut chosen = Properties::new(Sheet::Bevel95, Era::Win98, opened);
+        assert!(chosen.choose(Part::Look(Era::Win2000)));
+        assert!(Sheet::Bevel95.style_chosen(chosen.values, chosen.opened));
+        assert_eq!(Sheet::Bevel95.merge_changed(chosen.values, chosen.opened, in_effect).era, Era::Win2000);
+        // A look that came from outside (the bar's Theme menu) is not this window's choice.
+        let mut followed = Properties::new(Sheet::Bevel95, Era::Win98, opened);
+        let xp = Values { era: Era::Win2000, bar_style: BarStyle::Xp, ..opened };
+        assert!(followed.follow_style(&xp));
+        assert!(!Sheet::Bevel95.style_chosen(followed.values, followed.opened));
     }
 
     /// The review of brief 112, finding 1: Bevel95 Settings open while the bar is switched from

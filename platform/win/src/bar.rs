@@ -3900,8 +3900,11 @@ pub fn set_programs_shown(shown: Shown) {
 }
 
 /// Puts what Taskbar Properties or Bevel95 Settings says into effect and into settings.txt
-/// (`values`: that window's own settings, the rest as they are in effect: `Sheet::merge`).
-pub fn apply_properties(values: bevel_core::properties::Values) {
+/// (`values`: that window's own settings, the rest as they are in effect: `Sheet::merge_changed`).
+/// `style_chosen`: the person chose the look or style in that window (`Sheet::style_chosen`); only
+/// then is a style differing from the saved one written (a 3.1 fallback's classic look is for one
+/// run: an outside review of 2026-12-12, finding 22).
+pub fn apply_properties(values: bevel_core::properties::Values, style_chosen: bool) {
     let bar = BAR_HWND.load(Ordering::SeqCst) as HWND;
     if values.start_with_windows != autostart::is_on() {
         autostart::set(values.start_with_windows);
@@ -4070,7 +4073,7 @@ pub fn apply_properties(values: bevel_core::properties::Values) {
     if with_app(|app| app.scale.quarters() != values.scale.quarters()).unwrap_or(false) {
         set_size(bar, values.scale);
     }
-    if with_app(|app| app.era != values.era || app.bar_style != values.bar_style || app.saved_style != values.bar_style).unwrap_or(false) {
+    if with_app(|app| app.era != values.era || app.bar_style != values.bar_style || (style_chosen && app.saved_style != values.bar_style)).unwrap_or(false) {
         crate::failsafe::clear();
         set_era(bar, values.era, values.bar_style);
     }
