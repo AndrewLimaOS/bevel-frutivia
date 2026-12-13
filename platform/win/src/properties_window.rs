@@ -610,8 +610,7 @@ fn follow_bar<const OWN: bool>() {
         let p = &mut h.form.props;
         // Only what changed: another choice made in the window and not applied yet stays.
         if new_look {
-            p.values.era = in_effect.era;
-            p.values.bar_style = in_effect.bar_style;
+            p.follow_look(&in_effect);
         }
         if new_colors {
             p.values.colors = in_effect.colors;

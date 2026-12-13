@@ -1160,6 +1160,17 @@ impl Properties {
         true
     }
 
+    /// The look in effect changed from outside (the bar's Theme menu): taken, as come from outside,
+    /// not chosen here, so a later Apply of something else does not count it as the person's choice
+    /// in this window (a review of round 1 of the repairs after an outside review of 2026-12-12: an
+    /// era changed from the bar set only `values`).
+    pub fn follow_look(&mut self, in_effect: &Values) {
+        self.values.era = in_effect.era;
+        self.values.bar_style = in_effect.bar_style;
+        self.opened.era = in_effect.era;
+        self.opened.bar_style = in_effect.bar_style;
+    }
+
     /// Whether check box `c` is ticked.
     pub fn is_checked(&self, c: Check) -> bool {
         if c == Check::QuarterSizes {
@@ -3835,6 +3846,16 @@ mod tests {
         let xp = Values { era: Era::Win2000, bar_style: BarStyle::Xp, ..opened };
         assert!(followed.follow_style(&xp));
         assert!(!Sheet::Bevel95.style_chosen(followed.values, followed.opened));
+        // An era alone changed from the bar's Theme menu (98 to 2000, the style classic both
+        // times): `follow_style` takes nothing, `follow_look` takes it as come from outside, and a
+        // later Apply of something else keeps the look in effect (a review of round 1 of the
+        // repairs after an outside review of 2026-12-12).
+        let mut era_only = Properties::new(Sheet::Bevel95, Era::Win98, opened);
+        let two_thousand = Values { era: Era::Win2000, ..opened };
+        assert!(!era_only.follow_style(&two_thousand), "the same style: nothing to follow");
+        era_only.follow_look(&two_thousand);
+        assert_eq!(era_only.values.era, Era::Win2000);
+        assert!(!Sheet::Bevel95.style_chosen(era_only.values, era_only.opened), "not chosen in this window");
     }
 
     /// The review of brief 112, finding 1: Bevel95 Settings open while the bar is switched from
