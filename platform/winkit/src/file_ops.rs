@@ -801,8 +801,56 @@ pub fn clipboard_has_files() -> bool {
     !cfg!(any(test, feature = "test-scratch")) && unsafe { IsClipboardFormatAvailable(u32::from(CF_HDROP)) != 0 }
 }
 
-/// The files on the clipboard and whether they were cut (to be moved).
-fn clipboard_files(owner: HWND) -> Option<(Vec<PathBuf>, bool)> {
+/// What emptying the clipboard after a cut and paste needs of it: the seam the tests replace (the
+/// person's clipboard is never touched by a test).
+trait Board {
+    fn open(&mut self) -> bool;
+    fn sequence(&self) -> u32;
+    fn empty(&mut self);
+    fn close(&mut self);
+}
+
+/// The clipboard itself.
+struct Clipboard;
+
+impl Board for Clipboard {
+    fn open(&mut self) -> bool {
+        open_clipboard(null_mut())
+    }
+    fn sequence(&self) -> u32 {
+        // SAFETY: a plain query.
+        unsafe { GetClipboardSequenceNumber() }
+    }
+    fn empty(&mut self) {
+        // SAFETY: the clipboard is open (`open`).
+        unsafe { EmptyClipboard() };
+    }
+    fn close(&mut self) {
+        // SAFETY: the clipboard is open (`open`).
+        unsafe { CloseClipboard() };
+    }
+}
+
+/// Empties the clipboard after a cut and paste only when it still holds what Paste read: `read` is
+/// its sequence number taken while it was open for that reading (0: not known: never emptied). It is
+/// opened first and compared under that hold, so nothing can change it in between (an outside review
+/// of 2026-12-12, finding 27: the number was read after closing, and compared before opening it
+/// again, with up to ten tries of waiting between: a newer copy could be erased).
+fn empty_if_unchanged(board: &mut impl Board, read: u32) -> bool {
+    if read == 0 || !board.open() {
+        return false;
+    }
+    let same = board.sequence() == read;
+    if same {
+        board.empty();
+    }
+    board.close();
+    same
+}
+
+/// The files on the clipboard, whether they were cut (to be moved), and the clipboard's sequence
+/// number read while it was open for this reading.
+fn clipboard_files(owner: HWND) -> Option<(Vec<PathBuf>, bool, u32)> {
     if !clipboard_has_files() || !open_clipboard(owner) {
         return None;
     }
@@ -821,8 +869,10 @@ fn clipboard_files(owner: HWND) -> Option<(Vec<PathBuf>, bool)> {
                 GlobalUnlock(effect as HGLOBAL);
             }
         }
+        // While it is still open: what was read is exactly this.
+        let seq = GetClipboardSequenceNumber();
         CloseClipboard();
-        (paths, cut)
+        (paths, cut, seq)
     };
     (!out.0.is_empty()).then_some(out)
 }
@@ -839,12 +889,10 @@ fn same_dir(a: &Path, b: &Path) -> bool {
 /// A file copied from that same folder gets Windows' own "- Copy" name; any other name that is
 /// taken gets Windows' own question.
 pub fn paste(owner: HWND, dest: PathBuf) {
-    let Some((paths, cut)) = clipboard_files(owner) else { return };
+    let Some((paths, cut, seq)) = clipboard_files(owner) else { return };
     if !clipboard_allowed(&paths, "Paste") {
         return;
     }
-    // SAFETY: a plain query.
-    let seq = unsafe { GetClipboardSequenceNumber() };
     on_thread("desktop paste", move || {
         let from: Vec<&Path> = paths
             .iter()
@@ -869,12 +917,8 @@ pub fn paste(owner: HWND, dest: PathBuf) {
                 ));
                 // Moved: what the clipboard named is gone from there, so it is emptied, as
                 // Explorer does after a cut and paste (unless something else is on it by now).
-                // SAFETY: plain calls; the clipboard is closed again.
-                if cut && done && unsafe { GetClipboardSequenceNumber() } == seq && open_clipboard(null_mut()) {
-                    unsafe {
-                        EmptyClipboard();
-                        CloseClipboard();
-                    }
+                if cut && done {
+                    empty_if_unchanged(&mut Clipboard, seq);
                 }
             }
             Err(e) => log(&format!("Paste: Windows' file machinery said 0x{e:X}")),
@@ -1136,7 +1180,7 @@ pub fn create_named_shortcut(dir: PathBuf, name: String, to: String, naming: imp
 
 /// Paste Shortcut: a shortcut in `dir` to each file on the clipboard.
 pub fn paste_shortcuts(owner: HWND, dir: PathBuf, made: impl FnOnce(String) + Send + 'static) {
-    let Some((paths, _)) = clipboard_files(owner) else { return };
+    let Some((paths, _, _)) = clipboard_files(owner) else { return };
     if !clipboard_allowed(&paths, "Paste Shortcut") {
         return;
     }
@@ -1413,6 +1457,50 @@ pub fn original_name(bytes: &[u8]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A clipboard for the tests: its sequence number, and another program that copies something
+    /// while Bevel95 waits to open it (`copies_while_waiting`).
+    struct FakeBoard {
+        seq: u32,
+        copies_while_waiting: bool,
+        open: bool,
+        emptied: bool,
+    }
+
+    impl Board for FakeBoard {
+        fn open(&mut self) -> bool {
+            if self.copies_while_waiting {
+                self.seq += 1;
+            }
+            self.open = true;
+            true
+        }
+        fn sequence(&self) -> u32 {
+            self.seq
+        }
+        fn empty(&mut self) {
+            assert!(self.open, "emptied only while held");
+            self.emptied = true;
+        }
+        fn close(&mut self) {
+            self.open = false;
+        }
+    }
+
+    /// An outside review of 2026-12-12, finding 27: after a cut and paste, another program copies
+    /// something while Bevel95 waits to open the clipboard; the comparison is made under the hold,
+    /// so the newer copy is never erased. Unchanged, it is emptied (as Explorer does); a number not
+    /// known (0) never empties.
+    #[test]
+    fn a_newer_clipboard_is_never_emptied_after_a_paste() {
+        let mut busy = FakeBoard { seq: 40, copies_while_waiting: true, open: false, emptied: false };
+        assert!(!empty_if_unchanged(&mut busy, 40));
+        assert!(!busy.emptied && !busy.open, "the newer copy stays; the clipboard is closed again");
+        let mut quiet = FakeBoard { seq: 40, copies_while_waiting: false, open: false, emptied: false };
+        assert!(empty_if_unchanged(&mut quiet, 40) && quiet.emptied);
+        let mut unknown = FakeBoard { seq: 0, copies_while_waiting: false, open: false, emptied: false };
+        assert!(!empty_if_unchanged(&mut unknown, 0) && !unknown.emptied);
+    }
 
     /// The Recycle Bin's reading asks only the drives Windows lists, and a drive that does not answer
     /// is given its limit and skipped (the audit of 2026-12-02, finding 6).
