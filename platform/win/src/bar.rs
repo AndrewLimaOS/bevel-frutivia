@@ -3651,6 +3651,15 @@ fn hide_windows_taskbar() {
 /// row back (`bar_place::Watch::fresh`; the review of 2026-12-08, finding 1). A plain tick and
 /// ABN_POSCHANGED (which the look's own corrections cause) use `reposition`, which does not.
 fn reposition_anew(bar: HWND) {
+/// Whether Bevel95's bar is in charge at this very moment: not switched to Windows' taskbar, the
+/// session not ending, no panic. Asked again right before the tick hides Windows' taskbar: a
+/// message box inside the tick (the 3.1 fallback's) lets Ctrl+Win+T switch to Windows' taskbar
+/// meanwhile, and the tick's earlier answer is stale by then (an outside review of 2026-12-12,
+/// finding 4).
+fn in_charge_now() -> bool {
+    with_app(|app| app.ours && !app.ending).unwrap_or(false) && !bevel_winkit::panic::happened()
+}
+
     with_app(|app| app.place_watch.fresh());
     reposition(bar);
 }
@@ -4126,12 +4135,19 @@ fn win31_icons() {
 /// Judged by facts (`win31::check`, `session::judge`; the review's finding 5): the desktop window is
 /// not up, progman.exe is missing, or its process ended without ever showing a window; a process alive
 /// but slow gets 30 s. Looked at every 2 s from the style's coming up until judged.
-fn win31_check(bar: HWND) {
+/// True when it fell back (its message box has been shown and answered).
+fn win31_check(bar: HWND) -> bool {
     use bevel_core::win31::session::Verdict;
     match crate::win31::check() {
-        Some(Verdict::Fail(why)) => win31_fallback(bar, why),
-        Some(Verdict::Fine) => log("Windows 3.1: its desktop and Program Manager are up"),
-        Some(Verdict::Wait) | None => {}
+        Some(Verdict::Fail(why)) => {
+            win31_fallback(bar, why);
+            true
+        }
+        Some(Verdict::Fine) => {
+            log("Windows 3.1: its desktop and Program Manager are up");
+            false
+        }
+        Some(Verdict::Wait) | None => false,
     }
 }
 
@@ -4309,8 +4325,10 @@ fn tick(bar: HWND) {
     }
     // Windows 3.1: the look at the style that came up (its desktop and Program Manager), every 2 s
     // until it is judged (`win31::check`, `session::judge`).
-    if ticks % REFRESH_TICKS == 0 && with_app(|app| app.ours && app.bar_style.is_bar_less()).unwrap_or(false) {
-        win31_check(bar);
+    // A fallback's message box ran a loop of its own: the rest of this tick waits for the next one,
+    // which looks afresh at who is in charge (an outside review of 2026-12-12, finding 4).
+    if ticks % REFRESH_TICKS == 0 && with_app(|app| app.ours && app.bar_style.is_bar_less()).unwrap_or(false) && win31_check(bar) {
+        return;
     }
     check_activated();
     crate::find_window::close_if_turned_away();
@@ -4329,8 +4347,9 @@ fn tick(bar: HWND) {
     }
     // Bevel95's desktop stays right on top of Windows' own, as large as all screens.
     desktop::tick();
-    // The Windows taskbar likes to pop back up (Win key, mouse at the screen edge, ...).
-    if explorer::any_visible() {
+    // The Windows taskbar likes to pop back up (Win key, mouse at the screen edge, ...). Who is in
+    // charge is asked again here (`in_charge_now`): never hidden after a switch to it.
+    if explorer::any_visible() && in_charge_now() {
         let n = with_app(|app| {
             app.rehides += 1;
             app.rehides
@@ -4492,7 +4511,7 @@ fn check_place(bar: HWND, fullscreen: bool, options: TaskbarOptions) {
     }
     match step.action {
         Action::Reassert | Action::Rehide => {
-            if step.action == Action::Rehide {
+            if step.action == Action::Rehide && in_charge_now() {
                 hide_windows_taskbar();
             }
             // Given back and asked for afresh: Windows works the work area out anew (`reposition`
