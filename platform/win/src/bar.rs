@@ -482,6 +482,9 @@ pub struct App {
     /// The task buttons as last drawn (each one's windows, in `groups`' order then): a click finds
     /// the button drawn where it landed among the buttons now (`tasks::shown_target`).
     shown_tasks: Vec<Vec<u64>>,
+    /// The bar window's clip to the main screen (`clip_to_screen`): None, the whole window; else the
+    /// rows from its top that are on the main screen.
+    clipped: Option<i32>,
     /// The task button the left mouse button went down on, and whether the pointer is
     /// still over it (then it is drawn pushed in, as in Windows 95).
     pressed: Option<usize>,
@@ -1230,6 +1233,7 @@ pub fn run() -> u32 {
             press_front: None,
             layout: None,
             shown_tasks: Vec::new(),
+            clipped: None,
             pressed: None,
             pressed_inside: false,
             pressed_closed_list: false,
@@ -3783,6 +3787,7 @@ fn reposition(bar: HWND) {
         SetWindowPos(bar, z_order(conceded, options), rc.left, rc.top, rect_w(&rc), rect_h(&rc), SWP_NOACTIVATE);
         InvalidateRect(bar, null(), 0);
     }
+    clip_to_screen(bar, &rc, &monitor);
     // The desktop's icons follow the scale and the screen's free area.
     sync_desktop();
     // The Monitor Lines follow the screen and the size at once, and stay above the bar just
@@ -3824,7 +3829,7 @@ fn slide(bar: HWND, show: bool) {
 
 /// One step of the slide: a sixth of the bar's height (as quick as Windows 95's).
 fn slide_step(bar: HWND) {
-    let Some((rc, done)) = with_app(|app| {
+    let Some((rc, done, monitor)) = with_app(|app| {
         let height = app.bar_scale().len(app.bar_rows());
         let step = (height / 6).max(1);
         let d = app.target_px - app.shown_px;
@@ -3837,7 +3842,7 @@ fn slide_step(bar: HWND) {
             bottom: m.bottom - app.shown_px + height,
         };
         app.placed = rc;
-        (rc, app.shown_px == app.target_px)
+        (rc, app.shown_px == app.target_px, m)
     }) else {
         return;
     };
@@ -3846,6 +3851,34 @@ fn slide_step(bar: HWND) {
         SetWindowPos(bar, null_mut(), rc.left, rc.top, rect_w(&rc), rect_h(&rc), SWP_NOZORDER | SWP_NOACTIVATE);
         if done {
             KillTimer(bar, SLIDE);
+        }
+    }
+    clip_to_screen(bar, &rc, &monitor);
+}
+
+/// The bar's window clipped to the main screen (`monitor`), its drawing and its input alike, while
+/// part of it stands below the screen's bottom (auto-hide: hidden or sliding); the clip goes once it
+/// is whole on the screen again (an outside review of 2026-12-12, finding 36: a screen directly
+/// below the main one showed the hidden bar's rows and took their clicks). Set only when it changes.
+fn clip_to_screen(bar: HWND, rc: &RECT, monitor: &RECT) {
+    let rows = bevel_core::bar_place::on_screen_rows(rc.top, rect_h(rc), monitor.bottom);
+    if with_app(|app| std::mem::replace(&mut app.clipped, rows) == rows).unwrap_or(true) {
+        return;
+    }
+    // SAFETY: our own window; a region handed to SetWindowRgn belongs to Windows from then on (and
+    // null takes the clip away).
+    unsafe {
+        use windows_sys::Win32::Graphics::Gdi::{CreateRectRgn, SetWindowRgn};
+        let region = match rows {
+            Some(r) => CreateRectRgn(0, 0, rect_w(rc), r),
+            None => null_mut(),
+        };
+        if SetWindowRgn(bar, region, 1) == 0 {
+            log_win32("SetWindowRgn (the bar's clip to the main screen)");
+            if !region.is_null() {
+                windows_sys::Win32::Graphics::Gdi::DeleteObject(region);
+            }
+            with_app(|app| app.clipped = None);
         }
     }
 }

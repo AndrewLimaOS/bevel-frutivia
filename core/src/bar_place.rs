@@ -467,9 +467,33 @@ pub fn stale_maximized(frame: Edges, work: Edges, fullscreen: bool) -> Option<i3
     (!fullscreen && three_sides && frame.bottom < work.bottom).then_some(work.bottom - frame.bottom)
 }
 
+/// How many of the rows of a bar `height` rows tall, its top at `top`, are on the main screen whose
+/// bottom is `screen_bottom`: None when the whole bar is on it (no clip), else that many (0 at
+/// least). The bar's window is clipped to them, its drawing and its input alike (an outside review
+/// of 2026-12-12, finding 36: an auto-hidden bar moved down to leave its strip reached onto a
+/// screen directly below the main one, 28 of an XP bar's 30 rows on it).
+pub fn on_screen_rows(top: i32, height: i32, screen_bottom: i32) -> Option<i32> {
+    let visible = (screen_bottom - top).clamp(0, height.max(0));
+    (visible < height).then_some(visible)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An outside review of 2026-12-12, finding 36: a 30-row XP bar on a 1080-row main screen
+    /// with a screen below it. Hidden to its 2-row strip, only those 2 rows stay (the 28 below are
+    /// clipped, drawing and input); every step of the slide clips to what is on the main screen;
+    /// shown whole, no clip.
+    #[test]
+    fn an_auto_hidden_bar_keeps_off_a_screen_below() {
+        let (height, bottom) = (30, 1080);
+        assert_eq!(on_screen_rows(bottom - 2, height, bottom), Some(2), "the strip");
+        assert_eq!(on_screen_rows(bottom - 15, height, bottom), Some(15), "half way");
+        assert_eq!(on_screen_rows(bottom - height, height, bottom), None, "shown: no clip");
+        assert_eq!(on_screen_rows(bottom - height - 4, height, bottom), None, "higher (a taller work area): whole");
+        assert_eq!(on_screen_rows(bottom + 5, height, bottom), Some(0), "wholly below: nothing left");
+    }
 
     /// That Windows Terminal: its frame 0,0 to 2560,1392 under a work area to 1400 grows by 8;
     /// one that fits, one on another screen or only half the screen wide is left alone.
