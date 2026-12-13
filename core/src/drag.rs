@@ -820,6 +820,25 @@ pub fn undo_failed(era: Era, step: &Step) -> (String, String) {
     }
 }
 
+/// The message when Undo Delete left `n` items in the Recycle Bin because it holds more than one
+/// deleted item of that name from that moment and cannot tell which one to put back (an outside
+/// review of 2026-12-12, finding 14; shown since a review of its repair): (title, text). The title
+/// is the look's for a Delete that cannot be taken back (`undo_failed`); the words are Bevel95's own,
+/// PROVISIONAL.
+pub fn undo_left_in_bin(era: Era, n: usize) -> (String, String) {
+    let (title, gap) = if era == Era::Win2000 { ("Error Moving File or Folder", " ") } else { ("Error Moving File", "  ") };
+    let text = if n == 1 {
+        format!(
+            "Cannot move file:{gap}1 item stayed in the Recycle Bin. It holds more than one deleted item of that name from that moment, and Undo cannot tell which one to put back. Open the Recycle Bin to restore the one you want."
+        )
+    } else {
+        format!(
+            "Cannot move {n} files:{gap}they stayed in the Recycle Bin. It holds more than one deleted item of each of their names from that moment, and Undo cannot tell which ones to put back. Open the Recycle Bin to restore the ones you want."
+        )
+    };
+    (title.into(), text)
+}
+
 /// The message when Undo leaves items out of a temporary folder where they are (`back_into_temp`):
 /// (title, text). `left`: the part of the step that stays (a Move's items, or a Delete's items in
 /// the Recycle Bin); `others_back`: the step's other items were taken back. The title is the look's
@@ -1498,6 +1517,19 @@ mod tests {
         let (title, text) = copies_left(Era::Win98, &left);
         assert_eq!(title, "Error Deleting File");
         assert_eq!(text, "Cannot delete file:  'G' was changed after it was copied, so Undo left it.");
+    }
+
+    /// Undo Delete that left ambiguous items in the Recycle Bin says how many, in the look's title
+    /// (a review of round 1 of the repairs after an outside review of 2026-12-12; the words are
+    /// PROVISIONAL).
+    #[test]
+    fn undo_delete_says_how_many_stayed_in_the_recycle_bin() {
+        let (title, one) = undo_left_in_bin(Era::Win98, 1);
+        assert_eq!(title, "Error Moving File");
+        assert!(one.contains("1 item stayed in the Recycle Bin") && one.contains("Open the Recycle Bin"));
+        let (title, three) = undo_left_in_bin(Era::Win2000, 3);
+        assert_eq!(title, "Error Moving File or Folder");
+        assert!(three.starts_with("Cannot move 3 files: they stayed"));
     }
 
     #[test]

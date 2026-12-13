@@ -687,6 +687,16 @@ pub enum Plan {
     /// step has left the list, and the look's message says why
     /// (`bevel_core::drag::undo_from_temp`; the reviews of 2026-12-09 and of 82544f6).
     FromTemp { left: Step, others_back: bool },
+    /// Undo Delete restored what it could prove, and this many items stayed in the Recycle Bin
+    /// (`pick_records`: more than one record of their name from that moment); the look's message
+    /// says so (`bevel_core::drag::undo_left_in_bin`).
+    LeftInBin(usize),
+}
+
+thread_local! {
+    /// How many items the last Undo Delete on this thread left in the Recycle Bin as ambiguous
+    /// (`restore` sets it; `undo_at_with` reads it after the work).
+    static LEFT_IN_BIN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Undo Copy's question is open: the Undo's mark is held until it is answered. Answered Yes, the
@@ -845,11 +855,14 @@ fn undo_at_with(path: &Path, mark: &str, proof: impl Fn(&str) -> Option<Proof>, 
             // (the review of 2026-12-09, 7d). This thread is Undo's own (`undo_at_off_thread`):
             // the window only waits for the posted answer, and the mark is held until the end.
             let _mark = mark;
+            LEFT_IN_BIN.with(|l| l.set(0));
             if !carry_out_with(path, step.clone(), in_temp) {
                 return Some(Plan::FromTemp { left: left.unwrap_or(step), others_back: false });
             }
+            let in_bin = LEFT_IN_BIN.with(|l| l.replace(0));
             Some(match left {
                 Some(left) => Plan::FromTemp { left, others_back: true },
+                None if in_bin > 0 => Plan::LeftInBin(in_bin),
                 None => Plan::Done,
             })
         }
@@ -1097,6 +1110,8 @@ fn restore(was: &[String], from: u64, until: u64) {
         }
         if ambiguous > 0 {
             log(&format!("Undo Delete: {ambiguous} item(s) have more than one record in the Recycle Bin from those seconds; left there for the person to choose"));
+            // Told on screen too (`Plan::LeftInBin`).
+            LEFT_IN_BIN.with(|l| l.set(ambiguous));
         }
         if found.len() < was.len() {
             log(&format!("Undo Delete: {} of {} item(s) found in the Recycle Bin", found.len(), was.len()));
