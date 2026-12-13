@@ -1440,24 +1440,18 @@ fn title_from(era: Era, shows: &Shows, facts: &Facts) -> (String, Small) {
     }
 }
 
-/// `title_from` with the place read now, on the calling thread (the places menu and the address
-/// list, which a person opens in a window already shown).
+/// `title_from` with what is known of the place already (the places menu and the address list,
+/// which a person opens in a window already shown): the names kept when each place was read on
+/// a reading thread (`NAMES`), else the place's own name or a drive's letter. Nothing is asked of
+/// a drive here, on the window's thread (an outside review of 2026-12-12, finding 8: a drive root
+/// in Back's or Forward's list asked GetVolumeInformationW, and a network drive that is away held
+/// every window of the program for its timeout).
 fn title_of(era: Era, shows: &Shows) -> (String, Small) {
-    title_from(era, shows, &read_facts_names(shows))
-}
-
-/// Only the names `title_from` needs (no listing, no space). On a window's thread: no drive is
-/// asked whether it is locked (`drive_of(.., false)`).
-fn read_facts_names(shows: &Shows) -> Facts {
     let mut facts = known_facts(shows);
-    if let Shows::Folder(p) = shows {
-        let named = if p.parent().is_none() { Named { drive: drive_of(p, false), display: None } } else { Named { drive: None, display: shell::display_name(&p.to_string_lossy()) } };
-        facts.names.insert(shows.key(), named);
-        if facts.documents.is_none() {
-            facts.documents = shell::documents_folder();
-        }
+    if facts.documents.is_none() {
+        facts.documents = shell::documents_folder();
     }
-    facts
+    title_from(era, shows, &facts)
 }
 
 /// What the program was asked to open: My Computer's id, or a folder (a drive's root ends in "\").
@@ -7030,6 +7024,21 @@ mod bin_tests {
 
 #[cfg(test)]
 mod tests {
+    /// The titles in Back's and Forward's lists and the address list are made on the window's
+    /// thread from what is known already: nothing there asks a drive or the shell (an outside
+    /// review of 2026-12-12, finding 8: a network drive that was away held every window), and an
+    /// unread drive shows its letter.
+    #[test]
+    fn a_title_on_the_windows_thread_asks_no_drive() {
+        let text = include_str!("main.rs");
+        let body = text.split("fn title_of(").nth(1).and_then(|t| t.split("\n}\n").next()).unwrap();
+        for asks in ["drive_of(", "display_name(", "GetVolumeInformationW", "read_facts("] {
+            assert!(!body.contains(asks), "title_of calls {asks}");
+        }
+        let (title, _) = super::title_of(bevel_core::theme::Era::Win98, &super::Shows::Folder(std::path::PathBuf::from("Q:\\")));
+        assert_eq!(title, "Q:\\");
+    }
+
     /// XP's task pane's file links go through the menus' own commands (Make a new folder, Rename,
     /// Delete as File's; the parent as Up); Move and Copy through the drops' move and copy.
     #[test]
