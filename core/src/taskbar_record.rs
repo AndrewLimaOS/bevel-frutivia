@@ -419,6 +419,68 @@ pub fn restore_with(taskbar: &dyn Taskbar, places: &Places, log: &dyn Fn(&str)) 
     Restored::PutBack
 }
 
+/// How long the bar's own ordinary exit (Exit, Restart, an update's or `--restore`'s close) waits for
+/// a busy Explorer when its restore found the first taskbar window not answering (`Kept::NoAnswer`):
+/// with no watcher (its start or handshake failed) or after the watcher's own time, auto-hide would
+/// otherwise stay on until the next start (the fourth round of the repairs after the outside review
+/// of 2026-12-12, 2). Looked at every `EXIT_LOOK`.
+pub const EXIT_WAIT: Duration = Duration::from_secs(12);
+pub const EXIT_LOOK: Duration = Duration::from_millis(250);
+
+/// Whether the bar's exit waits for Explorer (`wait_at_exit`): only after a restore that kept the
+/// record because the first taskbar window did not answer, and only at an ordinary exit: never at
+/// the session's end (Windows allows a few seconds there) nor after a panic (the hook's rules).
+pub fn waits_at_exit(restored: Restored, ordinary: bool) -> bool {
+    ordinary && matches!(restored, Restored::Kept { why: Kept::NoAnswer, .. })
+}
+
+/// What one more restore at the exit came to (`wait_at_exit`'s `again`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Again {
+    /// Done under the record's lock, with no bar holding the place.
+    Done(Restored),
+    /// A new bar holds the place (asked under the lock): the record is its own now.
+    NewBar,
+    /// The record's lock was not had in time (another restore or a new bar's hide runs): looked at
+    /// again on the next look.
+    Busy,
+}
+
+/// What the wait at the exit came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AtExit {
+    /// One more restore ran and did this (no longer `Kept::NoAnswer`).
+    Restored(Restored),
+    /// A new bar took the place: nothing more (its `hide` took the record over as it is).
+    NewBar,
+    /// The first taskbar window did not answer within `EXIT_WAIT`: the record stays (the watcher,
+    /// if any, `--restore` or the next start settles it).
+    NotAnswered,
+}
+
+/// The wait: every `EXIT_LOOK` (`pause`) until `now` passes `EXIT_WAIT`, whether the first taskbar
+/// window answers (`answers`: Windows' hung count at once, then a short WM_NULL); when it does, the
+/// restore once more (`again`), which acts only under the record's lock and only while no bar holds
+/// the place. A restore that still met no answer, or the lock not had, is looked at again.
+pub fn wait_at_exit(
+    mut now: impl FnMut() -> Duration,
+    mut answers: impl FnMut() -> bool,
+    mut again: impl FnMut() -> Again,
+    mut pause: impl FnMut(),
+) -> AtExit {
+    while now() < EXIT_WAIT {
+        if answers() {
+            match again() {
+                Again::Done(Restored::Kept { why: Kept::NoAnswer, .. }) | Again::Busy => {}
+                Again::Done(restored) => return AtExit::Restored(restored),
+                Again::NewBar => return AtExit::NewBar,
+            }
+        }
+        pause();
+    }
+    AtExit::NotAnswered
+}
+
 /// A taskbar that takes every change, starting from the state it is given (Setup's test mode,
 /// restore-taskbar.exe's test mode, and the tests): Windows' own is never touched.
 #[derive(Default)]
@@ -600,5 +662,55 @@ mod tests {
         assert_eq!(setting_of(kept), crate::taskbar_report::Setting::KeptNoAnswer);
         assert_eq!(crate::taskbar_watch::exit_code_after(kept), 0);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The bar's own exit and a busy Explorer (the fourth round of the repairs after the outside
+    /// review of 2026-12-12, 2): only `Kept::NoAnswer` at an ordinary exit waits; the wait looks
+    /// every 250 ms for at most 12 s by the clock, restores once more as soon as the first window
+    /// answers, stops for a new bar, looks again when the lock was busy or the answer went again.
+    #[test]
+    fn the_exit_waits_for_a_busy_explorer_and_restores_once_it_answers() {
+        let no_answer = Restored::Kept { why: Kept::NoAnswer, autohide: false };
+        assert!(waits_at_exit(no_answer, true));
+        assert!(!waits_at_exit(no_answer, false), "the session's end or a panic: never");
+        for other in [
+            Restored::Nothing,
+            Restored::PutBack,
+            Restored::Kept { why: Kept::NoTaskbar, autohide: false },
+            Restored::Kept { why: Kept::StandIn, autohide: true },
+            Restored::Kept { why: Kept::NotTaken, autohide: false },
+        ] {
+            assert!(!waits_at_exit(other, true), "{other:?}");
+        }
+        assert_eq!((EXIT_WAIT, EXIT_LOOK), (Duration::from_secs(12), Duration::from_millis(250)));
+        let clock = std::cell::Cell::new(Duration::ZERO);
+        let now = || clock.get();
+        let pause = || clock.set(clock.get() + EXIT_LOOK);
+        // Explorer answers after 3 s: restored then, once.
+        let agains = std::cell::Cell::new(0);
+        let got = wait_at_exit(now, || clock.get() >= Duration::from_secs(3), || {
+            agains.set(agains.get() + 1);
+            Again::Done(Restored::PutBack)
+        }, pause);
+        assert_eq!((got, agains.get(), clock.get()), (AtExit::Restored(Restored::PutBack), 1, Duration::from_secs(3)));
+        // Never answers: 12 s by the clock (48 looks), nothing restored, the record kept.
+        clock.set(Duration::ZERO);
+        let got = wait_at_exit(now, || false, || panic!("not asked of a taskbar that does not answer"), pause);
+        assert_eq!((got, clock.get()), (AtExit::NotAnswered, EXIT_WAIT));
+        // A new bar took the place: stop at once.
+        clock.set(Duration::ZERO);
+        assert_eq!(wait_at_exit(now, || true, || Again::NewBar, || panic!("no look after a new bar")), AtExit::NewBar);
+        // The lock busy, then the answer gone again inside the restore, then done.
+        clock.set(Duration::ZERO);
+        let seq = std::cell::RefCell::new(vec![Again::Done(Restored::PutBack), Again::Done(no_answer), Again::Busy]);
+        let got = wait_at_exit(now, || true, || seq.borrow_mut().pop().unwrap(), pause);
+        assert_eq!((got, clock.get()), (AtExit::Restored(Restored::PutBack), EXIT_LOOK * 2));
+        // Explorer gone meanwhile (its window missing): that restore's answer ends the wait; the
+        // watcher waits for a missing Explorer.
+        clock.set(Duration::ZERO);
+        let gone = Restored::Kept { why: Kept::NoTaskbar, autohide: false };
+        assert_eq!(wait_at_exit(now, || true, || Again::Done(gone), pause), AtExit::Restored(gone));
+        // Each look is quick: the answer's probe waits 200 ms at most (`LOOK_WAITS`).
+        assert!(LOOK_WAITS.other < EXIT_LOOK && LOOK_WAITS.stand_in < EXIT_LOOK);
     }
 }

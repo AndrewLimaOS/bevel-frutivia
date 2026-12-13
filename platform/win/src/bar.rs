@@ -1415,7 +1415,74 @@ pub fn run() -> u32 {
         }
     }
     APP.with(|cell| cell.borrow_mut().take());
-    msg.wParam as u32
+    wait_for_explorer_at_exit(msg.wParam as u32)
+}
+
+/// Set by `on_destroy` when its restore kept the record because the first taskbar window did not
+/// answer (`Kept::NoAnswer`) at an ordinary exit (`taskbar_record::waits_at_exit`).
+static EXIT_WAIT_DUE: AtomicBool = AtomicBool::new(false);
+
+/// After the bar's window is gone and its place given up (a new bar may start at once, `--after`
+/// included, and `--restore` finds no window): when `on_destroy` met a busy Explorer, this process
+/// looks every `EXIT_LOOK` for up to `EXIT_WAIT` whether the first taskbar window answers, and then
+/// restores once more, only under the record's lock and only while no new bar holds the place
+/// (`explorer::restore_unless_a_bar_runs`). Nothing of the bar shows or takes clicks meanwhile (its
+/// windows are gone; this thread's messages are still handled, as `jobs::wait_while_busy` does). The
+/// exit code follows what came of it: `GAVE_BACK` once the setting is back, so the watcher then does
+/// nothing (the fourth round of the repairs after the outside review of 2026-12-12, 2; v0.1.14 waited
+/// at its exit too).
+fn wait_for_explorer_at_exit(code: u32) -> u32 {
+    use bevel_core::taskbar_record::{AtExit, EXIT_LOOK, EXIT_WAIT, wait_at_exit};
+    if !EXIT_WAIT_DUE.swap(false, Ordering::SeqCst) {
+        return code;
+    }
+    log(&format!(
+        "bar closed: Windows' taskbar did not answer in time; its place is free, and this process waits up to {} s for it to answer, then puts its setting back",
+        EXIT_WAIT.as_secs()
+    ));
+    let began = Instant::now();
+    let pause = || {
+        let mut msg = MSG::default();
+        // SAFETY: a plain wait and the standard handling of this thread's messages (no window of the
+        // bar is left; a WM_QUIT that comes meanwhile is let go: the program is ending).
+        unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::MsgWaitForMultipleObjects(
+                0,
+                null(),
+                0,
+                EXIT_LOOK.as_millis() as u32,
+                windows_sys::Win32::UI::WindowsAndMessaging::QS_ALLINPUT,
+            );
+            while windows_sys::Win32::UI::WindowsAndMessaging::PeekMessageW(&mut msg, null_mut(), 0, 0, windows_sys::Win32::UI::WindowsAndMessaging::PM_REMOVE) != 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+    };
+    let waited = wait_at_exit(|| began.elapsed(), explorer::first_window_answers_soon, || explorer::restore_unless_a_bar_runs(PLACE_NAME), pause);
+    let after = began.elapsed().as_millis();
+    match waited {
+        AtExit::Restored(restored) => {
+            let code = bevel_core::taskbar_watch::exit_code_after(restored);
+            log(&format!(
+                "bar closed: after {after} ms Windows' taskbar answered; Windows' taskbar: {} (exit code {code})",
+                bevel_core::taskbar_report::words(explorer::look_now(restored))
+            ));
+            tray::broadcast_taskbar_created();
+            code
+        }
+        AtExit::NewBar => {
+            log(&format!("bar closed: after {after} ms a new bar holds the place; the record of Windows' taskbar's setting is its own now"));
+            code
+        }
+        AtExit::NotAnswered => {
+            log(&format!(
+                "bar closed: Windows' taskbar did not answer within {} s; the record of its setting stays (the watcher, the exit shortcut or the next start puts it back)",
+                EXIT_WAIT.as_secs()
+            ));
+            code
+        }
+    }
 }
 
 /// # Safety
@@ -6043,6 +6110,11 @@ fn on_destroy(bar: HWND) {
     // (`taskbar_watch::GAVE_BACK`: it then does nothing); a record kept (Explorer not there, the
     // setting not taken) leaves it the restore, as the watchdog did before.
     let code = bevel_core::taskbar_watch::exit_code_after(restored);
+    // A busy Explorer (the record kept for want of an answer) at an ordinary exit: once the window
+    // is gone and the place given up, `run` waits a little for it (`wait_for_explorer_at_exit`).
+    // Not after a panic, nor while the session ends.
+    let ordinary = !bevel_winkit::panic::happened() && !with_app(|app| app.ending).unwrap_or(false);
+    EXIT_WAIT_DUE.store(bevel_core::taskbar_record::waits_at_exit(restored, ordinary), Ordering::SeqCst);
     // The look the welcome was previewing is no longer shown to the programs once this bar ends as
     // a bar (Exit, Restart, `--restore`, an update, a panic's close): a process that stays for a
     // file job must not keep it published (the review of 2026-12-08, A1).
@@ -7283,6 +7355,34 @@ mod tests {
         let next = take_place(&name).expect("given up: the next bar takes it");
         // SAFETY: as above.
         unsafe { CloseHandle(next as windows_sys::Win32::Foundation::HANDLE) };
+    }
+
+    /// The wait for a busy Explorer at the bar's exit (the fourth round of the repairs after the
+    /// outside review of 2026-12-12, 2; the decision itself is `taskbar_record::wait_at_exit`'s test):
+    /// decided in `on_destroy` from its restore, never after a panic or while the session ends; made
+    /// only once the message loop has ended (the window gone) and AFTER the place was given up, so a
+    /// new bar, `--after` and `--restore` are not held by it; each restore in it under the guard.
+    #[test]
+    fn the_exit_waits_for_explorer_only_after_the_window_and_the_place_are_gone() {
+        let src = include_str!("bar.rs");
+        let end = &src[src.find("fn on_destroy(").unwrap()..src.find("unsafe extern \"system\" fn bar_proc(").unwrap()];
+        let (restore, decide, give_up) = (
+            end.find("let restored = explorer::restore();").unwrap(),
+            end.find("EXIT_WAIT_DUE.store(bevel_core::taskbar_record::waits_at_exit(restored, ordinary)").unwrap(),
+            end.find("give_up_place();").unwrap(),
+        );
+        assert!(restore < decide && decide < give_up);
+        assert!(end.contains("let ordinary = !bevel_winkit::panic::happened() && !with_app(|app| app.ending).unwrap_or(false);"));
+        let run = &src[src.find("pub fn run() -> u32 {").unwrap()..src.find("fn wait_for_explorer_at_exit(").unwrap()];
+        let (lp, wait) = (run.find("while GetMessageW(").unwrap(), run.find("wait_for_explorer_at_exit(msg.wParam as u32)").unwrap());
+        assert!(lp < wait, "after the loop: the window is gone");
+        let waiting = &src[src.find("fn wait_for_explorer_at_exit(").unwrap()..];
+        let waiting = &waiting[..waiting.find("\n}\n").unwrap()];
+        assert!(waiting.contains("explorer::first_window_answers_soon, || explorer::restore_unless_a_bar_runs(PLACE_NAME)"));
+        assert!(waiting.contains("PeekMessageW") && !waiting.contains("explorer::restore()"), "messages handled; never the unguarded restore");
+        // The session's end restores in its own handler, which never comes here.
+        let session = &src[src.find("        WM_ENDSESSION => {").unwrap()..src.find("        WM_DESTROY => {").unwrap()];
+        assert!(!session.contains("EXIT_WAIT_DUE"));
     }
 
     /// settings.txt that cannot be read (UTF-16, as Notepad can save it) is kept byte for byte: the

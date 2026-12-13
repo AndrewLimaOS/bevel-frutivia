@@ -566,6 +566,45 @@ pub fn first_window_answers() -> bool {
     first_answers_of(TRAY_CLASS, RESTORE_WAITS)
 }
 
+/// Whether the first "Shell_TrayWnd" answers now, quickly: Windows' hung count at once, then a
+/// WM_NULL with a look's short wait (`LOOK_WAITS`). The bar's wait at its exit asks this every
+/// `taskbar_record::EXIT_LOOK` (`bar::wait_for_explorer_at_exit`).
+pub fn first_window_answers_soon() -> bool {
+    first_answers_of(TRAY_CLASS, LOOK_WAITS)
+}
+
+/// One more restore at the bar's exit, after it gave up its place (`bar::wait_for_explorer_at_exit`):
+/// only WITH the record's lock (not had within `RECORD_WAIT`: `Again::Busy`, nothing done) and only
+/// while no bar holds `place`, asked under the lock (`Again::NewBar`, nothing done: a new bar started
+/// meanwhile owns the record). The same guard as the watcher's (restore-taskbar.exe `Guard::Watch`):
+/// a new bar's `hide` reads the record only under the same lock, so it sees this restore whole or not
+/// at all.
+pub fn restore_unless_a_bar_runs(place: &str) -> bevel_core::taskbar_record::Again {
+    use bevel_core::taskbar_record::Again;
+    let Some(_held) = hold(RECORD_LOCK, RECORD_WAIT) else { return Again::Busy };
+    if place_held(place) {
+        return Again::NewBar;
+    }
+    Again::Done(restore_through(&Windows, &places(), &show_trays))
+}
+
+/// Whether a bar (of any copy) holds the place `name` now: the named mutex exists (one made by a bar
+/// started with higher rights cannot be opened here: held too).
+fn place_held(name: &str) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, GetLastError};
+    use windows_sys::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
+    let name = wide(name);
+    // SAFETY: a null-terminated name; a handle opened is closed at once.
+    unsafe {
+        let held = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, name.as_ptr());
+        if held.is_null() {
+            return GetLastError() == ERROR_ACCESS_DENIED;
+        }
+        CloseHandle(held);
+        true
+    }
+}
+
 // The probe of the first window of `class` (the seam: the tests give a made-up class). The same code
 // is in programs/taskbar-restore/src/restore.rs; a test there keeps the two equal.
 // first_answers_of: begin
