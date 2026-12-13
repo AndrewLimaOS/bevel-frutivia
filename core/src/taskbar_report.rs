@@ -18,6 +18,8 @@ pub enum Setting {
     KeptInTheWay,
     /// The record stays: Windows' taskbar did not take the setting.
     KeptNotTaken,
+    /// The record stays: the first taskbar window did not answer in time, so nothing was asked.
+    KeptNoAnswer,
 }
 
 /// What was seen after the windows were asked to show (the last of a few looks).
@@ -78,7 +80,9 @@ pub fn outcome(setting: Setting, looked: Looked, known: Known) -> Outcome {
         return Outcome::NotSeen(Why::ExplorerNotRunning);
     }
     match setting {
-        Setting::KeptNoTaskbar | Setting::KeptInTheWay | Setting::KeptNotTaken => return Outcome::NotSeen(Why::RecordKept(setting)),
+        Setting::KeptNoTaskbar | Setting::KeptInTheWay | Setting::KeptNotTaken | Setting::KeptNoAnswer => {
+            return Outcome::NotSeen(Why::RecordKept(setting));
+        }
         Setting::NoRecord | Setting::PutBack => {}
     }
     if !looked.visible {
@@ -146,6 +150,9 @@ fn why_words(why: Why) -> &'static str {
         }
         Why::RecordKept(Setting::KeptNoTaskbar) => "Windows Explorer's taskbar was not there, so its setting was not put back; the record stays for the next restore",
         Why::RecordKept(Setting::KeptInTheWay) => "a notification area was in the way, so its setting was only asked for; the record stays for the next restore",
+        Why::RecordKept(Setting::KeptNoAnswer) => {
+            "the taskbar window Windows asks first (Windows' taskbar, or a notification area in front of it) did not answer in time, so its setting was not asked for; the record stays for the next restore"
+        }
         Why::RecordKept(_) => "Windows' taskbar did not take its setting; the record stays for the next restore",
     }
 }
@@ -203,9 +210,10 @@ mod tests {
         assert_eq!(outcome(Setting::NoRecord, Looked { explorer: false, visible: false, autohide: None }), Outcome::NotSeen(Why::ExplorerNotRunning));
         assert_eq!(outcome(Setting::PutBack, Looked { visible: false, ..SEEN }), Outcome::NotSeen(Why::WindowsNotVisible));
         assert_eq!(outcome(Setting::KeptNoTaskbar, Looked { explorer: false, ..SEEN }), Outcome::NotSeen(Why::ExplorerNotRunning));
-        for kept in [Setting::KeptInTheWay, Setting::KeptNotTaken] {
+        for kept in [Setting::KeptInTheWay, Setting::KeptNotTaken, Setting::KeptNoAnswer] {
             assert_eq!(outcome(kept, SEEN), Outcome::NotSeen(Why::RecordKept(kept)));
         }
+        assert!(words(Outcome::NotSeen(Why::RecordKept(Setting::KeptNoAnswer))).contains("did not answer in time"));
         assert!(settled(Setting::PutBack, SEEN) && settled(Setting::NoRecord, SEEN));
         assert!(!settled(Setting::PutBack, Looked { visible: false, ..SEEN }));
         assert!(words(Outcome::RestoredAndSeen).starts_with("restored and seen"));

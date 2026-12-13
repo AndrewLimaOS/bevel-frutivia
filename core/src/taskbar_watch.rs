@@ -141,7 +141,7 @@ mod tests {
     fn the_bar_says_it_gave_the_taskbar_back_only_when_it_did() {
         assert_eq!(exit_code_after(Restored::PutBack), GAVE_BACK);
         assert_eq!(exit_code_after(Restored::Nothing), GAVE_BACK);
-        for why in [Kept::NoTaskbar, Kept::NotTaken, Kept::StandIn] {
+        for why in [Kept::NoTaskbar, Kept::NotTaken, Kept::StandIn, Kept::NoAnswer] {
             for autohide in [false, true] {
                 assert_eq!(exit_code_after(Restored::Kept { why, autohide }), 0, "{why:?}");
             }

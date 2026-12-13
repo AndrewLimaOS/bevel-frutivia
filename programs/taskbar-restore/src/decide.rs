@@ -214,10 +214,11 @@ pub fn after_end(ended: Ended, new_bar: impl FnOnce() -> bool) -> Watched {
     }
 }
 
-/// Whether a restore found Explorer's taskbar missing or not taking the setting: then the watcher
-/// waits for it (`wait_for_explorer`).
+/// Whether a restore found Explorer's taskbar missing, not taking the setting, or not answering in
+/// time (a busy Explorer at the bar's exit: a review of round 2 of the repairs after an outside review
+/// of 2026-12-12): then the watcher waits for it and tries again (`wait_for_explorer`).
 pub fn needs_explorer(restored: Option<Restored>) -> bool {
-    matches!(restored, None | Some(Restored::Kept { why: Kept::NoTaskbar | Kept::NotTaken, .. }))
+    matches!(restored, None | Some(Restored::Kept { why: Kept::NoTaskbar | Kept::NotTaken | Kept::NoAnswer, .. }))
 }
 
 /// How long the watcher keeps looking for Windows' taskbar, BY THE CLOCK, from the first restore's
@@ -474,6 +475,7 @@ mod tests {
             Outcome::NotSeen(Why::RecordKept(Setting::KeptNoTaskbar)),
             Outcome::NotSeen(Why::RecordKept(Setting::KeptInTheWay)),
             Outcome::NotSeen(Why::RecordKept(Setting::KeptNotTaken)),
+            Outcome::NotSeen(Why::RecordKept(Setting::KeptNoAnswer)),
         ] {
             assert!(tell_person(told), "{told:?}");
         }
@@ -737,6 +739,9 @@ mod tests {
         assert_eq!(watch_exit(Watched::Restore, !tell_after(None)), WATCH_NOT_BACK);
         // A stand-in in the way (a bar's notification area: its bar runs) is no case for the wait.
         assert!(!needs_explorer(Some(Restored::Kept { why: Kept::StandIn, autohide: false })));
+        // A first window that did not answer in time (a busy Explorer at the bar's exit): waited for
+        // and tried again, as a missing one.
+        assert!(needs_explorer(Some(Restored::Kept { why: Kept::NoAnswer, autohide: false })));
         fs::remove_dir_all(base).unwrap();
     }
 

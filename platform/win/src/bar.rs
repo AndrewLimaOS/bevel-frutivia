@@ -6017,8 +6017,17 @@ fn on_destroy(bar: HWND) {
     // Bevel95's own notification icon (there while switched to Windows' taskbar) goes too.
     own_icon::hide(bar);
     with_app(|app| app.ours = false);
+    // Windows' taskbar is asked to show FIRST (posted calls: nothing waits), before any call that
+    // waits on Explorer (a review of round 2 of the repairs after an outside review of 2026-12-12).
+    explorer::show_trays();
     tray::stop();
-    appbar::remove(bar);
+    // The strip is given back only by a taskbar that answers (ABM_REMOVE waits on it without a
+    // limit); one that does not drops the appbar of this window when the window goes.
+    if explorer::first_window_answers() {
+        appbar::remove(bar);
+    } else {
+        log("bar closing: Windows' taskbar did not answer in time; its strip is not asked for back (it follows the bar's window)");
+    }
     // Put back, then looked at (a second at most): the exit line says what was found.
     let restored = explorer::restore();
     let taskbar = explorer::look_now(restored);

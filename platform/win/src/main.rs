@@ -480,14 +480,16 @@ fn install_panic_hook() {
         pointers::give_back("a panic");
         let bar = bar::BAR_HWND.load(Ordering::SeqCst);
         if on_main_thread {
-            if bar != 0 {
+            // Shown first; the strip asked back only of a first taskbar window that answers.
+            explorer::show_trays();
+            if bar != 0 && explorer::first_window_answers() {
                 appbar::remove(bar as HWND);
             }
             explorer::restore();
         } else {
             explorer::show_trays();
             let given_back = bevel_winkit::panic::within(GIVE_BACK_WAIT, move || {
-                if bar != 0 {
+                if bar != 0 && explorer::first_window_answers() {
                     appbar::remove(bar as HWND);
                 }
                 explorer::restore();

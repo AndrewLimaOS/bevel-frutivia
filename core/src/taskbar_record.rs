@@ -79,8 +79,13 @@ pub struct Waits {
     pub other: Duration,
 }
 
-/// Before a restore's or a hide's calls.
-pub const RESTORE_WAITS: Waits = Waits { stand_in: Duration::from_secs(1), other: Duration::from_secs(1) };
+/// Before a restore's or a hide's calls. A stand-in (a bar's own window, which answers at once while
+/// its bar is well) gets a second. Explorer gets five: a merely slow Explorer (busy at an exit or a
+/// sign-out) is asked as before; Windows itself counts a window that took no message for 5 s as not
+/// responding (IsHungAppWindow, SMTO_ABORTIFHUNG), so a longer wait would gain nothing. Run out, the
+/// setting is not asked and the record stays (`Kept::NoAnswer`): the bar's exit code then leaves the
+/// restore to its watcher, which tries again for a while (`decide::needs_explorer`).
+pub const RESTORE_WAITS: Waits = Waits { stand_in: Duration::from_secs(1), other: Duration::from_secs(5) };
 /// Before a look at the setting (the outcome's check after a restore, the bar's look at its strip):
 /// a look may be repeated, so each waits little.
 pub const LOOK_WAITS: Waits = Waits { stand_in: Duration::from_millis(200), other: Duration::from_millis(200) };
@@ -302,6 +307,9 @@ pub enum Kept {
     StandIn,
     /// Explorer's taskbar was told, but read back otherwise.
     NotTaken,
+    /// The first "Shell_TrayWnd" (a hung bar's stand-in, or a hung or too slow Explorer) did not
+    /// answer in time (`first_answers`): nothing was asked of it.
+    NoAnswer,
 }
 
 /// What a restore did about the setting.
@@ -326,6 +334,7 @@ pub fn setting_of(r: Restored) -> crate::taskbar_report::Setting {
         Restored::Kept { why: Kept::NoTaskbar, .. } => Setting::KeptNoTaskbar,
         Restored::Kept { why: Kept::StandIn, .. } => Setting::KeptInTheWay,
         Restored::Kept { why: Kept::NotTaken, .. } => Setting::KeptNotTaken,
+        Restored::Kept { why: Kept::NoAnswer, .. } => Setting::KeptNoAnswer,
     }
 }
 
@@ -353,7 +362,7 @@ pub fn restore_with(taskbar: &dyn Taskbar, places: &Places, log: &dyn Fn(&str)) 
     let unanswered = |autohide: bool| {
         log("restore: the first taskbar window (a notification area or taskbar that does not answer) was not asked; \
              the record of the auto-hide setting stays until a restore reaches Windows' taskbar itself");
-        Restored::Kept { why: Kept::StandIn, autohide }
+        Restored::Kept { why: Kept::NoAnswer, autohide }
     };
     if !answers() {
         return unanswered(original.is_some_and(|o| o & AUTOHIDE != 0));
@@ -485,6 +494,9 @@ mod tests {
         assert!(!first_answers_by(First::Window { stand_in: false, hung: false }, waits, ask(false)));
         assert_eq!(asked.get(), Some(waits.other));
         assert!(LOOK_WAITS.stand_in <= RESTORE_WAITS.stand_in && LOOK_WAITS.other <= RESTORE_WAITS.other);
+        // A slow Explorer at an exit is waited for as long as Windows waits before it calls a window
+        // not responding (5 s), a stand-in a second.
+        assert_eq!((RESTORE_WAITS.stand_in, RESTORE_WAITS.other), (Duration::from_secs(1), Duration::from_secs(5)));
     }
 
     /// A taskbar that counts its proofs: every call that waits on the first window must come right
@@ -569,7 +581,7 @@ mod tests {
             fs::write(&record, "0\n").unwrap();
             let t = Proving { takes: false, ..Proving::new(AUTOHIDE, n) };
             let r = restore_with(&t, &places, &|_| {});
-            assert_eq!(r, Restored::Kept { why: if n >= 7 { Kept::NotTaken } else { Kept::StandIn }, autohide: false }, "{n}");
+            assert_eq!(r, Restored::Kept { why: if n >= 7 { Kept::NotTaken } else { Kept::NoAnswer }, autohide: false }, "{n}");
             assert!(record.exists(), "{n}");
         }
         // Through a stand-in: the one call proven.
@@ -577,8 +589,13 @@ mod tests {
         assert_eq!(restore_with(&t, &places, &|_| {}), Restored::Kept { why: Kept::StandIn, autohide: false });
         assert_eq!(t.calls.get(), 1);
         let t = Proving { in_the_way: true, ..Proving::new(AUTOHIDE, 1) };
-        restore_with(&t, &places, &|_| {});
+        assert_eq!(restore_with(&t, &places, &|_| {}), Restored::Kept { why: Kept::NoAnswer, autohide: false });
         assert_eq!(t.calls.get(), 0, "it stopped answering: nothing asked");
+        // A record kept for want of an answer is told as such, and the bar's exit code leaves the
+        // restore to its watcher (which tries again: `decide::needs_explorer`).
+        let kept = Restored::Kept { why: Kept::NoAnswer, autohide: false };
+        assert_eq!(setting_of(kept), crate::taskbar_report::Setting::KeptNoAnswer);
+        assert_eq!(crate::taskbar_watch::exit_code_after(kept), 0);
         fs::remove_dir_all(dir).unwrap();
     }
 }

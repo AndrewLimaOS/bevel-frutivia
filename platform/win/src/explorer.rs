@@ -523,6 +523,12 @@ impl Taskbar for Windows {
 /// The class of Windows' taskbar window (and of Bevel95's stand-ins).
 const TRAY_CLASS: &str = "Shell_TrayWnd";
 
+/// Whether the first "Shell_TrayWnd" answers now, with a restore's waits (asked before the bar's
+/// own ABM_REMOVE at its end, which also waits on that window without a limit).
+pub fn first_window_answers() -> bool {
+    first_answers_of(TRAY_CLASS, RESTORE_WAITS)
+}
+
 // The probe of the first window of `class` (the seam: the tests give a made-up class). The same code
 // is in programs/taskbar-restore/src/restore.rs; a test there keeps the two equal.
 // first_answers_of: begin
@@ -908,7 +914,7 @@ mod tests {
         let hung = Fake { stand_in: true, answers: false, ..Fake::new(ABS_AUTOHIDE) };
         let shown = std::cell::Cell::new(0);
         let done = restore_through(&hung, run, &|| shown.set(shown.get() + 1));
-        assert_eq!(done, Restored::Kept { why: Kept::StandIn, autohide: false });
+        assert_eq!(done, Restored::Kept { why: Kept::NoAnswer, autohide: false });
         assert_eq!(shown.get(), 1, "the taskbar was shown");
         assert!(hung.told.borrow().is_empty());
         assert!(places[0].path.exists(), "the record stays");
@@ -990,6 +996,29 @@ mod tests {
         let code = &src[..src.find("#[cfg(test)]\nmod tests").unwrap()];
         let calls = code.matches("state(tray)").count() + code.matches("state(main_tray()").count();
         assert_eq!(calls, 5, "a new direct ask of the setting: give it a proof first and count it here");
+    }
+
+    /// The bar's own end and the panic hook (a review of round 2 of the repairs after an outside
+    /// review of 2026-12-12): Windows' taskbar is shown before anything waits on Explorer, and the
+    /// strip is asked back (ABM_REMOVE, no limit of its own) only of a first window that answered.
+    /// A busy Explorer is waited for up to 5 s (`RESTORE_WAITS`), not 1 s.
+    #[test]
+    fn the_bars_end_shows_the_taskbar_first_and_waits_on_nothing_unproven() {
+        let bar = include_str!("bar.rs");
+        let end = body_of(bar, "fn on_destroy(");
+        let (shown, stop, proof, remove, restore) = (
+            end.find("explorer::show_trays()").unwrap(),
+            end.find("tray::stop()").unwrap(),
+            end.find("explorer::first_window_answers()").unwrap(),
+            end.find("appbar::remove(bar)").unwrap(),
+            end.find("explorer::restore()").unwrap(),
+        );
+        assert!(shown < stop && stop < proof && proof < remove && remove < restore);
+        let main = include_str!("main.rs");
+        let hook = body_of(main, "fn install_panic_hook(");
+        assert_eq!(hook.matches("appbar::remove(").count(), hook.matches("explorer::first_window_answers()").count());
+        assert!(hook.find("explorer::show_trays()").unwrap() < hook.find("appbar::remove(").unwrap());
+        assert_eq!(RESTORE_WAITS.other, std::time::Duration::from_secs(5));
     }
 
     /// The probe on real windows of a made-up class (never the person's taskbar; the windows are never
