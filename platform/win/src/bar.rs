@@ -3599,6 +3599,11 @@ fn show_windows_taskbar(bar: HWND) {
     crate::win31::stretch_ended();
     keys::set_active(false);
     crate::glass::unwatch();
+    // Windows' taskbar is asked to show FIRST (posted calls: nothing waits), before the bar hides
+    // and before the calls that wait on Explorer (the strip given back, the setting put back): a
+    // slow Explorer then delays only those, never leaves the screen without any taskbar once it
+    // answers (an outside review of 2026-12-12, finding 6).
+    explorer::show_trays();
     // SAFETY: our own window.
     unsafe { ShowWindow(bar, SW_HIDE) };
     tray::stop();
