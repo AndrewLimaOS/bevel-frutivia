@@ -242,9 +242,8 @@ fn read_wifi(hwnd: HWND, scan: bool) {
     let read = READS.fetch_add(1, Ordering::SeqCst) + 1;
     on_worker(hwnd, "wi-fi list", Some(WM_WIFI_READ), move || {
         if scan {
-            crate::wifi::scan();
-            // Windows answers a scan within about 4 s; what it found by then is listed.
-            std::thread::sleep(Duration::from_secs(3));
+            // Read once Windows says the scan ended (at most `SCAN_LIMIT`).
+            crate::wifi::scan(crate::wifi::SCAN_LIMIT);
         }
         let (found, denied) = crate::wifi::available();
         let radio_off = found.is_empty() && crate::wifi::radio_off();
@@ -429,7 +428,7 @@ fn turn_radio_on(hwnd: HWND) {
         if crate::wifi::radio::turn_wifi_on() {
             // The adapter is ready a moment after its radio comes on.
             std::thread::sleep(Duration::from_secs(2));
-            crate::wifi::scan();
+            crate::wifi::scan(crate::wifi::SCAN_LIMIT);
         }
     });
 }

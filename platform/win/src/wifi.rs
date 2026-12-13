@@ -28,7 +28,8 @@ use windows_sys::Win32::NetworkManagement::WiFi::{
     wlan_intf_opcode_interface_state, wlan_intf_opcode_radio_state, WLAN_AVAILABLE_NETWORK_CONNECTED, WLAN_AVAILABLE_NETWORK_HAS_PROFILE, WLAN_AVAILABLE_NETWORK_LIST,
     WLAN_CONNECTION_PARAMETERS, WLAN_INTERFACE_INFO, WLAN_PROFILE_USER, WLAN_INTERFACE_INFO_LIST, WlanCloseHandle, WlanConnect, WlanDisconnect,
     WlanEnumInterfaces, WlanFreeMemory, WlanGetAvailableNetworkList, WlanOpenHandle, WlanScan, dot11_BSS_type_any,
-    wlan_connection_mode_profile, wlan_interface_state_not_ready,
+    wlan_connection_mode_profile, wlan_interface_state_not_ready, L2_NOTIFICATION_DATA, WLAN_NOTIFICATION_SOURCE_ACM,
+    WlanRegisterNotification, wlan_notification_acm_scan_complete, wlan_notification_acm_scan_fail,
 };
 use windows_sys::core::GUID;
 
@@ -253,18 +254,68 @@ pub fn available() -> (Vec<Available>, bool) {
     (sorted(found.unwrap_or_default()), denied)
 }
 
-/// Asks every adapter to look for networks again (the answer comes later: read `available`
-/// after a moment).
-pub fn scan() {
+/// How many scans Windows has said ended (complete or failed) in this run, for `scan`'s wait.
+static SCANS_ENDED: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
+static SCAN_ENDED: std::sync::Condvar = std::sync::Condvar::new();
+
+/// Windows' notification callback (one of its threads): a scan's end is counted. Only statics are
+/// touched, so a late call after the handle closed is harmless; nothing here can panic.
+unsafe extern "system" fn scan_notified(data: *mut L2_NOTIFICATION_DATA, _: *mut std::ffi::c_void) {
+    // SAFETY: Windows passes a valid notification for the call's duration (checked for null).
+    let Some(d) = (unsafe { data.as_ref() }) else { return };
+    let code = d.NotificationCode as i32;
+    if d.NotificationSource == WLAN_NOTIFICATION_SOURCE_ACM && (code == wlan_notification_acm_scan_complete || code == wlan_notification_acm_scan_fail) {
+        *SCANS_ENDED.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        SCAN_ENDED.notify_all();
+    }
+}
+
+/// The longest wait for a scan's end (Windows asks drivers for 4 s; 2.2 s and 5.6 s were measured on
+/// a Windows 11 PC, so a fixed 3 s wait read some lists before the scan had ended).
+pub const SCAN_LIMIT: Duration = Duration::from_secs(8);
+
+/// Asks every adapter to look for networks again and waits (call it on a worker) until Windows says
+/// each scan ended (its scan-complete or scan-failed notification), at most `limit`: then
+/// `available` lists what the scan found. Without the notification, `limit` is waited out.
+pub fn scan(limit: Duration) {
+    let deadline = std::time::Instant::now() + limit;
     with_interfaces("scan", |handle, infos| {
+        let before = *SCANS_ENDED.lock().unwrap_or_else(|e| e.into_inner());
+        let mut prev = 0;
+        // SAFETY: a valid handle; the callback touches only statics. Closing the handle (by
+        // `with_interfaces`) ends the registration.
+        let e = unsafe { WlanRegisterNotification(handle, WLAN_NOTIFICATION_SOURCE_ACM, 1, Some(scan_notified), null(), null(), &mut prev) };
+        if e != 0 {
+            log(&format!("wi-fi: WlanRegisterNotification error {e}"));
+        }
+        let mut asked = 0;
         for i in infos.iter().filter(|i| i.isState != wlan_interface_state_not_ready) {
             // SAFETY: a valid handle and interface id; no SSID nor extra data.
             let e = unsafe { WlanScan(handle, &i.InterfaceGuid, null(), null(), null()) };
             if e != 0 {
                 log(&format!("wi-fi: WlanScan error {e}"));
+            } else {
+                asked += 1;
             }
         }
+        if asked > 0 && !wait_for_scans(before, asked, deadline) {
+            log("wi-fi: no scan's end heard in time; the list as Windows has it is read");
+        }
     });
+}
+
+/// Waits until `asked` more scans than `before` ended (`SCANS_ENDED`) or `deadline` passes: true
+/// when they ended.
+fn wait_for_scans(before: u64, asked: u64, deadline: std::time::Instant) -> bool {
+    let mut ended = SCANS_ENDED.lock().unwrap_or_else(|e| e.into_inner());
+    while *ended < before + asked {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return false;
+        }
+        ended = SCAN_ENDED.wait_timeout(ended, left).unwrap_or_else(|e| e.into_inner()).0;
+    }
+    true
 }
 
 /// Connects to `n` with its saved profile; false without one (the caller opens Windows' own list,
@@ -888,6 +939,28 @@ mod tests {
         assert!(REMOVED_WORDS.contains("is removed"));
         assert!(!LEFT_WORDS.contains("is removed") && LEFT_WORDS.contains("may be left"));
         assert!(LEFT_WORDS.contains(&format!("after {REMOVE_TRIES} tries")));
+    }
+
+    /// A scan's wait ends when Windows says every scan asked ended (here the count is moved as the
+    /// notification would), and gives up at its deadline when none comes; no WLAN call.
+    #[test]
+    fn a_scan_waits_for_its_end_or_its_limit() {
+        use std::time::Instant;
+        let before = *SCANS_ENDED.lock().unwrap();
+        let tell = std::thread::spawn(|| {
+            for _ in 0..2 {
+                std::thread::sleep(Duration::from_millis(30));
+                *SCANS_ENDED.lock().unwrap() += 1;
+                SCAN_ENDED.notify_all();
+            }
+        });
+        let start = Instant::now();
+        assert!(wait_for_scans(before, 2, start + Duration::from_secs(10)), "both ends heard");
+        assert!(start.elapsed() < Duration::from_secs(5), "not the limit");
+        tell.join().unwrap();
+        let start = Instant::now();
+        assert!(!wait_for_scans(before + 2, 1, start + Duration::from_millis(80)), "none heard");
+        assert!(start.elapsed() >= Duration::from_millis(80));
     }
 
     /// The radios on this PC, read through the Radio Management API without changing them.
