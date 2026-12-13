@@ -27,8 +27,22 @@ use crate::font::DpiUnaware;
 use crate::log::log;
 use crate::util::wide;
 
-/// A known folder's path (FOLDERID_Desktop and the like).
+thread_local! {
+    /// How many times this thread asked Windows' shell for a folder or a name (`known_folder`,
+    /// `names`): a seam for the tests, which check that code meant for a window's thread asks
+    /// nothing (a known folder is verified on the disk, a name asks the drive).
+    static ASKED: Cell<u32> = const { Cell::new(0) };
+}
+
+/// How many times this thread asked Windows' shell for a folder or a name so far (the tests).
+pub fn asked_on_this_thread() -> u32 {
+    ASKED.with(Cell::get)
+}
+
+/// A known folder's path (FOLDERID_Desktop and the like). Windows verifies that it exists: a
+/// folder redirected to a network share asks the network (never on a window's thread).
 pub fn known_folder(id: &GUID) -> Option<PathBuf> {
+    ASKED.with(|a| a.set(a.get().wrapping_add(1)));
     let mut path: PWSTR = null_mut();
     // SAFETY: Windows allocates the string; it is read up to its terminating null and then
     // freed with CoTaskMemFree, as the API requires.
@@ -234,6 +248,7 @@ pub fn names(path: &str) -> Option<(String, String)> {
 
 /// `names`, the type name asked for only when `type_name` (else it comes back empty).
 fn names_asking(path: &str, type_name: bool) -> Option<(String, String)> {
+    ASKED.with(|a| a.set(a.get().wrapping_add(1)));
     let p = wide(path);
     let mut info = SHFILEINFOW::default();
     let flags = if type_name { SHGFI_DISPLAYNAME | SHGFI_TYPENAME } else { SHGFI_DISPLAYNAME };

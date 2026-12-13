@@ -1331,10 +1331,17 @@ fn known_facts(shows: &Shows) -> Facts {
     Facts { names, documents, desktops, ..Facts::default() }
 }
 
+thread_local! {
+    /// How many times this thread asked a drive (`drive_of`) or read a place (`read_facts`): the
+    /// tests' seam that a window's thread asks none (`title_of`).
+    static DRIVE_ASKS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 /// A drive's kind and label, as My Computer reads them (`read_my_computer`). `ask_lock`: a drive
 /// that cannot be read is asked whether it is locked by BitLocker (on a reading thread only:
 /// false on a window's thread, the review before 0.1.3, B4).
 fn drive_of(root: &Path, ask_lock: bool) -> Option<(DriveKind, String)> {
+    DRIVE_ASKS.with(|a| a.set(a.get() + 1));
     let letter = root.to_string_lossy().chars().next()?.to_ascii_uppercase();
     let w = wide(&format!("{letter}:\\"));
     // SAFETY: a null-terminated root path.
@@ -1367,6 +1374,7 @@ fn drive_of(root: &Path, ask_lock: bool) -> Option<(DriveKind, String)> {
 /// Reads what a window needs to know of `shows` (on a thread of its own: it asks drives, lists
 /// the folder and resolves names), and keeps the known folders and names for `known_facts`.
 fn read_facts(shows: &Shows) -> Facts {
+    DRIVE_ASKS.with(|a| a.set(a.get() + 1));
     if let Shows::Folder(p) = shows
         && test_named(p)
         && SLOW_READING.load(Ordering::SeqCst)
@@ -1449,12 +1457,14 @@ fn title_from(era: Era, shows: &Shows, facts: &Facts) -> (String, Small) {
 /// a drive here, on the window's thread (an outside review of 2026-12-12, finding 8: a drive root
 /// in Back's or Forward's list asked GetVolumeInformationW, and a network drive that is away held
 /// every window of the program for its timeout).
+///
+/// Nor is the shell asked for My Documents here: a known folder is verified on the disk, and one
+/// redirected to a network share that is away held the window's thread just the same (found again
+/// in the fifth round of the repairs, item 8b: the earlier test only read this function's text for
+/// four names and missed `shell::documents_folder`). Until a reading thread has noted it, My
+/// Documents shows by its folder's own name.
 fn title_of(era: Era, shows: &Shows) -> (String, Small) {
-    let mut facts = known_facts(shows);
-    if facts.documents.is_none() {
-        facts.documents = shell::documents_folder();
-    }
-    title_from(era, shows, &facts)
+    title_from(era, shows, &known_facts(shows))
 }
 
 /// What the program was asked to open: My Computer's id, or a folder (a drive's root ends in "\").
@@ -7063,15 +7073,35 @@ mod tests {
     /// thread from what is known already: nothing there asks a drive or the shell (an outside
     /// review of 2026-12-12, finding 8: a network drive that was away held every window), and an
     /// unread drive shows its letter.
+    ///
+    /// By behaviour (the fifth round, item 8b; the test before read `title_of`'s text for four
+    /// names and missed `shell::documents_folder`, which Windows verifies on the disk): with
+    /// nothing read yet, the titles of a drive that is not there, a network place that cannot
+    /// answer (192.0.2.1 is a documentation address: nothing answers there) and a plain folder are
+    /// made without one ask of a drive (`DRIVE_ASKS`) or of Windows' shell
+    /// (`shell::asked_on_this_thread`), at once; what a reading thread noted is used.
     #[test]
     fn a_title_on_the_windows_thread_asks_no_drive() {
-        let text = include_str!("main.rs");
-        let body = text.split("fn title_of(").nth(1).and_then(|t| t.split("\n}\n").next()).unwrap();
-        for asks in ["drive_of(", "display_name(", "GetVolumeInformationW", "read_facts("] {
-            assert!(!body.contains(asks), "title_of calls {asks}");
+        use std::path::PathBuf;
+        let era = bevel_core::theme::Era::Win98;
+        *super::KNOWN.lock().unwrap() = None;
+        *super::NAMES.lock().unwrap() = None;
+        let (drives, shell) = (super::DRIVE_ASKS.with(std::cell::Cell::get), bevel_winkit::shell::asked_on_this_thread());
+        let started = std::time::Instant::now();
+        let places = ["Q:\\", "\\\\192.0.2.1\\share\\letters", "C:\\Users\\someone\\Documents"];
+        let titles: Vec<String> = places.iter().map(|p| super::title_of(era, &super::Shows::Folder(PathBuf::from(p))).0).collect();
+        assert_eq!(titles, ["Q:\\", "letters", "Documents"]);
+        // The same for the history's own entries (Back's and Forward's lists build them so).
+        for p in places {
+            let _ = super::title_of(era, &super::Shows::of_place(&bevel_core::folder::history::Place::Folder(p.into())));
         }
-        let (title, _) = super::title_of(bevel_core::theme::Era::Win98, &super::Shows::Folder(std::path::PathBuf::from("Q:\\")));
-        assert_eq!(title, "Q:\\");
+        assert_eq!(super::DRIVE_ASKS.with(std::cell::Cell::get), drives, "no drive asked");
+        assert_eq!(bevel_winkit::shell::asked_on_this_thread(), shell, "Windows' shell not asked");
+        assert!(started.elapsed() < std::time::Duration::from_millis(500), "{:?}", started.elapsed());
+        // What a reading thread noted is used: My Documents by its place (98).
+        *super::KNOWN.lock().unwrap() = Some((Some(PathBuf::from(places[2])), Vec::new()));
+        assert_eq!(super::title_of(era, &super::Shows::Folder(PathBuf::from(places[2]))).0, "My Documents");
+        *super::KNOWN.lock().unwrap() = None;
     }
 
     /// XP's task pane's file links go through the menus' own commands (Make a new folder, Rename,
