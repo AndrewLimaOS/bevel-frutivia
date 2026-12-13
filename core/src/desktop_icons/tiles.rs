@@ -119,12 +119,16 @@ impl Desktop {
         self.xp_window && self.details == super::Columns::MyComputer
     }
 
+    fn plain_tile_columns(&self) -> usize {
+        (self.area.w / TILE_W).max(1) as usize
+    }
+
     /// Every item's tile (from the area's corner) and the groups' titles' pens (rows from the area's
     /// top), in item order.
     pub(super) fn tile_layout(&self) -> TileLayout {
         let n = self.items.len();
         if !self.grouped() {
-            let cols = (self.area.w / TILE_W).max(1) as usize;
+            let cols = self.plain_tile_columns();
             return ((0..n).map(|i| ((i % cols) as i32 * TILE_W, (i / cols) as i32 * TILE_H)).collect(), Vec::new());
         }
         let cols = ((self.area.w - GROUP_INSET) / TILE_W).max(1) as usize;
@@ -148,6 +152,45 @@ impl Desktop {
             k += members.len();
         }
         (cells, heads)
+    }
+
+    /// Both the picture and the wrapped label fit inside their tile. Only that item needs
+    /// its text measured. Group headings break the grid, so use the actual cells there.
+    pub(super) fn tile_hit(&self, font: &Font, x: i32, y: i32) -> Option<usize> {
+        let i = if self.tile_heads.is_empty() {
+            let dx = x.checked_sub(self.area.x)?;
+            let dy = y.checked_sub(self.area.y)?;
+            let cols = self.plain_tile_columns();
+            let col = (dx / TILE_W) as usize;
+            if dx < 0 || dy < 0 || col >= cols {
+                return None;
+            }
+            let index = (dy / TILE_H) as usize * cols + col;
+            (index < self.items.len()).then_some(index)?
+        } else {
+            (0..self.items.len()).find(|&i| self.cell(i).contains(x, y))?
+        };
+        self.on(font, i, x, y).then_some(i)
+    }
+
+    /// The rows touching the clip, for painting and for prioritising pictures.
+    /// Groups break row order, so their cells are checked individually.
+    pub(super) fn tile_rows(&self, region: Rect) -> std::ops::Range<usize> {
+        let n = self.items.len();
+        if self.tile_heads.is_empty() {
+            let cols = self.plain_tile_columns();
+            let first = ((region.y - self.area.y).max(0) / TILE_H) as usize;
+            let end = ((region.bottom() - self.area.y).max(0) as usize).div_ceil(TILE_H as usize);
+            (first * cols).min(n)..(end * cols).min(n)
+        } else {
+            0..n
+        }
+    }
+
+    fn tile_paint_order(&self, region: Rect) -> impl Iterator<Item = usize> {
+        let rows = self.tile_rows(region);
+        let focus = self.focus.filter(|i| rows.contains(i));
+        rows.filter(move |&i| Some(i) != focus).chain(focus)
     }
 
     /// The picture's place in a tile.
@@ -180,11 +223,39 @@ impl Desktop {
     /// centred on the picture.
     pub(super) fn tile_label(&self, font: &Font, i: usize, cell: Rect) -> (Vec<String>, Rect) {
         let (lines, _) = self.tile_lines(font, i);
-        let w = lines.iter().map(|l| font.measure(l)).max().unwrap_or(0);
-        let n = lines.len() as i32;
+        let label = Self::tile_label_rect(cell, Self::tile_size(font, &lines));
+        (lines, label)
+    }
+
+    fn tile_size(font: &Font, lines: &[String]) -> (i32, i32) {
+        (lines.iter().map(|l| font.measure(l)).max().unwrap_or(0), lines.len() as i32)
+    }
+
+    fn tile_label_rect(cell: Rect, (w, n): (i32, i32)) -> Rect {
         let icon = Self::tile_icon_rect(cell);
         let y = icon.y + (TILE_ICON - (n * LINE + 2)) / 2;
-        (lines, Rect::new(icon.x + LABEL_X, y, w, n * LINE))
+        Rect::new(icon.x + LABEL_X, y, w, n * LINE)
+    }
+
+    /// The wrap width is fixed even when a narrower list sends a tile to another row.
+    /// Retain just the width and line count, positioning the box from the current cell.
+    pub(super) fn tile_label_box(&self, font: &Font, i: usize, cell: Rect) -> Rect {
+        let cached = self.label_sizes.borrow().get(i).and_then(|s| s[0]);
+        let size = cached.unwrap_or_else(|| {
+            let (lines, _) = self.tile_lines(font, i);
+            let size = Self::tile_size(font, &lines);
+            let mut sizes = self.label_sizes.borrow_mut();
+            if sizes.len() < self.items.len() {
+                sizes.resize(self.items.len(), [None, None]);
+            }
+            sizes[i][0] = Some(size);
+            size
+        });
+        Self::tile_label_rect(cell, size)
+    }
+
+    pub(crate) fn clear_label_sizes(&mut self) {
+        self.label_sizes.get_mut().clear();
     }
 
     /// The person's own picture `n` square for a tile (`n` 48: the shell's 48×48; larger: its
@@ -245,7 +316,7 @@ impl Desktop {
             }
         }
         let renaming = self.renaming();
-        for i in self.paint_order() {
+        for i in self.tile_paint_order(region) {
             let cell = self.cell(i);
             if !intersects(cell, region) {
                 continue;
@@ -273,8 +344,8 @@ impl Desktop {
             if renaming == Some(i) {
                 continue;
             }
-            let (lines, label) = self.tile_label(font, i, cell);
-            let (_, names) = self.tile_lines(font, i);
+            let (lines, names) = self.tile_lines(font, i);
+            let label = Self::tile_label_rect(cell, Self::tile_size(font, &lines));
             let at = shift(label, (-region.x, -region.y));
             if selected {
                 tmp.fill(at, if lit { c.menu_highlight } else { c.face });
@@ -343,6 +414,90 @@ impl ViewMode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::desktop_icons::{Columns, WINDOW};
+    use crate::perf::count_labels;
+    use crate::theme::{Era, WINXP};
+
+    fn tiles(grouped: bool) -> Desktop {
+        let mut view = Desktop::in_window(Era::Win2000, Rect::new(-19, -72, 2 * TILE_W + 23, 150));
+        view.set_xp_window(true);
+        view.keep_order(true);
+        if grouped {
+            view.set_details(Columns::MyComputer);
+        }
+        view.set_mode(ViewMode::Tiles);
+        let items = (0..13)
+            .map(|i| Item {
+                id: i.to_string(),
+                name: format!("Quarterly report with a long title {i}"),
+                picture: if i % 2 == 0 { Picture::Folder } else { Picture::Own(None) },
+                shortcut: false,
+                folder: i % 2 == 0,
+                type_name: "Text Document".into(),
+                size: 2048,
+                modified: 0,
+            })
+            .collect();
+        view.set_files(items);
+        view
+    }
+
+    #[test]
+    fn hits_land_on_the_same_picture_or_label_in_scrolled_and_grouped_views() {
+        let font = crate::text::stored("Tahoma", 11, false).unwrap();
+        for grouped in [false, true] {
+            let view = tiles(grouped);
+            for i in 0..view.items.len() {
+                let cell = view.cell(i);
+                let icon = view.icon_rect(i);
+                let label = view.tile_label(&font, i, cell).1;
+                for (x, y) in [(icon.x, icon.y), (label.x, label.y), (label.right() - 1, label.bottom() - 1)] {
+                    let (hit, labels) = count_labels(|| view.hit(&font, x, y));
+                    assert_eq!(hit, Some(i));
+                    assert!(labels <= 1);
+                }
+                assert_eq!(view.hit(&font, icon.right(), icon.y), None);
+                assert_eq!(view.hit(&font, label.right(), label.y), None);
+                assert_eq!(view.hit(&font, cell.x, cell.y), None);
+            }
+            assert_eq!(view.hit(&font, view.area.x + HEAD_X, view.area.y + HEAD_TOP), None);
+            assert_eq!(view.hit(&font, view.area.x + 2 * TILE_W + ICON_X, view.area.y + ICON_Y), None);
+        }
+    }
+
+    #[test]
+    fn a_reflow_moves_cached_labels_and_a_rename_measures_again() {
+        let mut view = tiles(false);
+        let font = crate::text::stored("Tahoma", 11, false).unwrap();
+        let measure = |v: &Desktop| count_labels(|| v.tile_label_box(&font, 1, v.cell(1)));
+        let (before, count) = measure(&view);
+        assert_eq!(count, 1);
+        view.set_area(Rect::new(-19, -72, TILE_W - 5, 150));
+        let (after, count) = measure(&view);
+        assert_eq!(count, 0);
+        assert_eq!(after, shift(before, (-TILE_W, TILE_H)));
+        view.renamed("1", "short", "a");
+        let (renamed, count) = measure(&view);
+        assert_eq!(count, 1);
+        assert_eq!(renamed, view.tile_label(&font, 1, view.cell(1)).1);
+        assert_ne!(renamed, after);
+    }
+
+    #[test]
+    fn paint_visits_only_clipped_rows_in_focus_order_and_wraps_once_per_tile() {
+        let mut view = tiles(false);
+        let font = crate::text::stored("Tahoma", 11, false).unwrap();
+        let fonts = Fonts { regular: &font, bold: &font };
+        let region = Rect::new(view.area.x, view.area.y + TILE_H, 2 * TILE_W, TILE_H);
+        view.focus = Some(2);
+        assert_eq!(view.tile_paint_order(region).collect::<Vec<_>>(), [3, 2]);
+        let mut fb = Framebuffer::new(region.w, region.h, WINDOW);
+        let (_, count) = count_labels(|| view.paint_tiles(&mut fb, &WINXP, &fonts, region, (0, 0), true));
+        assert_eq!(count, 2);
+        view.focus = Some(0);
+        let partial = Rect::new(region.x, region.y + 1, region.w, region.h);
+        assert_eq!(view.tile_paint_order(partial).collect::<Vec<_>>(), [2, 3, 4, 5]);
+    }
 
     #[test]
     fn the_group_line_fades_as_xps() {

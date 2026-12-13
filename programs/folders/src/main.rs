@@ -155,7 +155,7 @@ static WM_TREE_ROWS: Private = Private::new("Bevel95.Folders.TreeRows");
 /// `LOCKED_FLAG` when it is locked by BitLocker).
 static WM_UNREADABLE: Private = Private::new("Bevel95.Folders.Unreadable");
 const LOCKED_FLAG: isize = 0x1_0000;
-/// A reader has files' own pictures for window `wparam` (`PICTURES`).
+/// Files' own pictures for window `wparam`, with the pending batch's number in `lparam`.
 static WM_PICTURES: Private = Private::new("Bevel95.Folders.Pictures");
 /// The resource watch's timer.
 const WATCH_TIMER: usize = 1;
@@ -278,9 +278,12 @@ fn read_bin(era: Era, kinds: &mut HashMap<(String, bool), shell::Kind>) -> Optio
 
 /// What readers found, by window id and the reader's generation (`Generations`).
 static SNAPSHOTS: Mutex<Vec<(usize, u64, Snapshot)>> = Mutex::new(Vec::new());
-/// Files' own pictures read after their names showed, by window id and reader generation: (item
-/// id, picture).
-static PICTURES: Mutex<Vec<(usize, u64, PictureUpdates)>> = Mutex::new(Vec::new());
+
+#[derive(Default)]
+struct PendingPictures {
+    notice: Option<isize>,
+    updates: PictureUpdates,
+}
 
 /// Each window's readers by generation: a window whose reader is started again (the look changed,
 /// Refresh) keeps its id, so what an earlier reader still delivers is told apart by its
@@ -289,12 +292,15 @@ static PICTURES: Mutex<Vec<(usize, u64, PictureUpdates)>> = Mutex::new(Vec::new(
 struct Generations {
     next: u64,
     current: HashMap<usize, u64>,
+    next_notice: isize,
+    pictures: HashMap<usize, PendingPictures>,
 }
 
 impl Generations {
     /// A new reader of window `id`: its generation, from now on the window's current one.
     fn start(&mut self, id: usize) -> u64 {
         self.next += 1;
+        self.pictures.remove(&id);
         self.current.insert(id, self.next);
         self.next
     }
@@ -305,14 +311,65 @@ impl Generations {
 
     fn forget(&mut self, id: usize) {
         self.current.remove(&id);
+        self.pictures.remove(&id);
+    }
+
+    /// A new listing already carries the pictures of unchanged files from the reader's
+    /// `known`. A picture still waiting for a file that changed belongs to the old listing.
+    fn new_listing(&mut self, id: usize, generation: u64) -> bool {
+        if !self.is_current(id, generation) {
+            return false;
+        }
+        self.pictures.remove(&id);
+        true
+    }
+
+    /// Append in reader order. One posted message covers all batches until the window takes
+    /// them. If posting failed, the next batch tries again. False stops a superseded reader.
+    fn queue_pictures(
+        &mut self,
+        id: usize,
+        generation: u64,
+        updates: PictureUpdates,
+        post: impl FnOnce(isize) -> bool,
+    ) -> bool {
+        if !self.is_current(id, generation) {
+            return false;
+        }
+        let pending = self.pictures.entry(id).or_default();
+        if pending.updates.is_empty() {
+            pending.updates = updates;
+        } else {
+            pending.updates.extend(updates);
+        }
+        if pending.notice.is_none() {
+            self.next_notice = self.next_notice.wrapping_add(1);
+            if post(self.next_notice) {
+                pending.notice = Some(self.next_notice);
+            }
+        }
+        true
+    }
+
+    /// An old notice can still be ahead of a new listing's WM_ITEMS in the queue. It must
+    /// never take the pictures meant for that listing before its names have arrived.
+    fn take_pictures(&mut self, id: usize, notice: isize) -> Option<PictureUpdates> {
+        if self.pictures.get(&id)?.notice != Some(notice) {
+            return None;
+        }
+        self.pictures.remove(&id).map(|p| p.updates)
     }
 }
 
 static GENERATIONS: Mutex<Option<Generations>> = Mutex::new(None);
 
+fn with_readers<R>(f: impl FnOnce(&mut Generations) -> R) -> Option<R> {
+    GENERATIONS.lock().ok()?.as_mut().map(f)
+}
+
 /// Whether reader `generation` is window `id`'s current one.
 fn is_current(id: usize, generation: u64) -> bool {
-    GENERATIONS.lock().ok().is_some_and(|g| g.as_ref().is_some_and(|g| g.is_current(id, generation)))
+    with_readers(|g| g.is_current(id, generation)).unwrap_or(false)
 }
 
 /// Takes window `id`'s entries out of `all`, giving back the current reader's (the last) and
@@ -883,7 +940,7 @@ fn start_reader(id: usize, shows: Shows, era: Era, stop: Arc<AtomicBool>, hub: H
                 if let Ok(mut all) = SNAPSHOTS.lock() {
                     // A newer reader of this window took over: this one's reading goes nowhere
                     // (and never replaces the newer one's).
-                    if !is_current(id, generation) {
+                    if !with_readers(|g| g.new_listing(id, generation)).unwrap_or(false) {
                         break;
                     }
                     all.retain(|(i, ..)| *i != id);
@@ -1011,14 +1068,12 @@ fn start_reader(id: usize, shows: Shows, era: Era, stop: Arc<AtomicBool>, hub: H
                     checked.insert(key);
                 }
                 if !updates.is_empty() {
-                    if let Ok(mut all) = PICTURES.lock() {
-                        if !is_current(id, generation) {
-                            break;
-                        }
-                        all.push((id, generation, updates));
+                    let message = WM_PICTURES.id();
+                    // SAFETY: an asynchronous notice to our own window, carrying only numbers.
+                    let post = |notice| unsafe { PostMessageW(hub as HWND, message, id, notice) != 0 };
+                    if !with_readers(|g| g.queue_pictures(id, generation, updates, post)).unwrap_or(false) {
+                        break;
                     }
-                    // SAFETY: posting to the program's own window.
-                    unsafe { PostMessageW(hub as HWND, WM_PICTURES.id(), id, 0) };
                 }
                 if !first_screen_told && (!on_screen || pending.is_empty()) {
                     first_screen_told = true;
@@ -1192,19 +1247,12 @@ fn window_of(id: usize) -> Option<HWND> {
 }
 
 /// Files' own pictures reach their windows (nothing moves; the rows on screen were read first).
-fn pictures_ready() {
-    let all = PICTURES.lock().map(|mut p| std::mem::take(&mut *p)).unwrap_or_default();
-    // An earlier reader's pictures (the window's reader started again since) are dropped.
-    for (id, _, updates) in all.into_iter().filter(|&(id, g, _)| is_current(id, g)) {
-        let Some(hwnd) = window_of(id) else { continue };
-        kit::scope::<FolderHost, _>(hwnd, || {
-            kit::update::<FolderHost>(|h| {
-                if h.id == id {
-                    h.form.view.set_pictures(updates);
-                }
-            });
-        });
-    }
+fn pictures_ready(id: usize, notice: isize) {
+    let Some(updates) = with_readers(|g| g.take_pictures(id, notice)).flatten() else { return };
+    let Some(hwnd) = window_of(id) else { return };
+    kit::scope::<FolderHost, _>(hwnd, || {
+        kit::update_parts::<FolderHost>(|h| Some(if h.id == id { h.form.set_pictures(updates) } else { Vec::new() }));
+    });
 }
 
 /// Tells the readers which items each window shows on its screen now.
@@ -6312,7 +6360,7 @@ unsafe fn hub_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> L
             0
         }
         m if m == WM_PICTURES.id() => {
-            pictures_ready();
+            pictures_ready(wparam, lparam);
             0
         }
         m if m == WM_UNREADABLE.id() => {
@@ -7370,6 +7418,62 @@ mod tests {
         // A closed window's readers are all earlier ones.
         g.forget(7);
         assert!(!g.is_current(7, refreshed));
+    }
+
+    #[test]
+    fn picture_batches_merge_in_order_and_only_for_the_notified_window() {
+        use super::{Generations, Picture};
+        let mut g = Generations::default();
+        let (a, b) = (g.start(7), g.start(8));
+        let mut notices = Vec::new();
+        for (id, generation, name) in [(7, a, "first"), (8, b, "other"), (7, a, "second")] {
+            assert!(g.queue_pictures(id, generation, vec![(name.into(), Picture::Folder)], |notice| {
+                notices.push(notice);
+                true
+            }));
+        }
+        assert_eq!(notices.len(), 2);
+        assert!(g.take_pictures(8, notices[0]).is_none());
+        let first = g.take_pictures(7, notices[0]).unwrap();
+        assert_eq!(first.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["first", "second"]);
+        assert!(g.take_pictures(7, notices[0]).is_none());
+        assert_eq!(g.take_pictures(8, notices[1]).unwrap()[0].0, "other");
+    }
+
+    #[test]
+    fn a_late_picture_notice_cannot_take_a_new_listings_batch() {
+        use super::{Generations, Picture};
+        let mut g = Generations::default();
+        let batch = || vec![("same name".into(), Picture::Folder)];
+        let mut notices = Vec::new();
+        let mut post = |n| {
+            notices.push(n);
+            true
+        };
+        let old = g.start(7);
+        assert!(g.queue_pictures(7, old, batch(), &mut post));
+        let current = g.start(7);
+        assert!(g.queue_pictures(7, current, batch(), &mut post));
+        // A newer listing from the same reader can also replace the file at that path.
+        assert!(g.new_listing(7, current));
+        assert!(g.queue_pictures(7, current, batch(), &mut post));
+        assert!(!g.new_listing(7, old));
+        assert!(!g.queue_pictures(7, old, batch(), &mut post));
+        assert_eq!(notices.len(), 3);
+        assert!(g.take_pictures(7, notices[0]).is_none());
+        assert!(g.take_pictures(7, notices[1]).is_none());
+        assert_eq!(g.take_pictures(7, notices[2]).unwrap().len(), 1);
+
+        let mut retried = 0;
+        assert!(g.queue_pictures(7, current, batch(), |_| false));
+        assert!(g.queue_pictures(7, current, batch(), |n| {
+            retried = n;
+            true
+        }));
+        assert_ne!(retried, 0);
+        g.forget(7);
+        assert!(g.take_pictures(7, retried).is_none());
+        assert!(!g.queue_pictures(7, current, batch(), |_| true));
     }
 
     /// A drive whose last reading found it locked by BitLocker gets Unlock Drive... on its menu,

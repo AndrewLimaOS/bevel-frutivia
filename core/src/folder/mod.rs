@@ -24,6 +24,7 @@ pub mod art;
 pub mod bin;
 pub mod explorer;
 pub mod explorer_art;
+mod geometry;
 pub mod history;
 pub mod menus;
 pub mod options;
@@ -243,6 +244,8 @@ pub struct FolderWindow {
     pub help: Option<String>,
     /// How far the list is scrolled.
     scroll: (i32, i32),
+    /// Tiles keep the same metrics as the origin moves.
+    tiles: std::cell::Cell<Option<geometry::Tiles>>,
     /// Where the window is on the screen (1×), for the focus rectangles' dots.
     screen: (i32, i32),
     /// Where a menu opened by the mouse or a key goes (window pixels at 1×).
@@ -382,6 +385,7 @@ impl FolderWindow {
             status_bar: true,
             help: None,
             scroll: (0, 0),
+            tiles: std::cell::Cell::new(None),
             screen: (0, 0),
             menu_at: (0, 0),
             right_hit: false,
@@ -557,7 +561,9 @@ impl FolderWindow {
         self.active = other.active;
         self.view.active = other.view.active;
         self.screen = other.screen;
-        self.font = other.font.clone();
+        if self.font != other.font {
+            self.replace_font(other.font.clone());
+        }
         self.menu_base = other.menu_base.clone();
         self.tree = other.tree.clone();
         self.tree_shown = other.tree_shown;
@@ -846,7 +852,7 @@ impl FolderWindow {
         }
         self.era = era;
         self.xp &= era == Era::Win2000;
-        self.view.xp_window = self.xp;
+        self.view.set_xp_window(self.xp);
         self.view.set_era(era);
         self.list = None;
         self.bar = explorer::State::default();
@@ -891,6 +897,7 @@ impl FolderWindow {
         self.tasks.pressed_for = None;
         let active = self.view.active;
         self.view = Desktop::in_window(self.era, Rect::new(0, 0, 0, 0));
+        self.tiles.set(None);
         self.view.active = active;
         // XP's own pictures stay with the window's new view (before 2026-11-30 they were lost at
         // every place shown: the owner's windows showed the 2000 look's folders).
@@ -999,7 +1006,7 @@ impl FolderWindow {
             // Details' columns as the window's look first had them follow the look (XP's own widths).
             let first = self.view.columns == self.view.widths_of(self.view.details);
             self.xp = xp;
-            self.view.xp_window = xp;
+            self.view.set_xp_window(xp);
             if first {
                 self.view.columns = self.view.widths_of(self.view.details);
             }
@@ -1317,8 +1324,15 @@ impl FolderWindow {
 
     /// The fonts were measured with (`layout` keeps a copy of the regular one for the mouse).
     pub fn set_font(&mut self, font: &Font) {
-        self.font = Some(font.clone());
+        // A change of scale also comes through here, even if the logical font stayed the same.
+        self.replace_font(Some(font.clone()));
         self.fit();
+    }
+
+    fn replace_font(&mut self, font: Option<Font>) {
+        self.font = font;
+        self.tiles.set(None);
+        self.view.clear_label_sizes();
     }
 
     /// The window's size changed (1×), or it was maximized or restored.
@@ -1338,6 +1352,13 @@ impl FolderWindow {
     pub fn set_items(&mut self, items: Vec<Item>) {
         let first = self.view.items.is_empty() && !items.is_empty();
         self.set_items_inner(items, first);
+    }
+
+    /// Late pictures do not change the place, size or label of any item.
+    pub fn set_pictures(&mut self, pictures: Vec<(String, Picture)>) -> Vec<Rect> {
+        let dirty = self.view.set_pictures(pictures);
+        let list = self.list();
+        if self.barricaded() || list.w <= 4 || list.h <= 4 { Vec::new() } else { dirty }
     }
 
     /// Which columns Details shows here: a folder's, My Computer's or the Recycle Bin's.
@@ -1690,59 +1711,23 @@ impl FolderWindow {
         }
     }
 
-    /// Which scroll bars show (down, across): the icons reach past the list's inside.
+    #[cfg(test)]
     fn bars(&self) -> (bool, bool) {
-        if self.font.is_none() || self.barricaded() {
-            return (false, false);
-        }
-        let i = self.inside();
-        if self.view.mode() == ViewMode::List {
-            // A list never scrolls down: its columns hold as many rows as fit (fewer beside a scroll
-            // bar across).
-            let n = self.view.items.len() as i32;
-            let cols = (n + (i.h / ROW_H).max(1) - 1) / (i.h / ROW_H).max(1);
-            return (false, cols * self.view.list_width() > i.w);
-        }
-        let (cw, ch) = self.content();
-        let mut v = ch > i.h;
-        let mut h = cw > i.w - if v { BAR } else { 0 };
-        v = ch > i.h - if h { BAR } else { 0 };
-        h = cw > i.w - if v { BAR } else { 0 };
-        (v, h)
+        let (v, h) = self.bar_rects();
+        (v.is_some(), h.is_some())
     }
 
-    /// The part of the inside the icons show in (without the scroll bars).
     fn shown(&self) -> Rect {
-        let (v, h) = self.bars();
-        let i = self.inside();
-        Rect::new(i.x, i.y, (i.w - if v { BAR } else { 0 }).max(0), (i.h - if h { BAR } else { 0 }).max(0))
+        self.geometry().shown
     }
 
-    /// The furthest the list can scroll, across and down.
+    #[cfg(test)]
     fn max_scroll(&self) -> (i32, i32) {
-        let (cw, ch) = self.content();
-        let s = self.shown();
-        match self.view.mode() {
-            // Details scrolls by whole rows (the last row whole at the bottom), List by columns.
-            ViewMode::Details => {
-                let page = ((s.h - self.header_space()) / ROW_H).max(0);
-                ((cw - s.w).max(0), (self.view.items.len() as i32 - page).max(0) * ROW_H)
-            }
-            ViewMode::List => {
-                let w = self.view.list_width().max(1);
-                (((cw - s.w).max(0) + w - 1) / w * w, 0)
-            }
-            _ => ((cw - s.w).max(0), (ch - s.h).max(0)),
-        }
+        self.geometry().limit
     }
 
-    /// The part of the list the items show in: the shown part, in Details below the header.
     fn rows_area(&self) -> Rect {
-        let s = self.shown();
-        if self.view.mode() == ViewMode::Details {
-            return Rect::new(s.x, s.y + self.header_space(), s.w, (s.h - self.header_space()).max(0));
-        }
-        s
+        self.geometry().rows
     }
 
     /// Details' header's height (XP's 20, the classic looks' 17).
@@ -1776,6 +1761,7 @@ impl FolderWindow {
             self.view.measure(&font, self.list_fixed);
         }
         self.view.set_mode(mode);
+        self.tiles.set(None);
         self.scroll = (0, 0);
         self.fit();
         self.fit();
@@ -1858,16 +1844,12 @@ impl FolderWindow {
         }
         // 95's menu bar under a row above it (brief 110).
         self.menu_rects = self.menu_base.iter().map(|r| Rect::new(r.x, r.y + above, r.w, r.h)).collect();
-        let shown = self.shown();
-        let rows = self.rows_area();
-        let place = |s: (i32, i32)| Rect::new(rows.x - s.0, rows.y - s.1, rows.w, rows.h);
-        // List's columns follow the list's height: laid out first, then the scrolling checked.
-        self.view.set_area(place(self.scroll));
-        let max = self.max_scroll();
-        self.scroll = (self.scroll.0.clamp(0, max.0), self.scroll.1.clamp(0, max.1));
-        self.view.set_area(place(self.scroll));
-        self.view.viewport = rows;
-        let _ = shown;
+        // List columns follow the height, tile rows the width. After reflow the old
+        // horizontal bar may no longer be needed, so take the final viewport from the
+        // same geometry as the painter and the reader of visible pictures.
+        let r = self.rows_area();
+        self.view.set_area(Rect::new(r.x - self.scroll.0, r.y - self.scroll.1, r.w, r.h));
+        self.scroll_to(self.scroll);
         // The focus frame's dots keep to the list view's own corner (Explorer's list beside the
         // tree starts at an odd x: `win95-truecolor-tree-large`).
         let inside = self.inside();
@@ -1876,8 +1858,15 @@ impl FolderWindow {
     }
 
     fn scroll_by(&mut self, dx: i32, dy: i32) {
-        self.scroll = (self.scroll.0 + dx, self.scroll.1 + dy);
-        self.fit();
+        self.scroll_to((self.scroll.0 + dx, self.scroll.1 + dy));
+    }
+
+    fn scroll_to(&mut self, pos: (i32, i32)) {
+        let g = self.geometry();
+        self.scroll = (pos.0.clamp(0, g.limit.0), pos.1.clamp(0, g.limit.1));
+        let r = g.rows;
+        self.view.viewport = r;
+        self.view.set_area(Rect::new(r.x - self.scroll.0, r.y - self.scroll.1, r.w, r.h));
     }
 
     /// Scrolls so that icon `i` shows whole (as the list view does when the keys move to it).
@@ -1910,12 +1899,8 @@ impl FolderWindow {
         }
     }
 
-    /// The scroll bars' places: (down, across, the corner between them).
     fn bar_rects(&self) -> (Option<Rect>, Option<Rect>) {
-        let (v, h) = self.bars();
-        let i = self.inside();
-        let s = self.shown();
-        (v.then(|| Rect::new(s.right(), i.y, BAR, s.h)), h.then(|| Rect::new(i.x, s.bottom(), s.w, BAR)))
+        self.geometry().bars
     }
 
     /// A scroll bar's thumb: its length the shown share of the whole, rounded, at least 8; its place
@@ -1930,20 +1915,16 @@ impl FolderWindow {
     }
 
     fn v_thumb(&self) -> Option<Rect> {
-        let (v, _) = self.bar_rects();
-        self.font.as_ref()?;
-        let bar = v?;
-        let (_, ch) = self.content();
-        let (at, len) = Self::thumb(bar.h, ch, self.shown().h, self.scroll.1);
+        let g = self.geometry();
+        let bar = g.bars.0?;
+        let (at, len) = Self::thumb(bar.h, g.content.1, g.shown.h, self.scroll.1);
         Some(Rect::new(bar.x, bar.y + at, BAR, len))
     }
 
     fn h_thumb(&self) -> Option<Rect> {
-        let (_, h) = self.bar_rects();
-        self.font.as_ref()?;
-        let bar = h?;
-        let (cw, _) = self.content();
-        let (at, len) = Self::thumb(bar.w, cw, self.shown().w, self.scroll.0);
+        let g = self.geometry();
+        let bar = g.bars.1?;
+        let (at, len) = Self::thumb(bar.w, g.content.0, g.shown.w, self.scroll.0);
         Some(Rect::new(bar.x + at, bar.y, len, BAR))
     }
 
@@ -2497,7 +2478,7 @@ impl Form for FolderWindow {
 
     fn layout(&mut self, fonts: &Fonts) {
         if self.font.is_none() {
-            self.font = Some(fonts.regular.clone());
+            self.replace_font(Some(fonts.regular.clone()));
         }
         let delta = self.frame() - window::FRAME;
         self.menu_base = window::menu_bar_layout(fonts, self.titles()).into_iter().map(|r| Rect::new(r.x + delta, r.y + delta, r.w, r.h)).collect();
@@ -3342,9 +3323,10 @@ impl Form for FolderWindow {
                 if self.font.is_none() {
                     return false;
                 }
-                let (cw, ch) = self.content();
-                let shown = self.shown();
-                let (v, h) = self.bar_rects();
+                let geometry = self.geometry();
+                let (cw, ch) = geometry.content;
+                let shown = geometry.shown;
+                let (v, h) = geometry.bars;
                 let (bar_len, total, page, moved) = match (part, v, h) {
                     (Part::VThumb, Some(b), _) => (b.h, ch, shown.h, y - self.grab_at.1),
                     (Part::HThumb, _, Some(b)) => (b.w, cw, shown.w, x - self.grab_at.0),
@@ -3354,12 +3336,7 @@ impl Form for FolderWindow {
                 let span = (bar_len - 2 * BAR - len).max(1);
                 let to = value + moved * (total - page).max(0) / span;
                 let before = self.scroll;
-                if part == Part::VThumb {
-                    self.scroll.1 = to;
-                } else {
-                    self.scroll.0 = to;
-                }
-                self.fit();
+                self.scroll_to(if part == Part::VThumb { (before.0, to) } else { (to, before.1) });
                 self.scroll != before
             }
             _ => false,
@@ -3784,6 +3761,85 @@ mod tests {
         w.layout(&Fonts { regular: &r, bold: &b });
         w.set_items(items(n));
         w
+    }
+
+    fn tile_window() -> FolderWindow {
+        let mut w = window(0, (840, 430));
+        w.set_era(Era::Win2000);
+        w.set_xp(true);
+        w.set_view_mode(ViewMode::Tiles);
+        w
+    }
+
+    #[test]
+    fn tiles_scroll_and_accept_late_pictures_without_measuring_again() {
+        use crate::perf::count_labels;
+        let mut w = tile_window();
+        let (_, labels) = count_labels(|| w.set_items(items(300)));
+        assert_eq!(labels, 300, "even when the vertical bar takes some of the width");
+        let before = w.geometry();
+        let (_, labels) = count_labels(|| {
+            let r = before.rows;
+            assert_eq!(w.hit(r.x + 10, r.y + 10), Some(Part::List));
+            let thumb = w.v_thumb().unwrap();
+            assert_eq!(w.hit(thumb.x + 2, thumb.y + 2), Some(Part::VThumb));
+            w.fit();
+            let top = w.view.area().y;
+            for _ in 0..4 {
+                w.scroll(Scroll::PageDown);
+            }
+            assert!(w.view.area().y < top);
+            assert!(w.v_thumb().unwrap().y > thumb.y);
+            assert_eq!(w.view.viewport, r);
+            let visible = w.visible_ids();
+            let id = visible[visible.len() / 2].clone();
+            let dirty = w.set_pictures(vec![(id, Picture::Kind(crate::file_kinds::Kind::Ending))]);
+            assert_eq!(dirty.len(), 1);
+            assert_eq!(meet(dirty[0], r), dirty[0]);
+            w.scroll_to((0, i32::MAX));
+            assert_eq!(w.scroll.1, before.limit.1);
+            assert_eq!(w.geometry(), before);
+        });
+        assert_eq!(labels, 0);
+    }
+
+    #[test]
+    fn tile_extent_follows_width_font_grouping_and_the_current_names() {
+        use crate::desktop_icons::Columns;
+        use crate::perf::count_labels;
+        let mut w = tile_window();
+        w.set_items(items(90));
+        let check = |w: &FolderWindow| {
+            let mut fresh = w.clone();
+            fresh.tiles.set(None);
+            fresh.view.clear_label_sizes();
+            assert_eq!(w.geometry(), fresh.geometry());
+        };
+        let wide = w.geometry().content;
+        w.resize((511, 430), false);
+        assert!(w.geometry().content.1 > wide.1);
+        assert_eq!(w.view.viewport, w.rows_area());
+        check(&w);
+        let right = (0..w.view.items.len()).max_by_key(|&i| w.view.cell(i).x).unwrap();
+        let old = w.view.items[right].id.clone();
+        let narrow = w.geometry().content;
+        w.view.renamed(&old, "new", "An item with a much wider name");
+        assert!(w.geometry().content.0 > narrow.0);
+        check(&w);
+        let (_, bold) = fonts();
+        let (_, labels) = count_labels(|| w.set_font(&bold));
+        assert_eq!(labels, 90);
+        check(&w);
+        let plain = w.geometry().content;
+        w.view.set_details(Columns::MyComputer);
+        w.fit();
+        assert_ne!(plain, w.geometry().content);
+        check(&w);
+        w.set_view_mode(ViewMode::Details);
+        assert!(w.rows_area().y > w.shown().y);
+        w.set_view_mode(ViewMode::Tiles);
+        assert_eq!(w.rows_area(), w.shown());
+        check(&w);
     }
 
     /// The pixels where two pictures of the same size differ.

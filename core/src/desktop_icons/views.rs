@@ -15,7 +15,7 @@
 //!   for its column ends in "...".
 
 use crate::desktop_icons::{Arrange, Desktop, Gesture, Host, Item, Key, Picture, ViewMode, focus_frame, intersects, shift};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::fb::{Framebuffer, Icon, Rect};
 use crate::text::Font;
@@ -368,8 +368,25 @@ impl Desktop {
     /// Which columns Details shows (My Computer has its own).
     pub fn set_details(&mut self, columns: crate::desktop_icons::Columns) {
         if self.details != columns || self.columns.is_empty() {
+            let grouped = self.grouped();
             self.details = columns;
             self.columns = self.widths_of(columns);
+            self.clear_label_sizes();
+            if self.mode == ViewMode::Tiles && grouped != self.grouped() {
+                self.relayout();
+            }
+        }
+    }
+
+    pub(crate) fn set_xp_window(&mut self, xp: bool) {
+        if self.xp_window == xp {
+            return;
+        }
+        let grouped = self.grouped();
+        self.xp_window = xp;
+        self.clear_label_sizes();
+        if self.mode == ViewMode::Tiles && grouped != self.grouped() {
+            self.relayout();
         }
     }
 
@@ -600,7 +617,7 @@ impl Desktop {
                 (c0 * rows).min(n)..(c1 * rows).min(n)
             }
             .collect(),
-            _ => (0..n)
+            _ => (if self.mode == ViewMode::Tiles { self.tile_rows(region) } else { 0..n })
                 .filter(|&i| {
                     let c = self.cell(i);
                     let reach = if self.mode == ViewMode::Large { Rect::new(c.x, c.y, c.w, c.h + 4 * 13) } else { Rect::new(c.x, c.y, c.w.max(300), c.h) };
@@ -690,16 +707,34 @@ impl Desktop {
         });
     }
 
-    /// Replaces items' pictures (read after their names showed), by id; nothing moves.
-    pub fn set_pictures(&mut self, pictures: Vec<(String, Picture)>) {
+    /// Files' own pictures arrive after their names. Keep offscreen results too, but only
+    /// the visible part of each changed picture needs repainting. No label or cell moves.
+    pub fn set_pictures(&mut self, pictures: Vec<(String, Picture)>) -> Vec<Rect> {
         if pictures.is_empty() {
-            return;
+            return Vec::new();
         }
-        let index: std::collections::HashMap<&str, usize> = self.items.iter().enumerate().map(|(k, i)| (i.id.as_str(), k)).collect();
-        let found: Vec<(usize, Picture)> = pictures.into_iter().filter_map(|(id, p)| index.get(id.as_str()).map(|&k| (k, p))).collect();
-        for (k, p) in found {
-            self.items[k].picture = p;
+        let index = self.picture_index.get_or_init(|| {
+            self.items.iter().enumerate().map(|(i, item)| (item.id.clone(), i)).collect()
+        });
+        let mut seen = HashSet::with_capacity(pictures.len());
+        let mut dirty = Vec::new();
+        // Several batches may be delivered together. Compare only the last picture for
+        // each item with the one on screen, even when an earlier batch differed.
+        for (id, picture) in pictures.into_iter().rev() {
+            let Some(&i) = index.get(&id) else { continue };
+            if !seen.insert(i) || self.items[i].picture == picture {
+                continue;
+            }
+            self.items[i].picture = picture;
+            let r = self.icon_rect(i);
+            let v = self.viewport;
+            let (x, y) = (r.x.max(v.x), r.y.max(v.y));
+            let (right, bottom) = (r.right().min(v.right()), r.bottom().min(v.bottom()));
+            if right > x && bottom > y {
+                dirty.push(Rect::new(x, y, right - x, bottom - y));
+            }
         }
+        dirty
     }
 
     /// The small picture of item `i` as it shows (selected: tinted as each Windows did).

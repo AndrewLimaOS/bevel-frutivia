@@ -233,7 +233,7 @@ fn own_icons(host: Host, era: Era) -> &'static [System] {
 const XP_ICONS: [System; 5] = [System::MyDocuments, System::MyComputer, System::MyNetworkPlaces, System::InternetExplorer, System::RecycleBin];
 
 /// What an icon's picture is.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Picture {
     /// One of the desktop's own icons, in the look's own picture.
     System(System),
@@ -436,6 +436,10 @@ pub struct Desktop {
     host: Host,
     /// The look's own icons first, then the owner's in `arrange` order.
     pub items: Vec<Item>,
+    /// Order, names and label data. A late picture and a scroll leave this revision alone.
+    items_revision: u64,
+    /// Built on the first delivery for this list and reused by all following batches.
+    picture_index: std::cell::OnceCell<HashMap<String, usize>>,
     /// Which icons are selected (one flag per item).
     selected: Vec<bool>,
     /// The icon with the keyboard focus (it stays when a click on the empty desktop takes the
@@ -726,6 +730,8 @@ impl Desktop {
             era,
             host,
             items: Vec::new(),
+            items_revision: 0,
+            picture_index: std::cell::OnceCell::new(),
             selected: Vec::new(),
             focus: None,
             anchor: None,
@@ -1002,6 +1008,16 @@ impl Desktop {
         self.keep_order = keep;
     }
 
+    pub(crate) fn items_revision(&self) -> u64 {
+        self.items_revision
+    }
+
+    fn items_changed(&mut self) {
+        self.items_revision = self.items_revision.wrapping_add(1);
+        self.picture_index.take();
+        self.clear_label_sizes();
+    }
+
     /// Puts in `items`, keeping selection, focus and anchor on their items.
     fn replace_items(&mut self, items: Vec<Item>) {
         let id = |d: &Desktop, i: Option<usize>| i.and_then(|i| d.items.get(i)).map(|i| i.id.clone());
@@ -1009,6 +1025,7 @@ impl Desktop {
         let selected: HashSet<String> = self.selection().into_iter().map(|i| self.items[i].id.clone()).collect();
         self.gesture = None;
         self.items = items;
+        self.items_changed();
         self.selected = self.items.iter().map(|i| selected.contains(&i.id)).collect();
         self.focus = focus.and_then(|f| self.index_of(&f));
         self.anchor = anchor.and_then(|a| self.index_of(&a));
@@ -1016,7 +1033,6 @@ impl Desktop {
         if self.rename.as_ref().is_some_and(|r| !self.items.iter().any(|i| i.id == r.id)) {
             self.rename = None;
         }
-        self.label_sizes.borrow_mut().clear();
         self.relayout();
     }
 
@@ -1072,7 +1088,7 @@ impl Desktop {
         }
         self.items[i].id = new_id.to_string();
         self.items[i].name = name.to_string();
-        self.label_sizes.borrow_mut().clear();
+        self.items_changed();
     }
 
     /// Starts renaming icon `i` (one of the owner's items; not the look's own): its whole name
@@ -1388,12 +1404,16 @@ impl Desktop {
         self.area
     }
 
-    /// The main screen's free area changed (another screen, size or bar).
+    /// A new screen area or a window's scrolled list. All window cells and group headings
+    /// are relative to the area, so moving its origin alone keeps their positions.
     pub fn set_area(&mut self, area: Rect) {
         if area != self.area {
+            let resize = self.host != Host::Window || (area.w, area.h) != (self.area.w, self.area.h);
             self.area = area;
             self.gesture = None;
-            self.relayout();
+            if resize {
+                self.relayout();
+            }
         }
     }
 
@@ -2118,7 +2138,7 @@ impl Desktop {
     /// Icon `i`'s label box (without its lines), measured once.
     fn label_box(&self, font: &Font, i: usize, cell: Rect, expanded: bool) -> Rect {
         if self.mode == ViewMode::Tiles {
-            return self.tile_label(font, i, cell).1;
+            return self.tile_label_box(font, i, cell);
         }
         if self.mode.small() {
             return self.small_label_box(font, i, cell);
@@ -2171,6 +2191,9 @@ impl Desktop {
 
     /// The icon under (x, y): its picture or its label.
     pub fn hit(&self, font: &Font, x: i32, y: i32) -> Option<usize> {
+        if self.mode == ViewMode::Tiles {
+            return self.tile_hit(font, x, y);
+        }
         if let Some(found) = self.list_hit(font, x, y) {
             return found;
         }
@@ -3309,6 +3332,86 @@ mod tests {
     const NONE: Mods = Mods { ctrl: false, shift: false };
     const CTRL: Mods = Mods { ctrl: true, shift: false };
     const SHIFT: Mods = Mods { ctrl: false, shift: true };
+
+    #[test]
+    fn pictures_follow_ids_through_sort_rename_and_replacement() {
+        let mut d = Desktop::in_window(Era::Win2000, Rect::new(0, 0, 400, 240));
+        d.set_mode(ViewMode::Details);
+        d.set_files(vec![file("a", false), file("b", false)]);
+        let id = d.items[0].id.clone();
+        let revision = d.items_revision();
+        let update = |id: &str, p| (id.to_owned(), p);
+        let folder = Picture::Folder;
+        let plain = Picture::Own(None);
+        let changes = d.set_pictures(vec![update(&id, folder.clone()), update(&id, plain.clone())]);
+        assert!(changes.is_empty(), "the last picture already shows");
+        assert_eq!(d.items_revision(), revision);
+        assert!(d.picture_index.get().is_some());
+        d.sort(Arrange::Name, true);
+        assert_ne!(d.items_revision(), revision);
+        assert_eq!(d.items[1].id, id);
+        assert_eq!(d.set_pictures(vec![update(&id, folder.clone())]), [d.icon_rect(1)]);
+        assert_eq!(d.items[0].picture, plain);
+        let sorted = d.items_revision();
+        d.renamed(&id, "c", "new name");
+        assert_ne!(d.items_revision(), sorted);
+        assert!(d.set_pictures(vec![update(&id, plain.clone())]).is_empty());
+        assert_eq!(d.items[1].picture, folder);
+        assert_eq!(d.set_pictures(vec![update("c", plain.clone())]), [d.icon_rect(1)]);
+        d.set_files(vec![file("d", false)]);
+        assert!(d.set_pictures(vec![update("c", folder)]).is_empty());
+        assert_eq!(d.items[0].picture, plain);
+    }
+
+    #[test]
+    fn late_pictures_only_dirty_the_visible_pixels_of_the_scrolled_icons() {
+        let f = font();
+        let fonts = Fonts { regular: &f, bold: &f };
+        let viewport = Rect::new(4, 4, 122, 95);
+        let picture = Picture::Shell(std::sync::Arc::new(ShellPicture {
+            large: Some(Icon { width: 32, height: 32, pixels: vec![0xff00_8844; 32 * 32] }),
+            ..Default::default()
+        }));
+        for mode in [ViewMode::Tiles, ViewMode::Large, ViewMode::Small, ViewMode::Details, ViewMode::List] {
+            let mut d = Desktop::in_window(Era::Win2000, viewport);
+            d.set_xp_window(mode == ViewMode::Tiles);
+            d.set_mode(mode);
+            d.set_files((0..60).map(|i| file(&format!("{i:03}.txt"), false)).collect());
+            d.measure(&f, false);
+            let r = d.icon_rect(0);
+            d.press(&f, r.x, r.y, LEFT, NONE);
+            let revision = d.items_revision();
+            // Move the first three rows of the icon above the viewport.
+            d.set_area(shift(viewport, (0, viewport.y - r.y - 3)));
+            assert!(d.gesture.is_none());
+            assert_eq!(d.icon_rect(0), Rect::new(r.x, viewport.y - 3, r.w, r.h));
+            let draw = |d: &Desktop| {
+                let mut fb = Framebuffer::new(viewport.right(), viewport.bottom(), 0);
+                let theme = if d.xp_window { &crate::theme::WINXP } else { &crate::theme::WIN2000 };
+                d.paint(&mut fb, theme, &fonts, viewport);
+                fb
+            };
+            let before = draw(&d);
+            let changes = vec![(d.items[0].id.clone(), picture.clone()), (d.items[59].id.clone(), picture.clone())];
+            let (dirty, labels) = crate::perf::count_labels(|| d.set_pictures(changes.clone()));
+            assert_eq!(labels, 0);
+            assert_eq!(dirty, [Rect::new(r.x, viewport.y, r.w, r.h - 3)], "{mode:?}");
+            assert_eq!(d.items[59].picture, picture, "the offscreen item gets its picture too");
+            assert_eq!(d.items_revision(), revision);
+            assert!(d.set_pictures(changes).is_empty());
+            let after = draw(&d);
+            let mut changed = false;
+            for y in 0..after.height {
+                for x in 0..after.width {
+                    if before.get(x, y) != after.get(x, y) {
+                        assert!(dirty[0].contains(x, y), "{mode:?} missed ({x}, {y})");
+                        changed = true;
+                    }
+                }
+            }
+            assert!(changed, "{mode:?} should show the replacement picture");
+        }
+    }
 
     fn names(d: &Desktop) -> Vec<&str> {
         d.items.iter().map(|i| i.name.as_str()).collect()
