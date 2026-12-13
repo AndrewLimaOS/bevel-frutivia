@@ -54,6 +54,12 @@ thread_local! {
 /// The Replace window's Replace (the selection, then the next place) or Replace All; nothing (more)
 /// found: "Cannot find".
 fn replace(search: &Search, with: &str, all: bool) {
+    // Not while a file is read or saved: the text being saved must stay the text saved (an outside
+    // review of 2026-12-12, finding 11).
+    if crate::files::busy() {
+        log("Notepad: Replace while a file is read or saved did nothing");
+        return;
+    }
     let found = kit::with::<Notepad, _>(|p| if all { p.form.replace_all(search, with) > 0 } else { p.form.replace_next(search, with) }).unwrap_or(false);
     kit::update::<Notepad>(|_| {});
     if !found && !all {

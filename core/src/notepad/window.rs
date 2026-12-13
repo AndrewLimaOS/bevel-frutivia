@@ -488,10 +488,24 @@ impl NotepadWindow {
 
     /// The text was saved to `path` in `format`.
     pub fn saved_as(&mut self, path: &str, format: Format) {
+        self.saved_revision_as(path, format, self.history.changes);
+    }
+
+    /// The text's revision now (every change, undone and redone, counts): taken with the bytes a
+    /// save writes (`saved_revision_as`).
+    pub fn revision(&self) -> u64 {
+        self.history.changes
+    }
+
+    /// The text as it was at `revision` was saved to `path` in `format`: only that revision counts
+    /// as saved; a change made while the save ran keeps the text marked changed (an outside review
+    /// of 2026-12-12, finding 11: the Replace window changed the text during a save, and the save
+    /// marked the newer text saved).
+    pub fn saved_revision_as(&mut self, path: &str, format: Format, revision: u64) {
         self.path = Some(path.to_string());
         self.format = format;
         self.read_only = None;
-        self.saved_at = self.history.changes;
+        self.saved_at = revision;
         self.history.close();
         self.retitle();
         self.dirty = None;

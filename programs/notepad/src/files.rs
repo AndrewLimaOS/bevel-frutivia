@@ -52,10 +52,22 @@ impl Stamp {
     fn of(i: document::Identity) -> Stamp {
         Stamp { len: i.len, written: i.written, volume: i.volume, index: i.index }
     }
+
+    /// As the document module compares versions (`Identity::same_version`; the links do not count).
+    fn identity(self) -> document::Identity {
+        document::Identity { len: self.len, written: self.written, volume: self.volume, index: self.index, links: 1 }
+    }
 }
 
-fn stamp_of(path: &str) -> Option<Stamp> {
-    document::identity(Path::new(path)).map(Stamp::of)
+/// A saved file's identity, read back (an antivirus may hold the new file for a moment).
+fn stamp_read_back(path: &str) -> Option<document::Identity> {
+    for _ in 0..5 {
+        if let Some(i) = document::identity(Path::new(path)) {
+            return Some(i);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(40));
+    }
+    document::identity(Path::new(path))
 }
 
 /// What comes after the text is left (once saved or not).
@@ -202,7 +214,9 @@ fn hold(busy: bool) {
     }
 }
 
-fn busy() -> bool {
+/// Whether a file window, a reading or a saving runs (the window is held): nothing may change the
+/// text meanwhile, also not the Replace window, which stays usable beside the held window.
+pub(crate) fn busy() -> bool {
     BUSY.with(Cell::get)
 }
 
@@ -482,75 +496,69 @@ fn write(path: String, bytes: Vec<u8>, format: Format, after: Option<After>) {
     write_checked(path, bytes, format, after, None);
 }
 
-/// What a save found.
-enum Wrote {
-    /// Saved; the file's new stamp, if it could be read back.
-    Saved(Option<Stamp>),
-    Refused(Refusal),
-    /// Another program changed the file since Notepad read or saved it: not written over.
-    Changed,
-    /// The file's stamp cannot be read now, so whether it changed cannot be told: not written over.
-    Unreadable,
-}
-
 /// `write`, and with `expected` the file must still carry that stamp (else nothing is written).
+/// The save goes through `document::write_document_expecting` (an outside review of 2026-12-12,
+/// finding 10): compared under a lock every Bevel95 save of that file takes, right before the
+/// write, and a version another program wrote at the very last moment is kept beside the name.
+/// The text's revision is taken with its bytes (finding 11): only that revision is marked saved,
+/// and what was to follow (New, Open, Exit) follows only when the text did not change meanwhile.
 fn write_checked(path: String, bytes: Vec<u8>, format: Format, after: Option<After>, expected: Option<Stamp>) {
+    let Some(revision) = kit::with::<Notepad, _>(|p| p.form.revision()) else { return };
     hold(true);
     let writing = path.clone();
     let started = off_thread::run(
         "notepad save",
-        move || {
-            if let Some(expected) = expected {
-                match stamp_of(&writing) {
-                    None if Path::new(&writing).exists() => return Wrote::Unreadable,
-                    Some(now) if now != expected => return Wrote::Changed,
-                    None => return Wrote::Changed,
-                    Some(_) => {}
-                }
-            }
-            match document::write_document(Path::new(&writing), &bytes) {
-                Ok(()) => {
-                    // Read back; an antivirus may hold the new file for a moment.
-                    let mut stamp = stamp_of(&writing);
-                    for _ in 0..5 {
-                        if stamp.is_some() {
-                            break;
-                        }
-                        std::thread::sleep(std::time::Duration::from_millis(40));
-                        stamp = stamp_of(&writing);
-                    }
-                    Wrote::Saved(stamp)
-                }
-                Err(r) => Wrote::Refused(r),
-            }
+        move || match expected {
+            Some(expected) => document::write_document_expecting(Path::new(&writing), &bytes, expected.identity()),
+            None => match document::write_document(Path::new(&writing), &bytes) {
+                Ok(()) => document::Commit::Saved(stamp_read_back(&writing)),
+                Err(r) => document::Commit::Refused(r),
+            },
         },
         move |result| {
             hold(false);
+            let mut kept = None;
             let result = match result {
-                Wrote::Saved(stamp) => Ok(stamp),
-                Wrote::Refused(r) => Err(r),
-                Wrote::Changed => {
+                document::Commit::Saved(stamp) => Ok(stamp.map(Stamp::of)),
+                document::Commit::SavedBesideAChange { kept: name, stamp } => {
+                    kept = Some(name);
+                    Ok(stamp.map(Stamp::of))
+                }
+                document::Commit::Refused(r) => Err(r),
+                document::Commit::Changed => {
                     log("Notepad: the file changed on the disk since it was read; Save did not write over it");
                     return message(&format!("The {path} file has been changed by another program since Notepad read it.\n\nTo keep both, use Save As to save this text under another name."));
                 }
-                Wrote::Unreadable => {
-                    log("Notepad: the file's date could not be read before saving; Save did not write over it");
+                document::Commit::Unknown => {
+                    log("Notepad: whether the file changed could not be told before saving; Save did not write over it");
                     return message(&format!("Notepad cannot read the {path} file just now, so it cannot tell whether another program changed it. The file has not been changed.\n\nTry again in a moment, or use Save As to save this text under another name."));
                 }
             };
             match result {
                 Ok(stamp) => {
+                    let changed_meanwhile = kit::with::<Notepad, _>(|p| p.form.revision() != revision).unwrap_or(false);
                     kit::update::<Notepad>(|p| {
-                        p.form.saved_as(&path, format);
+                        p.form.saved_revision_as(&path, format, revision);
                         p.stamp = stamp;
                         p.settings.folder = folder_of(&path);
                     });
                     show_title();
+                    if let Some(kept) = &kept {
+                        let name = path.rsplit(['\\', '/']).next().unwrap_or(&path).to_string();
+                        message(&format!(
+                            "Another program changed the {name} file just as Notepad saved it. Your text is saved under that name, and the other program's version is kept beside it as '{kept}'."
+                        ));
+                    }
                     if stamp.is_none() {
                         log("Notepad: a saved file's date could not be read back");
                         message(&format!("The {path} file is saved, but Notepad could not read it back to note its date, so it will not notice if another program changes it before the next Save."));
                     }
-                    if let Some(after) = after {
+                    if changed_meanwhile {
+                        log("Notepad: the text changed while it was being saved; it stays marked as changed and nothing follows the save");
+                        if after.is_some() {
+                            message("The text was changed while Notepad saved it. The changes made since are not saved yet: save again before you go on.");
+                        }
+                    } else if let Some(after) = after {
                         go(after);
                     }
                 }
