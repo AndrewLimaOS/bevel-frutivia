@@ -155,9 +155,51 @@ fn described(mut p: Program) -> Program {
     p
 }
 
-/// The program whose items were last read (`list_key`) and its items, and whether a read runs.
-static PLACES: Mutex<(Option<Keyed>, bool)> = Mutex::new((None, false));
-type Keyed = (String, Vec<Place>);
+/// The program whose items were last read (`list_key`) and its items, whether a read runs, and the
+/// newest program asked for meanwhile.
+static PLACES: Mutex<Reads<Program, Vec<Place>>> = Mutex::new(Reads::new());
+
+/// The places' reads, one at a time: the last one (by its program's key), whether one runs, and the
+/// newest program asked for while one ran, read as soon as that one ends whatever it brought (an
+/// outside review of 2026-12-12, finding 34: B asked while A's read ran was never read when A's
+/// came back unchanged).
+struct Reads<P, T> {
+    last: Option<(String, T)>,
+    busy: bool,
+    wanted: Option<P>,
+}
+
+impl<P, T> Reads<P, T> {
+    const fn new() -> Reads<P, T> {
+        Reads { last: None, busy: false, wanted: None }
+    }
+
+    /// A read of `program` is asked for: true when it starts now; while one runs, the newest asked
+    /// is kept for later (an older one waiting is replaced).
+    fn ask(&mut self, program: P) -> bool {
+        if self.busy {
+            self.wanted = Some(program);
+            return false;
+        }
+        self.busy = true;
+        true
+    }
+
+    /// The read of `key` ended with `read`: whether it differs from the last one kept, and the
+    /// program to read next (the newest asked meanwhile), whose read starts now.
+    fn done(&mut self, key: String, read: T, same: impl Fn(&T, &T) -> bool) -> (bool, Option<P>) {
+        let changed = !self.last.as_ref().is_some_and(|(k, was)| *k == key && same(was, &read));
+        self.last = Some((key, read));
+        let next = self.wanted.take();
+        self.busy = next.is_some();
+        (changed, next)
+    }
+
+    /// A read that could not start: none runs.
+    fn not_started(&mut self) {
+        self.busy = false;
+    }
+}
 /// The list's window while one shows, for the reading thread's word (`WM_PLACES`).
 static LIST: AtomicUsize = AtomicUsize::new(0);
 /// The reading thread's word to the list: other places were read.
@@ -173,10 +215,23 @@ const FREQUENT_MOST: usize = 10;
 /// at a time: Explorer may take its time (a folder on a network). When the read brings other
 /// places while Explorer's list shows, the list is built again with them.
 fn places_now(program: &Program) -> Vec<Place> {
-    let Ok(mut places) = PLACES.lock() else { return Vec::new() };
     let key = list_key(program);
-    if !std::mem::replace(&mut places.1, true) {
-        let (program, key) = (program.clone(), key.clone());
+    let (start, known) = {
+        let Ok(mut places) = PLACES.lock() else { return Vec::new() };
+        let start = places.ask(program.clone());
+        (start, places.last.as_ref().filter(|(k, _)| *k == key).map(|(_, p)| p.clone()).unwrap_or_default())
+    };
+    if start {
+        start_read(program.clone());
+    }
+    known
+}
+
+/// A read of `program`'s places on a thread of its own (`places_now`); when it ends, the newest
+/// program asked for meanwhile is read next.
+fn start_read(program: Program) {
+    let key = list_key(&program);
+    {
         let reader = bevel_winkit::worker::spawn("jump list places", move || {
             // The program file, read here (never on the bar's thread): a file, its description.
             let mut named = false;
@@ -200,23 +255,24 @@ fn places_now(program: &Program) -> Vec<Place> {
                 }
                 read
             };
-            let same = |a: &[Place], b: &[Place]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (&a.title, &a.name, &a.parsing, a.pin, &a.link) == (&b.title, &b.name, &b.parsing, b.pin, &b.link));
-            let changed = PLACES.lock().is_ok_and(|mut places| {
-                let changed = !places.0.as_ref().is_some_and(|(k, was)| *k == key && same(was, &read));
-                *places = (Some((key, read)), false);
-                changed
-            });
+            let same = |a: &Vec<Place>, b: &Vec<Place>| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (&a.title, &a.name, &a.parsing, a.pin, &a.link) == (&b.title, &b.name, &b.parsing, b.pin, &b.link));
+            let (changed, next) = PLACES.lock().map(|mut places| places.done(key, read, same)).unwrap_or((false, None));
             let list = LIST.load(Ordering::SeqCst) as HWND;
+            // (The open list takes them only if they are its program's: `rebuild`.)
             if (changed || named) && !list.is_null() {
                 // SAFETY: posting to the list's window from any thread; it may be gone (then it fails).
                 unsafe { PostMessageW(list, WM_PLACES, 0, 0) };
             }
+            // Asked for meanwhile (another program's list opened, a pin changed): read now, also
+            // when this read brought nothing new.
+            if let Some(next) = next {
+                start_read(next);
+            }
         });
-        if reader.is_err() {
-            places.1 = false;
+        if reader.is_err() && let Ok(mut places) = PLACES.lock() {
+            places.not_started();
         }
     }
-    places.0.as_ref().filter(|(k, _)| *k == key).map(|(_, p)| p.clone()).unwrap_or_default()
 }
 
 /// Which program a read is for: its pinned shortcut, else its program file, else what it starts.
@@ -512,10 +568,8 @@ fn toggle_pin(parsing: String, program: Program) {
         if !done {
             crate::log::log("jump list: Windows did not pin or unpin a place");
         }
-        // Read again once a read running now is done (it may predate the pin).
-        while PLACES.lock().is_ok_and(|p| p.1) {
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
+        // Read again, after a read running now if any (it may predate the pin: `Reads` reads the
+        // newest asked once it ends).
         places_now(&program);
     });
 }
@@ -557,7 +611,7 @@ fn rebuild(hwnd: HWND) {
         return;
     };
     let key = list_key(&program);
-    let Some(places) = PLACES.lock().ok().and_then(|p| p.0.clone()).filter(|(k, _)| *k == key).map(|(_, p)| p) else {
+    let Some(places) = PLACES.lock().ok().and_then(|p| p.last.clone()).filter(|(k, _)| *k == key).map(|(_, p)| p) else {
         // Another program's read ended: this one's starts.
         places_now(&program);
         return;
@@ -1002,6 +1056,31 @@ pub unsafe extern "system" fn jump_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An outside review of 2026-12-12, finding 34, in the order of the events: A's list opens and
+    /// its read starts (slow source); B's list opens while it runs (no read can start: B is kept);
+    /// A's read ends with nothing new; B's read starts then all the same, and its places are B's.
+    #[test]
+    fn a_list_asked_while_another_reads_is_read_next() {
+        let same = |a: &Vec<&str>, b: &Vec<&str>| a == b;
+        let mut reads: Reads<&str, Vec<&str>> = Reads::new();
+        assert!(reads.ask("A"), "A's read starts");
+        reads.done("A".into(), vec!["a1"], same);
+        assert!(reads.ask("A"), "A again (cached shown meanwhile)");
+        assert!(!reads.ask("B"), "B while A's runs: kept");
+        let (changed, next) = reads.done("A".into(), vec!["a1"], same);
+        assert!(!changed, "A unchanged: nothing to post");
+        assert_eq!(next, Some("B"), "B is read next all the same");
+        assert!(!reads.ask("C"), "B's read runs now");
+        let (changed, next) = reads.done("B".into(), vec!["b1"], same);
+        assert!(changed && reads.last == Some(("B".into(), vec!["b1"])));
+        assert_eq!(next, Some("C"), "the newest asked meanwhile");
+        let (_, next) = reads.done("C".into(), vec![], same);
+        assert_eq!(next, None);
+        assert!(reads.ask("D"), "none runs: a read starts at once");
+        reads.not_started();
+        assert!(reads.ask("D"), "a read that could not start leaves none running");
+    }
 
     fn program(pinned: bool, file: bool, windows: usize) -> Program {
         Program {
