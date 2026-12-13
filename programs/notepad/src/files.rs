@@ -460,7 +460,7 @@ pub fn save_as(after: Option<After>) {
     hold(true);
     let work = move || {
         file_window::save(&ask).map(|path| {
-            let same = protected.as_deref().is_some_and(|own| may_be_same_file(own, &path));
+            let same = protected.as_deref().map_or(SameFile::Other, |own| may_be_same_file(own, &path));
             (path, same)
         })
     };
@@ -472,8 +472,10 @@ pub fn save_as(after: Option<After>) {
             return message(&bad_name_message(&path));
         }
         let Some((format, read_only)) = kit::with::<Notepad, _>(|p| (p.form.format, p.form.read_only)) else { return };
-        if read_only.is_some() && same_as_protected {
-            message(&format!("The {path} file was opened read-only, so Notepad does not save over it.\n\nChoose another name."));
+        if read_only.is_some()
+            && let Some(words) = protected_refusal(same_as_protected, &path)
+        {
+            message(&words);
             return;
         }
         let utf8 = Format { encoding: Encoding::Utf8 { mark: false }, line_end: format.line_end };
@@ -503,15 +505,38 @@ pub fn save_as(after: Option<After>) {
 /// mapped drive: their volume and file number), or a file whose identity cannot be read to tell
 /// (an outside review of 2026-12-12, finding 12: only the spelling was compared). A chosen file
 /// that does not exist is never the own one.
-fn may_be_same_file(own: &str, chosen: &str) -> bool {
+fn may_be_same_file(own: &str, chosen: &str) -> SameFile {
     if bevel_core::text::same_name(own, chosen) {
-        return true;
+        return SameFile::Same;
     }
     match (document::identity(Path::new(own)), document::identity(Path::new(chosen))) {
-        (Some(a), Some(b)) => (a.volume, a.index) == (b.volume, b.index),
-        (_, None) if !Path::new(chosen).exists() => false,
-        (None, Some(_)) if !Path::new(own).exists() => false,
-        _ => true,
+        (Some(a), Some(b)) if (a.volume, a.index) == (b.volume, b.index) => SameFile::Same,
+        (Some(_), Some(_)) => SameFile::Other,
+        (_, None) if !Path::new(chosen).exists() => SameFile::Other,
+        (None, Some(_)) if !Path::new(own).exists() => SameFile::Other,
+        _ => SameFile::CannotTell,
+    }
+}
+
+/// `may_be_same_file`'s answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SameFile {
+    Same,
+    Other,
+    /// One of the two cannot be read just now (another program holds it): not saved over, and
+    /// said so truly (a review of round 1 of the repairs after an outside review of 2026-12-12).
+    CannotTell,
+}
+
+/// What Save As says when it refuses a name for the read-only file's sake (Bevel95's words; the
+/// second PROVISIONAL), or None when it may save there.
+fn protected_refusal(same: SameFile, path: &str) -> Option<String> {
+    match same {
+        SameFile::Other => None,
+        SameFile::Same => Some(format!("The {path} file was opened read-only, so Notepad does not save over it.\n\nChoose another name.")),
+        SameFile::CannotTell => Some(format!(
+            "Notepad cannot read {path} just now (another program may have it open), so it cannot tell whether it is the file opened read-only, and does not save over it.\n\nTry again in a moment, or choose another name."
+        )),
     }
 }
 
@@ -696,10 +721,20 @@ mod tests {
         let own_s = s(own.clone());
         let spelled = format!("{}\\sub\\..\\own.text", dir.display());
         assert!(!bevel_core::text::same_name(&own_s, &spelled), "the names differ");
-        assert!(may_be_same_file(&own_s, &spelled), "the same file by another spelling");
-        assert!(may_be_same_file(&own_s, &own_s));
-        assert!(!may_be_same_file(&own_s, &s(other)), "another file");
-        assert!(!may_be_same_file(&own_s, &s(dir.join("new.text"))), "a new file");
+        assert_eq!(may_be_same_file(&own_s, &spelled), SameFile::Same, "the same file by another spelling");
+        assert_eq!(may_be_same_file(&own_s, &own_s), SameFile::Same);
+        assert_eq!(may_be_same_file(&own_s, &s(other.clone())), SameFile::Other, "another file");
+        assert_eq!(may_be_same_file(&own_s, &s(dir.join("new.text"))), SameFile::Other, "a new file");
+        // Held by another program: not known, and said so, not "opened read-only" (a review of
+        // round 1 of the repairs after an outside review of 2026-12-12).
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let _h = std::fs::OpenOptions::new().read(true).share_mode(0).open(&other).unwrap();
+            assert_eq!(may_be_same_file(&own_s, &s(other.clone())), SameFile::CannotTell);
+            let words = protected_refusal(SameFile::CannotTell, "C:\\x\\other.text").unwrap();
+            assert!(words.contains("cannot read") && !words.contains("was opened read-only, so"));
+        }
+        assert_eq!(protected_refusal(SameFile::Other, "x"), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
