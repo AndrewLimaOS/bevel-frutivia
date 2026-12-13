@@ -269,12 +269,44 @@ pub enum Step {
 /// What an item was like: a file's size and time of last change; a folder's number of items,
 /// their total size and the newest time of change in it (read through the whole folder).
 /// Times are nanoseconds since 1970.
+///
+/// A folder's `digest` sums up every item in it one by one (`entry_digest`: its place inside the
+/// folder, kind, size and time of change), so that an edit that leaves the count, the total and
+/// the newest time as they were (a file dated in the future beside it) still shows (an outside
+/// review of 2026-12-12, finding 13). 0: not known (a file, or a record of `undo.txt` format 4 or
+/// older): a folder recorded so is never taken back by Undo Copy.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Proof {
     pub folder: bool,
     pub items: u64,
     pub bytes: u64,
     pub newest: u64,
+    pub digest: u64,
+}
+
+/// One item's share of a folder's `Proof::digest`: its place inside the folder (`relative`, case as
+/// it is), whether it is a folder, its size and time of change. The shares of all items are added
+/// (`digest_of`), so the order they are read in does not count.
+pub fn entry_digest(relative: &str, folder: bool, bytes: u64, newest: u64) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut eat = |b: u8| {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    };
+    relative.bytes().for_each(&mut eat);
+    eat(0);
+    eat(u8::from(folder));
+    bytes.to_le_bytes().into_iter().chain(newest.to_le_bytes()).for_each(&mut eat);
+    // A last mix, so that added shares do not cancel out in simple ways.
+    let mut z = h.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+/// A folder's digest from its items' shares (`entry_digest`); never 0 (0 means not known).
+pub fn digest_of(shares: impl Iterator<Item = u64>) -> u64 {
+    shares.fold(0x5eed_u64, u64::wrapping_add).max(1)
 }
 
 impl Proof {
@@ -493,13 +525,16 @@ pub fn recorded(
 
 /// Undo Copy's choice: the copies still exactly as they were made (to the Recycle Bin, after the
 /// look's question) and those changed since (left, with the look's message); a copy that is gone
-/// is in neither.
+/// is in neither. A folder is the same only with the same digest (every item in it one by one: an
+/// outside review of 2026-12-12, finding 13); a folder recorded without one (an older `undo.txt`)
+/// cannot be proven and is left.
 pub fn undo_copy(made: &[Made], now: impl Fn(&str) -> Option<Proof>) -> (Vec<Made>, Vec<String>) {
     let mut take = Vec::new();
     let mut left = Vec::new();
     for m in made {
+        let provable = !(m.proof.folder && m.proof.digest == 0);
         match now(&m.path) {
-            Some(p) if p == m.proof => take.push(m.clone()),
+            Some(p) if provable && p == m.proof => take.push(m.clone()),
             Some(_) => left.push(m.path.clone()),
             None => {}
         }
@@ -580,8 +615,8 @@ impl Step {
     fn to_line(&self) -> String {
         let proof = |m: &Moved| {
             let p = match &m.proof {
-                Some(p) => format!("{}\t{}\t{}\t{}", if p.folder { "folder" } else { "file" }, p.items, p.bytes, p.newest),
-                None => String::from("none\t0\t0\t0"),
+                Some(p) => format!("{}\t{}\t{}\t{}\t{}", if p.folder { "folder" } else { "file" }, p.items, p.bytes, p.newest, p.digest),
+                None => String::from("none\t0\t0\t0\t0"),
             };
             let id = m.identity.map_or_else(|| String::from("none"), Identity::to_field);
             format!("{p}\t{id}")
@@ -599,7 +634,7 @@ impl Step {
                 for m in made {
                     let p = &m.proof;
                     let kind = if p.folder { "folder" } else { "file" };
-                    s.push_str(&format!("\t{}\t{kind}\t{}\t{}\t{}", m.path, p.items, p.bytes, p.newest));
+                    s.push_str(&format!("\t{}\t{kind}\t{}\t{}\t{}\t{}", m.path, p.items, p.bytes, p.newest, p.digest));
                 }
                 s
             }
@@ -616,7 +651,9 @@ impl Step {
         let mut f = line.split('\t');
         let kind = f.next()?;
         let rest: Vec<String> = f.map(str::to_string).collect();
-        // A proof's four fields: Some(None) for "none" (no proof), None when malformed.
+        // A proof's fields (four; five with the digest from format 5 on): Some(None) for "none" (no
+        // proof), None when malformed.
+        let proof_fields = if version >= 5 { 5 } else { 4 };
         let proof_of = |c: &[String]| -> Option<Option<Proof>> {
             let folder = match c[0].as_str() {
                 "folder" => true,
@@ -624,18 +661,20 @@ impl Step {
                 "none" => return Some(None),
                 _ => return None,
             };
-            Some(Some(Proof { folder, items: c[1].parse().ok()?, bytes: c[2].parse().ok()?, newest: c[3].parse().ok()? }))
+            let digest = if version >= 5 { c[4].parse().ok()? } else { 0 };
+            Some(Some(Proof { folder, items: c[1].parse().ok()?, bytes: c[2].parse().ok()?, newest: c[3].parse().ok()?, digest }))
         };
-        // Fields per moved item: now and was, then the proof's four from format 3 on, the identity
-        // from format 4 on.
+        // Fields per moved item: now and was, then the proof's from format 3 on, the identity from
+        // format 4 on.
         let per = match version {
-            4.. => 7,
+            5.. => 8,
+            4 => 7,
             3 => 6,
             _ => 2,
         };
         let moved = |c: &[String]| -> Option<Moved> {
-            let proof = if version >= 3 { proof_of(&c[2..6])? } else { None };
-            let identity = match (version >= 4).then(|| c[6].as_str()) {
+            let proof = if version >= 3 { proof_of(&c[2..2 + proof_fields])? } else { None };
+            let identity = match (version >= 4).then(|| c[2 + proof_fields].as_str()) {
                 None | Some("none") => None,
                 Some(field) => Some(Identity::from_field(field)?),
             };
@@ -645,10 +684,10 @@ impl Step {
             "move" if !rest.is_empty() && rest.len().is_multiple_of(per) => {
                 Step::Move(rest.chunks(per).map(moved).collect::<Option<Vec<Moved>>>()?)
             }
-            "copy" if !rest.is_empty() && rest.len().is_multiple_of(5) => {
+            "copy" if !rest.is_empty() && rest.len().is_multiple_of(1 + proof_fields) => {
                 let mut made = Vec::new();
-                for c in rest.chunks(5) {
-                    let proof = proof_of(&c[1..5])??;
+                for c in rest.chunks(1 + proof_fields) {
+                    let proof = proof_of(&c[1..1 + proof_fields])??;
                     made.push(Made { path: c[0].clone(), proof });
                 }
                 Step::Copy(made)
@@ -668,7 +707,11 @@ impl Step {
 /// neither header is of the oldest format, whose steps cannot be proven: they are dropped.
 /// Format 4 (the same day's second step) adds each moved or renamed item's identity (`Identity`); a
 /// format-3 file still loads, its steps without one, proven by size and time as before.
-const UNDO_HEADER: &str = "bevel95 undo 4";
+/// Format 5 (an outside review of 2026-12-12, finding 13) adds each proof's digest (`Proof::digest`);
+/// a format-4 file still loads, its proofs without one: a copied folder recorded so is left by Undo
+/// Copy (with the look's message), never taken.
+const UNDO_HEADER: &str = "bevel95 undo 5";
+const UNDO_HEADER_4: &str = "bevel95 undo 4";
 const UNDO_HEADER_3: &str = "bevel95 undo 3";
 const UNDO_HEADER_2: &str = "bevel95 undo 2";
 
@@ -684,7 +727,8 @@ impl UndoList {
     pub fn parse(text: &str) -> UndoList {
         let mut lines = text.lines();
         let version = match lines.next().map(str::trim_end) {
-            Some(UNDO_HEADER) => 4,
+            Some(UNDO_HEADER) => 5,
+            Some(UNDO_HEADER_4) => 4,
             Some(UNDO_HEADER_3) => 3,
             Some(UNDO_HEADER_2) => 2,
             _ => return UndoList::default(),
@@ -1168,7 +1212,7 @@ mod tests {
         assert_eq!(mv.help(), "Undo Move of 'a3.txt'");
         let rn = Step::renamed_unproven("C:\\A\\r2".into(), "C:\\A\\a2".into());
         assert_eq!(rn.help(), "Undo Rename of 'a2' to 'r2'");
-        let made = |p: &str| Made { path: p.into(), proof: Proof { folder: p.ends_with('b'), items: 3, bytes: 40, newest: 7 } };
+        let made = |p: &str| Made { path: p.into(), proof: Proof { folder: p.ends_with('b'), items: 3, bytes: 40, newest: 7, digest: 0 } };
         let cp = Step::Copy(vec![made("D:\\a"), made("D:\\b")]);
         assert_eq!(cp.help(), "Undo Copy of 2 items");
         let del = Step::Delete(vec!["C:\\A\\x.txt".into()], 1_800_000_000, 1_800_000_003);
@@ -1194,8 +1238,8 @@ mod tests {
     /// place on the list and cannot be proven, so Undo refuses them.
     #[test]
     fn moves_and_renames_carry_their_proof() {
-        let file = Proof { folder: false, items: 1, bytes: 12, newest: 1_800_000_000_000 };
-        let folder = Proof { folder: true, items: 3, bytes: 40, newest: 7 };
+        let file = Proof { folder: false, items: 1, bytes: 12, newest: 1_800_000_000_000, digest: 0 };
+        let folder = Proof { folder: true, items: 3, bytes: 40, newest: 7, digest: 0 };
         let no_id = |_: &str| None;
         let rn = Step::Rename(Moved { now: "C:\\t\\b.txt".into(), was: "C:\\t\\a.txt".into(), proof: Some(file), identity: None });
         let mv = Step::Move(vec![
@@ -1204,9 +1248,9 @@ mod tests {
         ]);
         let list = UndoList { steps: vec![rn.clone(), mv.clone()] };
         let text = list.to_text();
-        assert!(text.starts_with("bevel95 undo 4\n"), "{text}");
-        assert!(text.contains("rename\tC:\\t\\b.txt\tC:\\t\\a.txt\tfile\t1\t12\t1800000000000\tnone\n"), "{text}");
-        assert!(text.contains("\tnone\t0\t0\t0\tnone"), "{text}");
+        assert!(text.starts_with("bevel95 undo 5\n"), "{text}");
+        assert!(text.contains("rename\tC:\\t\\b.txt\tC:\\t\\a.txt\tfile\t1\t12\t1800000000000\t0\tnone\n"), "{text}");
+        assert!(text.contains("\tnone\t0\t0\t0\t0\tnone"), "{text}");
         assert_eq!(UndoList::parse(&text), list, "read back with the proofs");
         // As it was: undone. Another file put in its place (another size or time): refused.
         assert!(rn.items_unchanged(|_| Some(file), no_id));
@@ -1232,7 +1276,7 @@ mod tests {
     /// A format-3 list still loads: its steps have no identity and are proven by size and time.
     #[test]
     fn moves_and_renames_carry_their_identity() {
-        let file = Proof { folder: false, items: 1, bytes: 12, newest: 1_800_000_000_000 };
+        let file = Proof { folder: false, items: 1, bytes: 12, newest: 1_800_000_000_000, digest: 0 };
         let id = Identity { volume: 0x1234_ABCD, file: 0x00FF_0000_0000_0000_0000_0000_0000_0042 };
         let rn = Step::Rename(Moved { now: "C:\\t\\b.txt".into(), was: "C:\\t\\a.txt".into(), proof: Some(file), identity: Some(id) });
         let list = UndoList { steps: vec![rn.clone()] };
@@ -1277,7 +1321,7 @@ mod tests {
         let srcs = vec!["C:\\t\\a.txt".to_string()];
         let p = plan(&srcs, "D:\\d", true, |_| false, |_| false, on_disk);
         assert_eq!(p, [Planned { from: "C:\\t\\a.txt".into(), to: "D:\\d\\a.txt".into(), free: true }]);
-        let file = Proof { folder: false, items: 1, bytes: 5, newest: 9 };
+        let file = Proof { folder: false, items: 1, bytes: 5, newest: 9, digest: 0 };
         // After the copy: a.txt is there, and so is b.txt (a download meanwhile).
         let after = |q: &str| ["c:\\t\\a.txt", "d:\\d\\a.txt", "d:\\d\\b.txt"].contains(&q.to_lowercase().as_str()).then_some(file);
         let made = copied(&p, after);
@@ -1302,7 +1346,7 @@ mod tests {
         assert!(moved(&p, after).is_empty(), "a merged folder is not carried back");
         let srcs = vec!["C:\\t\\b.txt".to_string()];
         let p = plan(&srcs, "D:\\d", true, |_| false, |_| false, on_disk);
-        let file = Proof { folder: false, items: 1, bytes: 5, newest: 9 };
+        let file = Proof { folder: false, items: 1, bytes: 5, newest: 9, digest: 0 };
         assert!(copied(&p, |_| Some(file)).is_empty(), "a replaced file is not recorded");
         // A free one is: moved there, gone from where it was.
         let srcs = vec!["C:\\t\\a.txt".to_string()];
@@ -1360,9 +1404,38 @@ mod tests {
         assert_eq!(l.steps, [older.clone(), mv]);
     }
 
+    /// An outside review of 2026-12-12, finding 13: a copied folder whose count, total size and
+    /// newest time are as they were but one item in it changed (its own time) is left by Undo Copy;
+    /// a folder recorded without a digest (an older `undo.txt`) is left too, never taken; the digest
+    /// does not depend on the order the items are read in; and it is kept through `undo.txt`.
+    #[test]
+    fn a_folder_with_one_item_changed_is_left_by_undo_copy() {
+        let shares = |second: u64| [entry_digest("future.txt", false, 5, 9_000), entry_digest("second.txt", false, 7, second)];
+        let as_made = digest_of(shares(100).into_iter());
+        assert_eq!(digest_of(shares(100).into_iter().rev()), as_made, "the order does not count");
+        let edited = digest_of(shares(200).into_iter());
+        assert_ne!(edited, as_made, "one item's time changed");
+        let proof = Proof { folder: true, items: 2, bytes: 12, newest: 9_000, digest: as_made };
+        let made = vec![Made { path: "D:\\d\\F".into(), proof }, Made { path: "D:\\d\\Old".into(), proof: Proof { digest: 0, ..proof } }];
+        let now = |p: &str| match p {
+            "D:\\d\\F" => Some(Proof { digest: edited, ..proof }),
+            _ => Some(Proof { digest: as_made, ..proof }),
+        };
+        let (take, left) = undo_copy(&made, now);
+        assert!(take.is_empty());
+        assert_eq!(left, ["D:\\d\\F", "D:\\d\\Old"]);
+        assert_eq!(undo_copy(&made[..1], |_| Some(proof)).0, made[..1], "unchanged: taken");
+        let list = UndoList { steps: vec![Step::Copy(made.clone())] };
+        assert_eq!(UndoList::parse(&list.to_text()), list, "the digest is kept in undo.txt");
+        let old = "bevel95 undo 4\ncopy\tD:\\d\\F\tfolder\t2\t12\t9000\n";
+        let Some(Step::Copy(read)) = UndoList::parse(old).steps.pop() else { panic!("a format-4 copy still loads") };
+        assert_eq!(read[0].proof.digest, 0);
+        assert_eq!(undo_copy(&read, |_| Some(proof)), (vec![], vec!["D:\\d\\F".to_string()]), "an older record of a folder: left");
+    }
+
     #[test]
     fn a_changed_copy_is_left_by_undo_copy() {
-        let proof = Proof { folder: true, items: 4, bytes: 100, newest: 50 };
+        let proof = Proof { folder: true, items: 4, bytes: 100, newest: 50, digest: 7 };
         let made = vec![
             Made { path: "D:\\d\\F".into(), proof },
             Made { path: "D:\\d\\G".into(), proof },

@@ -566,19 +566,29 @@ fn nanos(t: std::io::Result<std::time::SystemTime>) -> u64 {
 /// change; a folder's number of items, total size and newest change, read through the whole
 /// folder (links inside it are counted, not followed). None when nothing is there or it cannot
 /// be read through.
+///
+/// A folder's proof also sums up every item in it one by one (`Proof::digest`: its place inside
+/// the folder, kind, size and time of change), so an edit that keeps the count, the total size and
+/// the newest time shows too (an outside review of 2026-12-12, finding 13).
 pub fn proof_of(path: &str) -> Option<Proof> {
     let meta = Path::new(path).symlink_metadata().ok()?;
     if !meta.is_dir() {
-        return Some(Proof { folder: false, items: 1, bytes: meta.len(), newest: nanos(meta.modified()) });
+        return Some(Proof { folder: false, items: 1, bytes: meta.len(), newest: nanos(meta.modified()), digest: 0 });
     }
-    let mut proof = Proof { folder: true, items: 0, bytes: 0, newest: nanos(meta.modified()) };
-    let mut dirs = vec![PathBuf::from(path)];
+    let mut proof = Proof { folder: true, items: 0, bytes: 0, newest: nanos(meta.modified()), digest: 0 };
+    let root = PathBuf::from(path);
+    let mut shares = Vec::new();
+    let mut dirs = vec![root.clone()];
     while let Some(dir) = dirs.pop() {
         for e in std::fs::read_dir(&dir).ok()? {
             let e = e.ok()?;
             let m = e.path().symlink_metadata().ok()?;
             proof.items += 1;
-            proof.newest = proof.newest.max(nanos(m.modified()));
+            let changed = nanos(m.modified());
+            proof.newest = proof.newest.max(changed);
+            let relative = e.path().strip_prefix(&root).map(|r| r.to_string_lossy().into_owned()).unwrap_or_default();
+            let size = if m.is_dir() { 0 } else { m.len() };
+            shares.push(bevel_core::drag::entry_digest(&relative, m.is_dir(), size, changed));
             if m.is_dir() {
                 dirs.push(e.path());
             } else {
@@ -586,6 +596,7 @@ pub fn proof_of(path: &str) -> Option<Proof> {
             }
         }
     }
+    proof.digest = bevel_core::drag::digest_of(shares.into_iter());
     Some(proof)
 }
 
@@ -1728,7 +1739,7 @@ pub(crate) mod tests {
         a.join().unwrap();
         b.join().unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.starts_with("bevel95 undo 4\n"), "a whole file");
+        assert!(text.starts_with("bevel95 undo 5\n"), "a whole file");
         let list = UndoList::parse(&text);
         assert_eq!(list.steps.len(), 40, "all 40 steps are in the list");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no temporary file is left");
