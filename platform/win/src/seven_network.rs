@@ -399,9 +399,9 @@ fn connect_selected(hwnd: HWND) {
         _ if n.has_profile => on_worker(hwnd, "wi-fi connect", None, move || {
             let _ = crate::wifi::connect(&n);
         }),
-        Some((_, _, None)) => on_worker(hwnd, "wi-fi connect", None, move || {
-            let _ = crate::wifi::connect_new(&n, bevel_core::secret::Secret::new(0), auto, &crate::wifi::Progress::default());
-        }),
+        // An open network: joined on a tracked worker, so that the bar's end and the session's end
+        // undo it as they undo a keyed attempt (an outside review of 2026-12-12, finding 19).
+        Some((_, _, None)) => crate::key_dialog::join_open(n, auto),
         Some(_) => crate::key_dialog::open(n, auto),
         None => window_list::launch(status::WIFI_LIST),
     }

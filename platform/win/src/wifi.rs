@@ -298,7 +298,8 @@ pub fn connect(n: &Available) -> bool {
 pub struct Progress {
     cancelled: AtomicBool,
     made: AtomicBool,
-    undone: AtomicBool,
+    /// The undoing: 0 not done, 1 being done (by one thread), 2 done and the profile seen gone.
+    undone: std::sync::atomic::AtomicU8,
 }
 
 impl Progress {
@@ -310,7 +311,7 @@ impl Progress {
     }
 
     /// `cancel`, with `wlan` doing Windows' part of the undoing (the tests' seam).
-    fn cancel_by(&self, n: &Available, wlan: impl FnOnce(&Available)) {
+    fn cancel_by(&self, n: &Available, wlan: impl FnOnce(&Available) -> bool) {
         self.cancelled.store(true, SeqCst);
         self.undo_by(n, wlan);
     }
@@ -324,6 +325,12 @@ impl Progress {
         self.cancelled.load(SeqCst)
     }
 
+    /// Whether it was cancelled (the tests of the attempts' tracking, `key_dialog`).
+    #[cfg(test)]
+    pub fn was_cancelled(&self) -> bool {
+        self.cancelled()
+    }
+
     /// Undoes a cancelled attempt, once, whichever thread comes first: WlanDisconnect on its
     /// adapter, then WlanDeleteProfile of the profile made for it. (`made` is set before
     /// `cancelled` is read, and `cancelled` before `made`: one of the two sides sees both.)
@@ -332,34 +339,46 @@ impl Progress {
     }
 
     /// `undo`, with `wlan` doing Windows' part (never called when no profile was made: a profile
-    /// this attempt did not create is never deleted).
-    fn undo_by(&self, n: &Available, wlan: impl FnOnce(&Available)) {
-        if !self.made.load(SeqCst) || self.undone.swap(true, SeqCst) {
+    /// this attempt did not create is never deleted); `wlan` answers whether the profile is gone.
+    /// Done is recorded only once Windows says the profile is gone; a failed removal leaves it to be
+    /// tried again by whoever comes next (the attempt's own thread, the bar's end), never by two at
+    /// once (an outside review of 2026-12-12, finding 19: it was recorded done, and said, before
+    /// Windows had answered).
+    fn undo_by(&self, n: &Available, wlan: impl FnOnce(&Available) -> bool) {
+        if !self.made.load(SeqCst) || self.undone.compare_exchange(0, 1, SeqCst, SeqCst).is_err() {
             return;
         }
-        log("wi-fi: the connection was cancelled; its profile is removed");
-        wlan(n);
+        let gone = wlan(n);
+        self.undone.store(if gone { 2 } else { 0 }, SeqCst);
+        log(if gone {
+            "wi-fi: the connection was cancelled; its profile is removed"
+        } else {
+            "wi-fi: the connection was cancelled; its profile could not be removed yet (tried again at the next chance)"
+        });
     }
 }
 
 /// Windows' part of undoing a cancelled attempt on `n`: the adapter is disconnected only while its
 /// connection (or the one it is making) is the profile made for this attempt, never the network
-/// the person was on before; then that profile is deleted.
-fn undo_in_windows(n: &Available) {
+/// the person was on before; then that profile is deleted. True when Windows says it is gone.
+fn undo_in_windows(n: &Available) -> bool {
     let ours = query::<WLAN_CONNECTION_ATTRIBUTES>(&n.interface, wlan_intf_opcode_current_connection).is_some_and(|c| text(&c.strProfileName) == n.ssid);
     if ours {
         disconnect(&n.interface);
     }
-    remove_profile(n);
+    remove_profile(n)
 }
 
-/// Removes the profile named after `n` from its adapter.
-fn remove_profile(n: &Available) {
+/// Removes the profile named after `n` from its adapter: true when it is gone (deleted, or not
+/// there: ERROR_NOT_FOUND).
+fn remove_profile(n: &Available) -> bool {
+    const ERROR_NOT_FOUND: u32 = 1168;
     let name: Vec<u16> = n.ssid.encode_utf16().chain(Some(0)).collect();
-    with_interfaces("remove profile", |handle, _| {
+    let answer = with_interfaces("remove profile", |handle, _| {
         // SAFETY: a valid handle; the name lives until the call returns.
         unsafe { WlanDeleteProfile(handle, &n.interface, name.as_ptr(), null()) }
     });
+    matches!(answer, Some(0 | ERROR_NOT_FOUND))
 }
 
 /// Makes a profile for `n` (which has none) with `key` and connects with it, waiting for the
@@ -742,6 +761,7 @@ mod tests {
         let wlan = |_: &Available| {
             assert_eq!(std::thread::current().id(), here);
             undone.set(undone.get() + 1);
+            true
         };
         // No profile made yet: nothing is deleted, the attempt sees the flag.
         let p = Progress::default();
@@ -755,6 +775,32 @@ mod tests {
         p.cancel_by(&n, wlan);
         p.undo_by(&n, wlan);
         assert_eq!(undone.get(), 1);
+    }
+
+    /// An outside review of 2026-12-12, finding 19: the undoing is recorded done only once Windows
+    /// says the profile is gone; a removal that failed is tried again by whoever comes next (here
+    /// through the seam only: no profile is written and Windows is not asked).
+    #[test]
+    fn an_undo_is_done_only_once_the_profile_is_gone() {
+        let n = net("A", 50, false, "");
+        let tries = std::cell::Cell::new(0);
+        let p = Progress::default();
+        p.made.store(true, SeqCst);
+        p.cancel_by(&n, |_| {
+            tries.set(tries.get() + 1);
+            false
+        });
+        assert_eq!(p.undone.load(SeqCst), 0, "Windows refused: not recorded done");
+        p.undo_by(&n, |_| {
+            tries.set(tries.get() + 1);
+            true
+        });
+        assert_eq!((tries.get(), p.undone.load(SeqCst)), (2, 2), "tried again, and done");
+        p.undo_by(&n, |_| {
+            tries.set(tries.get() + 1);
+            true
+        });
+        assert_eq!(tries.get(), 2, "never again once done");
     }
 
     /// The radios on this PC, read through the Radio Management API without changing them.

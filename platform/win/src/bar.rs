@@ -6944,6 +6944,9 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
                     }
                     _ => log("the session ends: the Windows taskbar's setting is back"),
                 }
+                // A join of an open network under way is undone, as a keyed attempt's dialog
+                // undoes its own (an outside review of 2026-12-12, finding 19).
+                crate::key_dialog::end_open_joins("the session ends");
             } else {
                 with_app(|app| app.ending = false);
                 if ours() {

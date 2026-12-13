@@ -192,7 +192,7 @@ const SETTLE: std::time::Duration = std::time::Duration::from_secs(2);
 /// Waits (up to `SETTLE`) until no attempt's thread nor cancel's thread runs; one log line, with no
 /// names, when one still does (a profile it made may then be left in Windows).
 fn settle(why: &str) {
-    if !wait_settled(SETTLE, || in_flight() || UNDOING.load(Relaxed) > 0) {
+    if !wait_settled(SETTLE, || in_flight() || UNDOING.load(Relaxed) > 0 || joins_running()) {
         log(&format!("Connect to a Network: {why}: a connection's thread had not ended after 2 s; a profile it made may be left in Windows"));
     }
 }
@@ -330,15 +330,112 @@ fn launch(job: Job) -> bool {
     true
 }
 
-/// Opens the dialog for network `n`, "Connect automatically" given by the flyout (if it is open
-/// already, it comes forward).
+/// Whether two networks are the same target for a key: the same adapter, the same name's bytes as
+/// heard and the same security (a dialog open for one is never reused for another).
+fn same_target(a: &Available, b: &Available) -> bool {
+    a.interface.data1 == b.interface.data1
+        && a.interface.data2 == b.interface.data2
+        && a.interface.data3 == b.interface.data3
+        && a.interface.data4 == b.interface.data4
+        && a.raw == b.raw
+        && a.ssid == b.ssid
+        && (a.auth, a.cipher) == (b.auth, b.cipher)
+}
+
+/// What `open` does with a dialog already open: brought forward for the same network, replaced for
+/// another (an outside review of 2026-12-12, finding 18: it was brought forward still bound to the
+/// first network, and a key typed for the second went to the first).
+#[derive(Debug, PartialEq, Eq)]
+enum Reopen {
+    Forward,
+    Replace,
+}
+
+fn reopen(open: &Available, wanted: &Available) -> Reopen {
+    if same_target(open, wanted) { Reopen::Forward } else { Reopen::Replace }
+}
+
+/// The joins of open networks under way (the flyout's Connect, no key, no dialog): each one's number,
+/// progress and network, so that the bar's end and the session's end cancel and undo them as they do
+/// a keyed attempt (an outside review of 2026-12-12, finding 19: such a join made its profile outside
+/// any tracked attempt, and the bar's end could leave it in Windows).
+static OPEN_JOINS: Mutex<Vec<(u64, Arc<Progress>, Available)>> = Mutex::new(Vec::new());
+
+/// Takes a join off `OPEN_JOINS` however its thread ends (a panic's unwinding included).
+struct Joined(u64);
+
+impl Drop for Joined {
+    fn drop(&mut self) {
+        OPEN_JOINS.lock().unwrap_or_else(|e| e.into_inner()).retain(|(id, ..)| *id != self.0);
+    }
+}
+
+/// Joins the open network `n` (no key) on a worker thread, tracked until its thread ends.
+pub fn join_open(n: Available, auto: bool) {
+    let id = NEXT.fetch_add(1, Relaxed);
+    let progress = Arc::new(Progress::default());
+    OPEN_JOINS.lock().unwrap_or_else(|e| e.into_inner()).push((id, progress.clone(), n.clone()));
+    let spawned = bevel_winkit::worker::spawn("wi-fi connect", move || {
+        let _joined = Joined(id);
+        let _ = crate::wifi::connect_new(&n, bevel_core::secret::Secret::new(0), auto, &progress);
+    });
+    if let Err(e) = spawned {
+        drop(Joined(id));
+        log(&format!("wi-fi connect: the thread could not start ({e})"));
+    }
+}
+
+/// Cancels every open network's join under way and undoes it now, on this thread (`why`: Bevel95's
+/// own words). True when there was one.
+fn cancel_open_joins(why: &str) -> bool {
+    let joins: Vec<(u64, Arc<Progress>, Available)> = OPEN_JOINS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    for (_, progress, network) in &joins {
+        progress.cancel(network);
+    }
+    let count = joins.len();
+    if count > 0 {
+        log(&format!("Connect: {count} join(s) of an open network cancelled ({why}); undone at once"));
+    }
+    !joins.is_empty()
+}
+
+/// Whether an open network's join still runs.
+fn joins_running() -> bool {
+    !OPEN_JOINS.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+}
+
+/// The session ends for certain (the bar's WM_ENDSESSION): every join of an open network under way is
+/// cancelled and undone now, and their threads waited for (2 s at most). A keyed attempt's dialog
+/// does the same for its own (`KeyHost::session_ending`).
+pub fn end_open_joins(why: &str) {
+    if cancel_open_joins(why) {
+        settle(why);
+    }
+}
+
+/// Opens the dialog for network `n`, "Connect automatically" given by the flyout. One open for the
+/// same network comes forward; one open for another network is closed first (its attempt cancelled
+/// and undone, its key box wiped as the window goes: `closing`), and the dialog opens anew for `n`,
+/// naming it.
 pub fn open(n: Available, auto: bool) {
     // The key box's buffer is overwritten by volatile writes and a fence (`wifi::wipe`), which the
     // compiler keeps, before any key is typed.
     bevel_core::secret::set_wiper(crate::wifi::wipe, crate::wifi::wipe_words);
     if let Some(hwnd) = kit::hwnd::<KeyHost>() {
-        take_focus(hwnd);
-        return;
+        match kit::with::<KeyHost, _>(|h| reopen(&h.network, &n)) {
+            Some(Reopen::Replace) => {
+                log("Connect to a Network: open for another network; closed and opened again for the one chosen now");
+                close();
+                if kit::hwnd::<KeyHost>().is_some() {
+                    log("Connect to a Network: the open dialog did not close; the new network is not offered");
+                    return;
+                }
+            }
+            _ => {
+                take_focus(hwnd);
+                return;
+            }
+        }
     }
     // Aero as the bar has it (`App::aero_glass`, at every size).
     let Some((m, color, aero)) = with_app(|app| (app.monitor, app.seven_color, app.aero_glass())) else {
@@ -370,12 +467,14 @@ pub fn close() {
 /// of saved networks can: Forget).
 pub fn end_now() {
     if bevel_winkit::panic::happened() {
-        if in_flight() || kit::with::<KeyHost, _>(|h| h.attempt.is_some()).unwrap_or(false) {
+        if in_flight() || joins_running() || kit::with::<KeyHost, _>(|h| h.attempt.is_some()).unwrap_or(false) {
             log("Connect to a Network: the bar ends after a panic during a connection; a profile it made may be left in Windows");
         }
         close();
         return;
     }
+    // The joins of open networks under way are undone too (finding 19), and waited for below.
+    cancel_open_joins("the bar ends");
     if kit::with::<KeyHost, _>(|h| h.cancel_now("the bar ends")).is_none() {
         // No dialog open: a cancel's thread may still be undoing one closed just before.
         settle("the bar ends");
@@ -433,6 +532,40 @@ mod tests {
             cipher: 4,
         };
         KeyHost { form, network, auto: true, attempt: None, waiting: false }
+    }
+
+    /// An outside review of 2026-12-12, finding 18: the dialog open for one network is brought
+    /// forward only for that same network (adapter, name's bytes, security); for any other it is
+    /// replaced, so a key typed is never sent for the network named before.
+    #[test]
+    fn an_open_dialog_is_reused_only_for_its_own_network() {
+        let a = host("", None).network;
+        assert_eq!(reopen(&a, &a.clone()), Reopen::Forward);
+        let b = Available { ssid: "Other".into(), raw: b"Other".to_vec(), ..a.clone() };
+        assert_eq!(reopen(&a, &b), Reopen::Replace, "another network");
+        let elsewhere = Available { interface: windows_sys::core::GUID::from_u128(9), ..a.clone() };
+        assert_eq!(reopen(&a, &elsewhere), Reopen::Replace, "the same name on another adapter");
+        let other_security = Available { auth: 1, cipher: 0, ..a.clone() };
+        assert_eq!(reopen(&a, &other_security), Reopen::Replace, "the same name, another security");
+        let other_bytes = Available { raw: b"Made-up\0".to_vec(), ..a.clone() };
+        assert_eq!(reopen(&a, &other_bytes), Reopen::Replace, "a name heard with other bytes");
+    }
+
+    /// An outside review of 2026-12-12, finding 19: a join of an open network is tracked while its
+    /// thread runs, cancelled by the bar's or the session's end, and taken off the list however its
+    /// thread ends. No profile was made here, so nothing is asked of Windows.
+    #[test]
+    fn an_open_networks_join_is_tracked_and_cancelled_at_the_end() {
+        let n = host("", None).network;
+        let progress = Arc::new(Progress::default());
+        let id = NEXT.fetch_add(1, Relaxed);
+        OPEN_JOINS.lock().unwrap().push((id, progress.clone(), n));
+        assert!(joins_running());
+        assert!(cancel_open_joins("a test"));
+        assert!(progress.was_cancelled(), "its thread stops and undoes at its next look");
+        assert!(!wait_settled(Duration::from_millis(50), joins_running), "still tracked until its thread ends");
+        drop(Joined(id));
+        assert!(OPEN_JOINS.lock().unwrap().iter().all(|(i, ..)| *i != id), "off the list");
     }
 
     /// OK with a key the network cannot take is refused in the dialog (nothing starts); OK while an
