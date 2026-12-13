@@ -1010,15 +1010,32 @@ pub fn bin_record(bytes: &[u8]) -> Option<(String, u64)> {
     Some((path, unix))
 }
 
-/// Whether a Recycle Bin record (its original path, deleted at `at`) is one of `was` deleted by
+/// Whether a Recycle Bin record (its original path, deleted at `at`) may be one of `was` deleted by
 /// the operation that ran from `from` to `until` (two seconds' margin: the record's time and
-/// ours are read by different clocks' rounding). `taken`: the paths already matched, so each
-/// path is restored once even if the same path was deleted again later.
-fn wanted(orig: &str, at: u64, was: &[String], from: u64, until: u64, taken: &[String]) -> bool {
-    at + 2 >= from
-        && at <= until + 2
-        && was.iter().any(|w| w.eq_ignore_ascii_case(orig))
-        && !taken.iter().any(|t| t.eq_ignore_ascii_case(orig))
+/// ours are read by different clocks' rounding).
+fn wanted(orig: &str, at: u64, was: &[String], from: u64, until: u64) -> bool {
+    at + 2 >= from && at <= until + 2 && was.iter().any(|w| w.eq_ignore_ascii_case(orig))
+}
+
+/// Which of the Recycle Bin's `records` (each's original path and time, None: not read) Undo Delete
+/// restores: for each path of `was`, its one record of the operation's time. A path with more than
+/// one such record (deleted again from elsewhere within those seconds: a newer file of the same
+/// name) is ambiguous: none of its records is restored, they are left for the person to choose
+/// (an outside review of 2026-12-12, finding 14: the first record found was taken, maybe the newer
+/// one). Returns the places in `records` to restore and how many paths were ambiguous.
+fn pick_records(records: &[Option<(String, u64)>], was: &[String], from: u64, until: u64) -> (Vec<usize>, usize) {
+    let mut chosen = Vec::new();
+    let mut ambiguous = 0;
+    for w in was {
+        let of_it: Vec<usize> =
+            (0..records.len()).filter(|&i| records[i].as_ref().is_some_and(|(orig, at)| orig.eq_ignore_ascii_case(w) && wanted(orig, *at, was, from, until))).collect();
+        match of_it.as_slice() {
+            [one] if !chosen.contains(one) => chosen.push(*one),
+            [] | [_] => {}
+            _ => ambiguous += 1,
+        }
+    }
+    (chosen, ambiguous)
 }
 
 /// The Recycle Bin's items that are `was` deleted between `from` and `until`, by their own
@@ -1043,9 +1060,8 @@ fn restore(was: &[String], from: u64, until: u64) {
             log("Undo Delete: the Recycle Bin could not be opened");
             return;
         }
-        let mut found: Vec<*mut ITEMIDLIST> = Vec::new();
-        let mut taken: Vec<String> = Vec::new();
-        let mut others: Vec<*mut ITEMIDLIST> = Vec::new();
+        let mut all: Vec<*mut ITEMIDLIST> = Vec::new();
+        let mut records: Vec<Option<(String, u64)>> = Vec::new();
         let mut list: *mut c_void = null_mut();
         let flags = (SHCONTF_FOLDERS | SHCONTF_NONFOLDERS | SHCONTF_INCLUDEHIDDEN) as u32;
         if method::<EnumObjects>(bin, ENUM_OBJECTS)(bin, null_mut(), flags, &mut list) >= 0 && !list.is_null() {
@@ -1065,18 +1081,22 @@ fn restore(was: &[String], from: u64, until: u64) {
                 } else {
                     String::new()
                 };
-                match record_of(&path).filter(|(orig, at)| wanted(orig, *at, was, from, until, &taken)) {
-                    Some((orig, _)) => {
-                        taken.push(orig);
-                        found.push(child);
-                    }
-                    None => others.push(child),
-                }
+                records.push(record_of(&path));
+                all.push(child);
             }
             release(list);
         }
-        for p in others {
-            CoTaskMemFree(p as *const c_void);
+        let (chosen, ambiguous) = pick_records(&records, was, from, until);
+        let mut found: Vec<*mut ITEMIDLIST> = Vec::new();
+        for (i, p) in all.into_iter().enumerate() {
+            if chosen.contains(&i) {
+                found.push(p);
+            } else {
+                CoTaskMemFree(p as *const c_void);
+            }
+        }
+        if ambiguous > 0 {
+            log(&format!("Undo Delete: {ambiguous} item(s) have more than one record in the Recycle Bin from those seconds; left there for the person to choose"));
         }
         if found.len() < was.len() {
             log(&format!("Undo Delete: {} of {} item(s) found in the Recycle Bin", found.len(), was.len()));
@@ -1123,7 +1143,7 @@ fn restore(was: &[String], from: u64, until: u64) {
 /// Whether none of a Delete step's items (`was`, deleted between `from` and `until`) is among the
 /// Recycle Bin's records now (`records`: each item's original path and time deleted).
 fn delete_gone(was: &[String], from: u64, until: u64, records: &[(String, u64)]) -> bool {
-    !records.iter().any(|(orig, at)| wanted(orig, *at, was, from, until, &[]))
+    !records.iter().any(|(orig, at)| wanted(orig, *at, was, from, until))
 }
 
 /// After the Recycle Bin's window restored items, deleted them for good or emptied it (the review
@@ -1403,11 +1423,57 @@ pub(crate) mod tests {
     #[test]
     fn a_delete_is_restored_once_and_only_from_its_own_time() {
         let was = vec!["C:\\t\\Bevel95 test a.txt".to_string()];
-        assert!(wanted("c:\\t\\bevel95 test a.txt", 101, &was, 100, 103, &[]));
-        assert!(!wanted("C:\\t\\Bevel95 test a.txt", 90, &was, 100, 103, &[]), "an older delete of the same name");
-        assert!(!wanted("C:\\t\\Bevel95 test a.txt", 200, &was, 100, 103, &[]), "a later delete of the same name");
-        assert!(!wanted("C:\\t\\Bevel95 test a.txt", 101, &was, 100, 103, &was), "each path once");
-        assert!(!wanted("C:\\t\\other.txt", 101, &was, 100, 103, &[]));
+        assert!(wanted("c:\\t\\bevel95 test a.txt", 101, &was, 100, 103));
+        assert!(!wanted("C:\\t\\Bevel95 test a.txt", 90, &was, 100, 103), "an older delete of the same name");
+        assert!(!wanted("C:\\t\\Bevel95 test a.txt", 200, &was, 100, 103), "a later delete of the same name");
+        assert!(!wanted("C:\\t\\other.txt", 101, &was, 100, 103));
+    }
+
+    /// An outside review of 2026-12-12, finding 13: a copied folder holding a file dated in the
+    /// future and a second file edited in place, its length kept, has the same count, total size
+    /// and newest time as when it was copied; its proof differs all the same (the digest), so Undo
+    /// Copy leaves it.
+    #[test]
+    fn a_folder_with_a_file_edited_in_place_is_not_taken_back() {
+        let dir = scratch("digest");
+        let folder = dir.join("Bevel95 test copy");
+        std::fs::create_dir_all(&folder).unwrap();
+        let future = folder.join("Bevel95 test future.txt");
+        std::fs::write(&future, b"later").unwrap();
+        let f = std::fs::OpenOptions::new().write(true).open(&future).unwrap();
+        f.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(10 * 365 * 86_400)).unwrap();
+        drop(f);
+        let second = folder.join("Bevel95 test second.txt");
+        std::fs::write(&second, b"words").unwrap();
+        let f = std::fs::OpenOptions::new().write(true).open(&second).unwrap();
+        f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(86_400)).unwrap();
+        drop(f);
+        let path = folder.to_string_lossy().into_owned();
+        let made = vec![Made { path: path.clone(), proof: proof_of(&path).unwrap() }];
+        assert_eq!(bevel_core::drag::undo_copy(&made, proof_of).0, made, "unchanged: Undo Copy takes it");
+        std::fs::write(&second, b"WORDS").unwrap();
+        let now = proof_of(&path).unwrap();
+        let was = made[0].proof;
+        assert_eq!((now.items, now.bytes, now.newest), (was.items, was.bytes, was.newest), "count, size and newest time as they were");
+        assert_eq!(bevel_core::drag::undo_copy(&made, proof_of), (vec![], vec![path]), "edited: left");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An outside review of 2026-12-12, finding 14: a path with two records of the operation's
+    /// seconds (deleted again from elsewhere at once: a newer file of the same name) is ambiguous:
+    /// neither is restored, both are left for the person; one record alone is restored; records of
+    /// other times or names never count.
+    #[test]
+    fn undo_delete_restores_only_a_unique_match() {
+        let a = "C:\\t\\Bevel95 test a.txt".to_string();
+        let b = "C:\\t\\Bevel95 test b.txt".to_string();
+        let was = vec![a.clone(), b.clone()];
+        let rec = |p: &str, at: u64| Some((p.to_string(), at));
+        // The newer of a's two records first, as the Recycle Bin may list it.
+        let records = vec![rec(&a, 102), rec(&b, 101), rec(&a, 101), None, rec(&b, 50), rec("C:\\t\\other.txt", 101)];
+        assert_eq!(pick_records(&records, &was, 100, 103), (vec![1], 1), "b alone restored; a ambiguous, left");
+        let records = vec![rec(&a, 101), rec(&a, 90), rec(&b, 300)];
+        assert_eq!(pick_records(&records, &was, 100, 103), (vec![0], 0), "a's own record; b's of another time is not");
     }
 
     /// A scratch folder of the tests' own under private\probes\undo-safety (only "Bevel95 test" items).
