@@ -281,6 +281,20 @@ pub fn hide() -> bool {
 thread_local! {
     /// `hide_with` switched auto-hide on (ABM_SETSTATE) in this call: `hide`'s answer.
     static SWITCHED_ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// How many hides in a row found Windows' auto-hide answer unknown (0: none, or a certain
+    /// answer came since): the bar's tick asks again while `ask_again_due`.
+    static UNKNOWN_TRIES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times an unknown auto-hide answer is asked again (on the bar's 2-second tick: about a
+/// minute), then no more until something else hides the taskbar again.
+const ASK_AGAIN_MOST: u32 = 30;
+
+/// Whether the last hide found Windows' auto-hide answer unknown and it is to be asked again now
+/// (a review of round 1 of the repairs after an outside review of 2026-12-12: the taskbar's windows
+/// were hidden, but its strip could stay reserved for the whole run).
+pub fn ask_again_due() -> bool {
+    UNKNOWN_TRIES.with(|t| (1..ASK_AGAIN_MOST).contains(&t.get()))
 }
 
 /// Whether Explorer's own taskbar window `tray` answers now: not counted as hung by Windows, and a
@@ -354,10 +368,16 @@ fn hide_with(taskbar: &dyn Taskbar, places: &Places) -> bool {
             // review of 2026-12-12, finding 20).
             let Some(original) = taskbar.state_known() else {
                 if !UNKNOWN_LOGGED.swap(true, std::sync::atomic::Ordering::SeqCst) {
-                    log("hide: Windows' taskbar's setting could not be read for certain (Explorer did not answer in time); nothing recorded, its auto-hide setting is left alone this time");
+                    log("hide: Windows' taskbar's setting could not be read for certain (Explorer did not answer in time); nothing recorded, its auto-hide setting is left alone this time and asked again on the next ticks");
+                }
+                // Asked again by the bar's tick (`ask_again_due`) until an answer is certain.
+                UNKNOWN_TRIES.with(|t| t.set(t.get().saturating_add(1)));
+                if UNKNOWN_TRIES.with(|t| t.get()) == ASK_AGAIN_MOST {
+                    log("hide: Windows' taskbar's setting stayed unknown; it is no longer asked on the tick (its strip may stay reserved until Explorer answers)");
                 }
                 return false;
             };
+            UNKNOWN_TRIES.with(|t| t.set(0));
             match record(shared, original) {
                 Ok(()) => {
                     if original & ABS_AUTOHIDE != 0 {
@@ -791,11 +811,21 @@ mod tests {
         let run = &run_of(&places[..1], None);
         let own = &places[..1];
         let lost = Fake { unknown: true, ..Fake::new(ABS_AUTOHIDE) };
+        UNKNOWN_TRIES.with(|t| t.set(0));
+        assert!(!ask_again_due());
         assert!(!hide_with(&lost, run), "nothing recorded: auto-hide is not switched");
         assert!(!own[0].path.exists(), "no record");
         assert!(lost.told.borrow().is_empty(), "the setting is left alone");
+        // Marked: the tick asks again, a bounded number of times.
+        assert!(ask_again_due(), "asked again on the next ticks");
+        for _ in 1..ASK_AGAIN_MOST {
+            hide_with(&lost, run);
+        }
+        assert!(!ask_again_due(), "no longer asked after {ASK_AGAIN_MOST} tries");
+        UNKNOWN_TRIES.with(|t| t.set(1));
         let answered = Fake::new(ABS_AUTOHIDE);
         assert!(hide_with(&answered, run));
+        assert!(!ask_again_due(), "a certain answer ends the asking");
         assert_eq!(fs::read_to_string(&own[0].path).unwrap(), format!("{ABS_AUTOHIDE}\n"), "the person's own: on");
         fs::remove_dir_all(dir).unwrap();
     }

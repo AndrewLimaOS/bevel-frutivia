@@ -4383,6 +4383,10 @@ fn tick(bar: HWND) {
             log(&format!("the Windows taskbar reappeared; hiding it again (time {n})"));
         }
         hide_windows_taskbar();
+    } else if ticks % REFRESH_TICKS == 0 && explorer::ask_again_due() && in_charge_now() {
+        // The last hide could not read Windows' auto-hide answer for certain: asked again (a few
+        // dozen times at most, `explorer::ask_again_due`), so its strip is freed once it answers.
+        hide_windows_taskbar();
     }
     // Screen size or Windows display scale changed?
     let (now_monitor, now_dpi) = primary_monitor();
