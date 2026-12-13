@@ -308,6 +308,27 @@ pub fn target_at(now: &Layout, close_drawn: bool, x: i32, y: i32) -> Option<(usi
     entry_at(now, x, y).map(|(i, on_close)| (i, on_close && close_drawn))
 }
 
+/// The previews as last PRESENTED to the screen: the layout drawn, the window each entry showed
+/// (its id), and whether the close buttons were drawn. A press and a release go by this (an outside
+/// review of 2026-12-12, fifth round, item 6: "as painted now" was the layout
+/// worked out from the clock at the mouse event, or a new set of windows taken before any frame
+/// showed it, while the screen still showed the last frame presented).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Presented {
+    pub layout: Layout,
+    pub windows: Vec<isize>,
+    pub close_drawn: bool,
+}
+
+impl Presented {
+    /// The window whose entry the person sees at (x, y) of the previews' window, and whether on its
+    /// close button (only while it was drawn).
+    pub fn hit(&self, x: i32, y: i32) -> Option<(isize, bool)> {
+        let (i, on_close) = target_at(&self.layout, self.close_drawn, x, y)?;
+        Some((*self.windows.get(i)?, on_close))
+    }
+}
+
 /// The previews' see-through share (of 255) `ms` after they began to show: about 120 ms, quick
 /// then slow (the VM's films at 150%, 24 ms a frame: .47 .70 .87 .97 1).
 pub fn fade_in(ms: u32) -> u8 {
@@ -494,6 +515,38 @@ mod tests {
         // The films' pairs within a pixel or two: 10 at .30, 6 at .69, 3 at .87.
         assert_eq!([77, 176, 222].map(|a| sunk(Dpi::P100, a)), [11, 5, 2]);
         assert_eq!(sunk(Dpi::P150, 0), 24);
+    }
+
+    /// The fifth round's item 6: the row A, B, C is on the screen; A closes, the previews take B and
+    /// C and their clock runs on, but no new frame has been presented yet (rendering fell behind).
+    /// A press goes by what was presented: each painted entry gives its own window, by identity;
+    /// the layout of the clock would hit the new row's places with the new windows (A cannot be
+    /// hit at all, and another entry's place gives another window).
+    #[test]
+    fn a_press_goes_by_the_frame_presented_not_the_clock() {
+        let button = Rect::new(440, 1040, 62, 40);
+        let three = layout(Dpi::P100, &[(584, 362); 3], button, 1040, screen()).unwrap();
+        let two = layout(Dpi::P100, &[(584, 362); 2], button, 1040, screen()).unwrap();
+        let (a, b, c) = (101isize, 102isize, 103isize);
+        let shown = Presented { layout: three.clone(), windows: vec![a, b, c], close_drawn: true };
+        let now_windows = [b, c];
+        let mut differs = false;
+        for (i, want) in [a, b, c].into_iter().enumerate() {
+            let e = three.entries[i].entry;
+            let (x, y) = (e.x + e.w / 2, e.y + e.h / 2);
+            assert_eq!(shown.hit(x, y), Some((want, false)), "entry {i}: the window painted there");
+            let by_clock = target_at(&two, true, x, y).map(|(k, on)| (now_windows[k], on));
+            differs |= by_clock != Some((want, false));
+            let close = three.entries[i].close;
+            assert_eq!(shown.hit(close.x + 1, close.y + 1), Some((want, true)), "its close button");
+        }
+        assert!(differs, "the clock's layout hits another window somewhere: the hole this closes");
+        // While the previews slide, no close button is drawn and none acts.
+        let sliding = Presented { close_drawn: false, ..shown.clone() };
+        let close = three.entries[1].close;
+        assert_eq!(sliding.hit(close.x + 1, close.y + 1), Some((b, false)));
+        // Off every entry: nothing.
+        assert_eq!(shown.hit(-5, -5), None);
     }
 
     /// Three windows to two (the second closed, the VM's `pvk`): the window narrows about its

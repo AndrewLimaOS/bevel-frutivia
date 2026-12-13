@@ -104,10 +104,13 @@ struct State {
     /// The button the pointer rests on, waiting for `SHOW` (or, previews showing, `SWITCH`).
     pending: Option<usize>,
     open: Option<Open>,
+    /// What the screen shows: the last frame presented (`paint`), kept across a change of the
+    /// button's windows until the next frame; the mouse goes by it (`hit`; fifth round, item 6).
+    presented: Option<preview::Presented>,
 }
 
 thread_local! {
-    static STATE: RefCell<State> = const { RefCell::new(State { hwnd: null_mut(), pending: None, open: None }) };
+    static STATE: RefCell<State> = const { RefCell::new(State { hwnd: null_mut(), pending: None, open: None, presented: None }) };
     /// The glass last laid behind the previews, and the strip it covers.
     static LAST_GLASS: std::cell::Cell<Option<(Rect, Framebuffer)>> = const { std::cell::Cell::new(None) };
 }
@@ -435,6 +438,8 @@ pub fn close() {
     let (hwnd, open) = STATE.with(|s| {
         let mut s = s.borrow_mut();
         s.pending = None;
+        // Hidden below: nothing is on the screen to hit any more.
+        s.presented = None;
         (s.hwnd, s.open.take())
     });
     if hwnd.is_null() {
@@ -469,7 +474,7 @@ fn unregister(thumbs: &[isize]) {
 
 /// Paints the previews at their share now, and lays each window's thumbnail over its place.
 fn paint(hwnd: HWND) {
-    let Some((window, over_black, coverage, alpha)) = STATE.with(|s| {
+    let Some((window, over_black, coverage, alpha, shown_now)) = STATE.with(|s| {
         let s = s.borrow();
         let o = s.open.as_ref()?;
         let shown: Vec<Shown> = (0..o.windows.len())
@@ -488,12 +493,21 @@ fn paint(hwnd: HWND) {
         let coverage = crate::layered::coverage_of(w, h, draw);
         let mut over_black = Framebuffer::new(w, h, 0xFF00_0000);
         draw(&mut over_black);
-        Some((now.window, over_black, coverage, o.alpha))
+        let shown_now = preview::Presented { layout: now.clone(), windows: o.windows.iter().map(|&w| w as isize).collect(), close_drawn: o.slide.is_none() };
+        Some((now.window, over_black, coverage, o.alpha, shown_now))
     }) else {
         return;
     };
     crate::layered::present_faded(hwnd, window, &over_black, &coverage, alpha);
+    // Noted once presented: the mouse goes by what the screen shows (fifth round, item 6).
+    STATE.with(|s| s.borrow_mut().presented = Some(shown_now));
     thumbnails(alpha);
+}
+
+/// The window whose entry the screen shows at (x, y) of the previews, and whether on its close
+/// button as drawn (`Presented::hit`), from the last frame presented.
+fn hit(s: &State, x: i32, y: i32) -> Option<(HWND, bool)> {
+    s.presented.as_ref()?.hit(x, y).map(|(w, on_close)| (w as HWND, on_close))
 }
 
 /// Lays each thumbnail over its place at the share `alpha`.
@@ -597,10 +611,10 @@ impl Open {
         }
     }
 
-    /// The entry painted at (x, y) of the window, and its close button only while it is drawn
-    /// (`preview::target_at`; not while the previews slide from another button's).
-    fn target_at(&self, x: i32, y: i32) -> Option<(usize, bool)> {
-        preview::target_at(&self.now().0, self.slide.is_none(), x, y)
+    /// `hit`'s window as this row's entry (None: not one of the windows shown now).
+    fn entry_of(&self, hit: Option<(HWND, bool)>) -> Option<(usize, bool)> {
+        let (w, on_close) = hit?;
+        Some((self.windows.iter().position(|&x| x == w)?, on_close))
     }
 }
 
@@ -608,10 +622,11 @@ impl Open {
 fn pointer_at(hwnd: HWND, at: Option<(i32, i32)>) {
     let changed = STATE.with(|s| {
         let mut s = s.borrow_mut();
+        let seen = at.and_then(|(x, y)| hit(&s, x, y));
         let o = s.open.as_mut()?;
         o.on_previews = at.is_some();
         let before = o.pointer();
-        o.under = at.and_then(|(x, y)| o.target_at(x, y));
+        o.under = o.entry_of(seen);
         // Not while they slide: the entries move under the pointer.
         let window = o.under.filter(|_| o.slide.is_none()).map(|u| o.windows[u.0]);
         Some((o.pointer() != before, window))
@@ -626,22 +641,25 @@ fn pointer_at(hwnd: HWND, at: Option<(i32, i32)>) {
     }
 }
 
-/// The left button went down (true) or up on the previews at (x, y): each event finds what is
-/// painted under it then (an outside review of 2026-12-12, finding 25: both reused the hover of the
-/// last move, against the final places); the press keeps the window itself, and the release acts on
-/// it only when the same window's same part is under the pointer.
+/// The left button went down (true) or up on the previews at (x, y): each event finds the window
+/// whose entry the screen shows under it, from the last frame PRESENTED (`hit`; an outside review
+/// of 2026-12-12, finding 25, and its fifth round, item 6: the layout worked out from the clock, or
+/// a new row taken before its first frame, could differ from what was on the screen); the press
+/// keeps the window itself, and the release acts on it only when the same window's same part is
+/// under the pointer.
 fn button(hwnd: HWND, down: bool, x: i32, y: i32) {
     let act = STATE.with(|s| {
         let mut s = s.borrow_mut();
+        let seen = hit(&s, x, y);
         let o = s.open.as_mut()?;
-        o.under = o.target_at(x, y);
+        o.under = o.entry_of(seen);
         if down {
-            o.held = o.under.map(|(i, on_close)| (o.windows[i], on_close));
+            o.held = seen;
             return None;
         }
         let held = o.held.take()?;
-        let under = o.under.map(|(i, on_close)| (o.windows[i], on_close));
-        (under == Some(held)).then_some(held)
+        // A window gone meanwhile (closed since the frame showed it) is not acted on.
+        (seen == Some(held) && o.windows.contains(&held.0)).then_some(held)
     });
     // SAFETY: our own window's capture.
     unsafe {
