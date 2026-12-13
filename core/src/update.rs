@@ -207,6 +207,14 @@ mod tests {
         assert!(!is_newer("0.1.7", "0.1.7"), "equal is not newer");
         assert!(!is_newer("0.1.7.0", "0.1.7"), "a missing number is 0");
         assert!(is_newer("1.0", "0.9.9.9"));
+        // 0.2.0 follows 0.1.14 (and the 0.1.15 it was first planned as).
+        assert!(is_newer("0.2.0", "0.1.14"));
+        assert!(is_newer("0.2.0", "0.1.15"));
+        assert!(!is_newer("0.1.14", "0.2.0"));
+        assert_eq!(
+            outcome(Some("https://github.com/madkmedia/Bevel95/releases/tag/v0.2.0"), "0.1.14"),
+            Outcome::Newer("0.2.0".into())
+        );
         for bad in ["", ".", "1.", ".1", "1..2", "v1.2", "1.2-beta", "1.2 ", " 1.2", "1,2", "1.2.3.4.5", "1234567", "１.２", "+1", "-1"] {
             assert_eq!(parse(bad), None, "{bad:?}");
             assert!(!is_newer(bad, "0.0.1"), "{bad:?}");

@@ -91,7 +91,7 @@ impl SupportAsks {
     }
 }
 
-/// "Version 0.1.14 (build 1a2b3c4)"; `build` is "unknown" for a build made without git.
+/// "Version 0.2.0 (build 1a2b3c4)"; `build` is "unknown" for a build made without git.
 pub fn version_line(build: &str) -> String {
     format!("Version {VERSION} (build {build})")
 }
@@ -340,10 +340,10 @@ mod tests {
     #[test]
     fn the_name_and_version_come_from_one_place() {
         assert_eq!(NAME, "Bevel95");
-        assert_eq!(VERSION, "0.1.14", "the workspace's version");
-        assert_eq!(version_line("1a2b3c4"), "Version 0.1.14 (build 1a2b3c4)");
-        assert_eq!(version_line("unknown"), "Version 0.1.14 (build unknown)");
-        assert_eq!(log_line("bevel95.exe", "1a2b3c4"), "Bevel95 0.1.14 (build 1a2b3c4): bevel95.exe starting");
+        assert_eq!(VERSION, "0.2.0", "the workspace's version");
+        assert_eq!(version_line("1a2b3c4"), "Version 0.2.0 (build 1a2b3c4)");
+        assert_eq!(version_line("unknown"), "Version 0.2.0 (build unknown)");
+        assert_eq!(log_line("bevel95.exe", "1a2b3c4"), "Bevel95 0.2.0 (build 1a2b3c4): bevel95.exe starting");
         assert_eq!(AboutWindow::new(Era::Win98, "x").title(), "About Bevel95");
     }
 

@@ -10,11 +10,11 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "bevel-art"
-version = "0.1.14"
+version = "0.2.0"
 
 [[package]]
 name = "bevel-core"
-version = "0.1.14"
+version = "0.2.0"
 dependencies = [
  "bevel-art",
  "bevel-core",
@@ -23,7 +23,7 @@ dependencies = [
 
 [[package]]
 name = "bevel-help"
-version = "0.1.14"
+version = "0.2.0"
 dependencies = [
  "bevel-core",
  "bevel-winkit",
@@ -32,7 +32,7 @@ dependencies = [
 
 [[package]]
 name = "bevel-winkit"
-version = "0.1.14"
+version = "0.2.0"
 dependencies = [
  "bevel-core",
  "bevel-winkit",
@@ -41,7 +41,7 @@ dependencies = [
 
 [[package]]
 name = "bevel95"
-version = "0.1.14"
+version = "0.2.0"
 dependencies = [
  "bevel-core",
  "bevel-winkit",
@@ -56,7 +56,7 @@ checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
 
 [[package]]
 name = "calculator"
-version = "0.1.14"
+version = "0.2.0"
 dependencies = [
  "bevel-core",
  "bevel-winkit",
@@ -80,7 +80,7 @@ dependencies = [
 
 [[package]]
 name = "explorer-web"
-version = "0.1.14"
+version = "0.2.0"
 dependencies = [
  "bevel-core",
  "bevel-winkit",
@@ -109,7 +109,7 @@ dependencies = [
 
 [[package]]
 name = "folders"
-version = "0.1.14"
+version = "0.2.0"
 dependencies = [
  "bevel-core",
  "bevel-winkit",
@@ -118,7 +118,7 @@ dependencies = [
 
 [[package]]
 name = "hearts"
-version = "0.1.14"
+version = "0.2.0"
 dependencies = [
  "bevel-core",
  "bevel-winkit",
@@ -127,7 +127,7 @@ dependencies = [
 
 [[package]]
 name = "mail"
-version = "0.1.14"
+version = "0.2.0"
 dependencies = [
  "bevel-core",
  "bevel-winkit",
@@ -136,7 +136,7 @@ dependencies = [
 
 [[package]]
 name = "minefield"
-version = "0.1.14"
+version = "0.2.0"
 dependencies = [
  "bevel-core",
  "bevel-winkit",
@@ -165,7 +165,7 @@ dependencies = [
 
 [[package]]
 name = "notepad"
-version = "0.1.14"
+version = "0.2.0"
 dependencies = [
  "bevel-core",
  "bevel-winkit",
@@ -174,7 +174,7 @@ dependencies = [
 
 [[package]]
 name = "paint"
-version = "0.1.14"
+version = "0.2.0"
 dependencies = [
  "bevel-core",
  "bevel-winkit",
@@ -196,7 +196,7 @@ dependencies = [
 
 [[package]]
 name = "progman"
-version = "0.1.14"
+version = "0.2.0"
 dependencies = [
  "bevel-core",
  "bevel-winkit",
@@ -205,7 +205,7 @@ dependencies = [
 
 [[package]]
 name = "restore-taskbar"
-version = "0.1.14"
+version = "0.2.0"
 dependencies = [
  "bevel-core",
  "windows-sys",
@@ -219,7 +219,7 @@ checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
 
 [[package]]
 name = "solitaire"
-version = "0.1.14"
+version = "0.2.0"
 dependencies = [
  "bevel-core",
  "bevel-winkit",

@@ -9,7 +9,7 @@ resolver = "3"
 members = ["art", "core", "platform/winkit", "platform/win", "programs/minefield", "programs/help", "programs/solitaire", "programs/hearts", "programs/calculator", "programs/folders", "programs/explorer-web", "programs/paint", "programs/notepad", "programs/mail", "programs/taskbar-restore", "programs/progman"]
 
 [workspace.package]
-version = "0.1.14"
+version = "0.2.0"
 edition = "2024"
 publish = false
 # Bevel95's own code and writing; not the pictures and sounds in art/ (README.md, "License").
