@@ -268,6 +268,16 @@ pub fn find(groups: &[Group], windows: &[u64]) -> Option<usize> {
     groups.iter().position(|g| g.windows.iter().any(|id| windows.contains(id)))
 }
 
+/// The button now (an index into `groups`) for the button painted at place `shown_index` of the
+/// buttons as last painted (`shown`: each painted button's windows, in the painted order). A press
+/// or release acts on what the person saw where it landed: a refresh may have rebuilt the buttons
+/// before the next paint, and the button now at that index may be another program's (an outside
+/// review of 2026-12-12, finding 24). The painted button is found again by its windows; if none
+/// of them is open any more, nothing.
+pub fn shown_target(shown: &[Vec<u64>], groups: &[Group], shown_index: usize) -> Option<usize> {
+    find(groups, shown.get(shown_index)?)
+}
+
 /// How long a button takes to slide into its place, in milliseconds: a neighbour making room
 /// for a dragged button, the dragged one at its release, all of them after Esc. Bevel95's own
 /// (no Windows before 7 dragged task buttons), about a tenth of a second.
@@ -417,6 +427,35 @@ mod tests {
 
     fn labels(groups: &[Group]) -> Vec<&str> {
         groups.iter().map(|g| g.label.as_str()).collect()
+    }
+
+    /// Buttons A, B, C painted; A closes; the refresh rebuilds the buttons (B, C) before the next
+    /// paint; the mouse goes down and comes up on B as painted (its place is still the second);
+    /// then the paint (an outside review of 2026-12-12, finding 24). Press and release act on B,
+    /// never on C, which the second button now is; a press on the place where A is still painted
+    /// does nothing.
+    #[test]
+    fn a_click_acts_on_the_button_painted_where_it_landed() {
+        let mut list = TaskList::new(true);
+        let three = [win(1, "A", "a"), win(2, "B", "b"), win(3, "C", "c")];
+        let painted = list.update(&three, None);
+        let shown: Vec<Vec<u64>> = painted.iter().map(|g| g.windows.clone()).collect();
+        // Refresh: A closed.
+        let now = list.update(&three[1..], None);
+        assert_eq!(labels(&now), ["B", "C"]);
+        // Mouse down on the second painted place (B): the button now holding B.
+        let down = shown_target(&shown, &now, 1);
+        assert_eq!(down.map(|i| now[i].label.as_str()), Some("B"));
+        assert_ne!(now.get(1).map(|g| g.label.as_str()), Some("B"), "the old way, by index, was C");
+        // Mouse up on the same place: the same button, so a click on B.
+        assert_eq!(shown_target(&shown, &now, 1), down);
+        // Where A is still painted: A is gone, nothing.
+        assert_eq!(shown_target(&shown, &now, 0), None);
+        // Past the painted buttons: nothing.
+        assert_eq!(shown_target(&shown, &now, 3), None);
+        // Paint: the painted buttons are the buttons now, each place its own index.
+        let shown: Vec<Vec<u64>> = now.iter().map(|g| g.windows.clone()).collect();
+        assert_eq!((shown_target(&shown, &now, 0), shown_target(&shown, &now, 1)), (Some(0), Some(1)));
     }
 
     /// What a click on a task button does is decided from the window in front at the press; after

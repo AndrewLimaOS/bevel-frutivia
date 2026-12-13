@@ -479,6 +479,9 @@ pub struct App {
     press_front: Option<(Option<u64>, Option<u64>)>,
     /// Where things were last drawn (1× pixels), to find what a click hit.
     layout: Option<BarLayout>,
+    /// The task buttons as last drawn (each one's windows, in `groups`' order then): a click finds
+    /// the button drawn where it landed among the buttons now (`tasks::shown_target`).
+    shown_tasks: Vec<Vec<u64>>,
     /// The task button the left mouse button went down on, and whether the pointer is
     /// still over it (then it is drawn pushed in, as in Windows 95).
     pressed: Option<usize>,
@@ -1226,6 +1229,7 @@ pub fn run() -> u32 {
             menu_scroll: HashMap::new(),
             press_front: None,
             layout: None,
+            shown_tasks: Vec::new(),
             pressed: None,
             pressed_inside: false,
             pressed_closed_list: false,
@@ -2049,12 +2053,19 @@ fn refresh(bar: HWND) {
 }
 
 /// The task button under a point in the bar window (screen pixels from its corner), as an
-/// index into `App::groups`.
+/// index into `App::groups`: the button drawn there, found again by its windows (a refresh may
+/// have rebuilt the buttons since the last paint); None if its windows are all gone.
 fn task_at(x: i32, y: i32) -> Option<usize> {
+    task_hit(x, y).map(|(now, _)| now)
+}
+
+/// `task_at`'s button, and its place among the buttons as drawn (for its rectangle in `layout`).
+fn task_hit(x: i32, y: i32) -> Option<(usize, usize)> {
     with_app(|app| {
         let layout = app.layout.as_ref()?;
         let i = layout.tasks.iter().position(|r| r.contains(app.bar_scale().old(x), app.bar_scale().old(y)))?;
-        Some(layout.first_task + i)
+        let shown = layout.first_task + i;
+        Some((tasks::shown_target(&app.shown_tasks, &app.groups, shown)?, shown))
     })
     .flatten()
 }
@@ -2155,8 +2166,13 @@ fn set_pointer(bar: HWND, now: Option<bevel_core::paint::PointerPart>) {
 /// The running program's button the pointer rests on, for its previews (`preview.rs`): none while
 /// the button is held or dragged, or a menu or a Jump List is open (Windows 7 shows none then).
 pub fn resting_task() -> Option<usize> {
+    // The part under the pointer is a place among the buttons as drawn: the button drawn there,
+    // found again among the buttons now (`tasks::shown_target`; an outside review of 2026-12-12,
+    // finding 24).
     with_app(|app| match app.pointer {
-        Some(bevel_core::paint::PointerPart::Task(t)) if !app.pointer_down && !app.seven_dragging() && app.menus.is_empty() => Some(t),
+        Some(bevel_core::paint::PointerPart::Task(t)) if !app.pointer_down && !app.seven_dragging() && app.menus.is_empty() => {
+            tasks::shown_target(&app.shown_tasks, &app.groups, t)
+        }
         _ => None,
     })
     .flatten()
@@ -4986,6 +5002,7 @@ fn paint_bar(bar: HWND) {
         let look = app.band_look();
         app.ql.shown(look, layout.quick.as_ref());
         app.seven_drawn = if app.bar_style == theme::BarStyle::Seven { seven_row(app, &layout) } else { Vec::new() };
+        app.shown_tasks = app.groups.iter().map(|g| g.windows.clone()).collect();
         app.layout = Some(layout);
         (rects, well, moved.then_some(app.placed))
     });
@@ -6282,7 +6299,7 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
                 }
                 return 0;
             }
-            if let Some(index) = task_at(x, y) {
+            if let Some((index, shown)) = task_hit(x, y) {
                 with_app(|app| {
                     app.pressed = Some(index);
                     app.pressed_inside = true;
@@ -6295,7 +6312,7 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
                     let windows = app.groups.get(index).map(|g| g.windows.clone()).unwrap_or_default();
                     // Where on the button it was pressed: that point stays under the pointer
                     // if it is dragged.
-                    let left = app.layout.as_ref().and_then(|l| l.tasks.get(index.checked_sub(l.first_task)?)).map_or(0, |r| r.x);
+                    let left = app.layout.as_ref().and_then(|l| l.tasks.get(shown.checked_sub(l.first_task)?)).map_or(0, |r| r.x);
                     let grab = app.bar_scale().old(x) - left;
                     app.press = Some(ButtonPress::new(windows, x, app.task_list.order().to_vec(), grab));
                     app.press_front = Some((seen, front_now));
