@@ -768,14 +768,26 @@ pub fn would_empty() -> Option<Vec<BinItem>> {
 /// own and never empty this PC's.
 pub fn empty_with(roots: &[String], mut empty: impl FnMut(&str) -> HRESULT) -> HRESULT {
     let mut answer = 0;
+    let mut failed = 0;
     for root in roots {
         let hr = empty(root);
+        if hr < 0 {
+            failed += 1;
+        }
         if answer >= 0 {
             answer = hr;
         }
     }
-    log(&format!("Empty Recycle Bin: {} drive(s)' Recycle Bin emptied, 0x{answer:08X}", roots.len()));
+    log(&emptied_line(roots.len() - failed, failed, answer));
     answer
+}
+
+/// The log's line after Empty Recycle Bin: only the drives whose emptying Windows answered with a
+/// success are counted as emptied, and the failures are counted apart (numbers only; the sixth round
+/// of the repairs after the outside review of 2026-12-12, item 3: every drive asked was counted as
+/// emptied).
+fn emptied_line(emptied: usize, failed: usize, answer: HRESULT) -> String {
+    format!("Empty Recycle Bin: {emptied} drive(s)' Recycle Bin emptied, {failed} failed, 0x{answer:08X}")
 }
 
 /// The folder whose Recycle Bin holds an item, from its parsing name: the name up to
@@ -1420,6 +1432,16 @@ mod tests {
         });
         assert_eq!(called, ["C:\\", "D:\\"]);
         assert_eq!(hr, 0x8007_0005_u32 as HRESULT, "the first failure is the answer");
+        // The log's line (the test's scratch log, read back) counts only the drives that succeeded,
+        // and the failures apart.
+        let log_file = crate::log::data_dir().join("bevel95.log");
+        let before = std::fs::read_to_string(&log_file).unwrap_or_default().len();
+        let failing = 0x8000_4005_u32 as HRESULT;
+        let roots = ["C:\\", "D:\\", "E:\\"].map(String::from);
+        assert_eq!(empty_with(&roots, |r| if r == "D:\\" { 0 } else { failing }), failing);
+        let text = std::fs::read_to_string(&log_file).unwrap_or_default();
+        let added = text.get(before..).unwrap_or("");
+        assert!(added.contains("Empty Recycle Bin: 1 drive(s)' Recycle Bin emptied, 2 failed, 0x80004005"), "{added:?}");
         let mut none = 0;
         assert_eq!(empty_with(&[], |_| { none += 1; 0 }), 0);
         assert_eq!(none, 0, "no drive named: nothing emptied");

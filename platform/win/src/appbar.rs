@@ -18,7 +18,7 @@
 //! owed) keeps a look's 200 ms (`LOOK_WAITS`; the sixth round, item 1). A thread silent for 5 s is
 //! counted as hung by Windows, so after one proof run out the next ones return at once.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use bevel_core::taskbar_record::{LOOK_WAITS, RESTORE_WAITS, Waits};
 use windows_sys::Win32::Foundation::{HWND, RECT};
@@ -30,19 +30,56 @@ fn data(hwnd: HWND) -> APPBARDATA {
     APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, hWnd: hwnd, ..Default::default() }
 }
 
-/// A call skipped because the first taskbar window did not answer is still to be made.
-static OWED: AtomicBool = AtomicBool::new(false);
+/// What a call skipped for want of an answer left to do (the sixth round, item 3: one flag served
+/// both, and a later call that succeeded never cleared it). The latest wish wins: the strip given
+/// back (sent) leaves nothing owed, also a reservation (the bar no longer wants one); a reservation
+/// made whole (registered, then placed) leaves nothing owed, also a strip to give back (the bar wants
+/// it again).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Owed {
+    Nothing,
+    /// ABM_NEW, ABM_QUERYPOS or ABM_SETPOS skipped: the reservation is to be asked again.
+    Reservation,
+    /// ABM_REMOVE skipped: the strip is to be given back.
+    GiveBack,
+}
+
+static OWED: AtomicU8 = AtomicU8::new(0);
+/// ABM_NEW went out since the last ABM_REMOVE (a skipped ABM_NEW makes it unknown: false), so that a
+/// placing alone does not count as a whole reservation.
+static REGISTERED: AtomicBool = AtomicBool::new(false);
 /// The skip was logged in this run (once).
 static SKIP_SAID: AtomicBool = AtomicBool::new(false);
 
-/// Whether a call skipped for want of an answer is still to be made (`bar::settle_owed`).
-pub fn owed() -> bool {
-    OWED.load(Ordering::SeqCst)
+fn set_owed(owed: Owed) {
+    OWED.store(owed as u8, Ordering::SeqCst);
 }
 
-/// The owed call is being made again now (by the caller, which calls this module again).
-pub fn clear_owed() {
-    OWED.store(false, Ordering::SeqCst);
+/// What is owed now (`bar::settle_owed`).
+pub fn owed_now() -> Owed {
+    match OWED.load(Ordering::SeqCst) {
+        1 => Owed::Reservation,
+        2 => Owed::GiveBack,
+        _ => Owed::Nothing,
+    }
+}
+
+/// Whether a call skipped for want of an answer is still to be made (`bar::settle_owed`).
+pub fn owed() -> bool {
+    owed_now() != Owed::Nothing
+}
+
+/// The tests start from nothing owed and nothing registered.
+#[cfg(test)]
+fn clear_owed() {
+    REGISTERED.store(false, Ordering::SeqCst);
+    set_owed(Owed::Nothing);
+}
+
+/// The strip went back (ABM_REMOVE sent): nothing is owed, no registration is known.
+fn given_back() {
+    REGISTERED.store(false, Ordering::SeqCst);
+    set_owed(Owed::Nothing);
 }
 
 /// What this module asks of Windows: the probe and the call (the tests put their own in place).
@@ -65,15 +102,16 @@ thread_local! {
     static SHELL: std::cell::Cell<Shell> = const { std::cell::Cell::new(Shell { answers: windows_answers, send: windows_send }) };
 }
 
-/// `message` sent only right after the first taskbar window answered; None (and owed, unless
-/// `owes` is false) when it did not. An owed call is proven with the restore's waits, a move's with
-/// a look's (see the top of this file).
-fn send(message: u32, abd: &mut APPBARDATA, what: &str, owes: bool) -> Option<usize> {
+/// `message` sent only right after the first taskbar window answered; None (and `owes` owed, when
+/// given) when it did not. An owed call is proven with the restore's waits, a move's with a look's
+/// (see the top of this file).
+fn send(message: u32, abd: &mut APPBARDATA, what: &str, owes: Option<Owed>) -> Option<usize> {
     let shell = SHELL.with(std::cell::Cell::get);
-    if !(shell.answers)(if owes { RESTORE_WAITS } else { LOOK_WAITS }) {
-        if owes {
-            OWED.store(true, Ordering::SeqCst);
+    if !(shell.answers)(if owes.is_some() { RESTORE_WAITS } else { LOOK_WAITS }) {
+        if let Some(owed) = owes {
+            set_owed(owed);
         }
+        let owes = owes.is_some();
         // True on every path that comes here: an owed call is asked again by the bar's tick while it
         // runs (`bar::settle_owed`); the give-back paths at the end never come here (`remove_proven`).
         if !SKIP_SAID.swap(true, Ordering::SeqCst) {
@@ -90,7 +128,17 @@ fn send(message: u32, abd: &mut APPBARDATA, what: &str, owes: bool) -> Option<us
 pub fn register(hwnd: HWND, callback: u32) -> bool {
     let mut abd = data(hwnd);
     abd.uCallbackMessage = callback;
-    send(ABM_NEW, &mut abd, "the bar's reservation", true).is_some_and(|r| r != 0)
+    let Some(answer) = send(ABM_NEW, &mut abd, "the bar's reservation", Some(Owed::Reservation)) else {
+        REGISTERED.store(false, Ordering::SeqCst);
+        return false;
+    };
+    // Registered (FALSE: it already was). A strip owed back is not wanted any more; an owed
+    // reservation stays owed until the placing goes out.
+    REGISTERED.store(true, Ordering::SeqCst);
+    if owed_now() == Owed::GiveBack {
+        set_owed(Owed::Nothing);
+    }
+    answer != 0
 }
 
 /// Gives the reserved space back: true when it was asked of Windows (harmless if `hwnd` is not
@@ -98,7 +146,11 @@ pub fn register(hwnd: HWND, callback: u32) -> bool {
 /// when the first taskbar window did not answer (then owed).
 pub fn remove(hwnd: HWND) -> bool {
     let mut abd = data(hwnd);
-    send(ABM_REMOVE, &mut abd, "giving the bar's strip back", true).is_some()
+    let sent = send(ABM_REMOVE, &mut abd, "giving the bar's strip back", Some(Owed::GiveBack)).is_some();
+    if sent {
+        given_back();
+    }
+    sent
 }
 
 /// Gives the reserved space back right after the CALLER proved the first taskbar window answers (the
@@ -110,6 +162,7 @@ pub fn remove_proven(hwnd: HWND) {
     let mut abd = data(hwnd);
     let shell = SHELL.with(std::cell::Cell::get);
     let _ = (shell.send)(ABM_REMOVE, &mut abd);
+    given_back();
 }
 
 /// Reserves a strip `height` pixels tall along the bottom of `monitor` and returns where the
@@ -124,9 +177,12 @@ pub fn place(hwnd: HWND, monitor: RECT, height: i32) -> RECT {
     let edges = bevel_core::start_failure::Edges { left: monitor.left, top: monitor.top, right: monitor.right, bottom: monitor.bottom };
     let s = bevel_core::bar_place::strip(edges, height);
     abd.rc = RECT { left: s.left, top: s.top, right: s.right, bottom: s.bottom };
-    let Some(queried) = send(ABM_QUERYPOS, &mut abd, "the bar's reservation", true) else { return abd.rc };
+    let Some(queried) = send(ABM_QUERYPOS, &mut abd, "the bar's reservation", Some(Owed::Reservation)) else { return abd.rc };
     abd.rc.top = abd.rc.bottom - height;
-    let Some(set) = send(ABM_SETPOS, &mut abd, "the bar's reservation", true) else { return abd.rc };
+    let Some(set) = send(ABM_SETPOS, &mut abd, "the bar's reservation", Some(Owed::Reservation)) else { return abd.rc };
+    // Both went out: the reservation is whole when the bar is registered; else (its ABM_NEW skipped)
+    // it is still owed.
+    set_owed(if REGISTERED.load(Ordering::SeqCst) { Owed::Nothing } else { Owed::Reservation });
     // Windows always answers TRUE to both; 0 comes back only when the call never reached Explorer
     // (Bevel95's stand-in passes it on with a time limit). Said once per run: the look at the work
     // area puts it right.
@@ -147,7 +203,7 @@ static SAID: AtomicBool = AtomicBool::new(false);
 /// skipped: the next move tells it again, and the look at the work area follows the strip.
 pub fn window_pos_changed(hwnd: HWND) {
     let mut abd = data(hwnd);
-    let _ = send(ABM_WINDOWPOSCHANGED, &mut abd, "the bar's move", false);
+    let _ = send(ABM_WINDOWPOSCHANGED, &mut abd, "the bar's move", None);
 }
 
 #[cfg(test)]
@@ -241,6 +297,68 @@ mod tests {
         assert!(WAITS.with(|w| w.borrow().is_empty()), "no probe asked");
         assert!(!owed());
         ANSWERS.with(|a| a.set(true));
+        SHELL.with(|s| s.set(Shell { answers: windows_answers, send: windows_send }));
+    }
+
+    /// The sixth round, item 3: what is owed is the reservation or the strip given back, apart, and
+    /// a later call that goes out clears it: the latest wish wins. A reservation is whole only when
+    /// the bar is registered and the placing went out; a move's skip changes nothing.
+    #[test]
+    fn what_is_owed_is_told_apart_and_cleared_by_the_call_that_goes_out() {
+        let _turn = turn();
+        SHELL.with(|s| s.set(Shell { answers: fake_answers, send: fake_send }));
+        let bar = std::ptr::dangling_mut::<std::ffi::c_void>();
+        let monitor = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        let answering = |yes: bool| ANSWERS.with(|a| a.set(yes));
+        clear_owed();
+
+        // The registration skipped: the reservation owed; registered later, still owed until placed.
+        answering(false);
+        register(bar, 0x8000);
+        assert_eq!(owed_now(), Owed::Reservation);
+        answering(true);
+        register(bar, 0x8000);
+        assert_eq!(owed_now(), Owed::Reservation, "registered, not yet placed");
+        let _ = place(bar, monitor, 30);
+        assert_eq!(owed_now(), Owed::Nothing, "the reservation whole");
+
+        // The placing skipped after a registration: owed; then the strip given back: nothing owed
+        // (the bar no longer wants a reservation).
+        answering(false);
+        let _ = place(bar, monitor, 30);
+        assert_eq!(owed_now(), Owed::Reservation);
+        window_pos_changed(bar);
+        assert_eq!(owed_now(), Owed::Reservation, "a move's skip changes nothing");
+        answering(true);
+        assert!(remove(bar));
+        assert_eq!(owed_now(), Owed::Nothing);
+
+        // The strip given back skipped: owed back; asked again and sent: cleared.
+        answering(false);
+        assert!(!remove(bar));
+        assert_eq!(owed_now(), Owed::GiveBack);
+        answering(true);
+        assert!(remove(bar));
+        assert_eq!(owed_now(), Owed::Nothing);
+
+        // Owed back, then the bar reserves again (the way back from Windows' taskbar): the
+        // registration clears it.
+        answering(false);
+        remove(bar);
+        assert_eq!(owed_now(), Owed::GiveBack);
+        answering(true);
+        register(bar, 0x8000);
+        assert_eq!(owed_now(), Owed::Nothing);
+
+        // A placing that goes out without the bar registered (its ABM_NEW skipped, the strip given
+        // back since): still owed. remove_proven clears as remove does.
+        assert!(remove(bar));
+        let _ = place(bar, monitor, 30);
+        assert_eq!(owed_now(), Owed::Reservation, "placed, never registered");
+        remove_proven(bar);
+        assert_eq!(owed_now(), Owed::Nothing);
+        let _ = sent();
+        let _ = WAITS.with(|w| std::mem::take(&mut *w.borrow_mut()));
         SHELL.with(|s| s.set(Shell { answers: windows_answers, send: windows_send }));
     }
 

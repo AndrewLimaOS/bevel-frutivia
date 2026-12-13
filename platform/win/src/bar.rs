@@ -3763,8 +3763,9 @@ fn settle_owed(bar: HWND, ours: bool) {
         owed,
         ours,
         explorer::first_window_answers_soon,
+        // What is owed is cleared by the call that goes out (`appbar::Owed`: the latest wish wins), not
+        // beforehand (the sixth round, item 3).
         || {
-            appbar::clear_owed();
             // A reservation goes to Explorer itself, the stand-in down around it, as leaving 3.1
             // does (the sixth round, item 1: through the stand-in it may never take); a bar that
             // reserves nothing (its Auto hide, 3.1) only gives the strip back.
@@ -3779,10 +3780,7 @@ fn settle_owed(bar: HWND, ours: bool) {
                 !appbar::owed()
             }
         },
-        || {
-            appbar::clear_owed();
-            appbar::remove(bar)
-        },
+        || appbar::remove(bar),
         explorer::restore,
     );
     if owed.any() && !after.any() {
