@@ -137,14 +137,49 @@ pub fn keep(hwnd: HWND) {
     kept.push(hwnd as usize);
 }
 
+/// What the pointer coming to rest on `t` does, given what waits for its timer (`pending`), what was
+/// asked of the glass's thread (`asked`) and what shows (`shown`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Rest {
+    /// Already waited for or asked: nothing new.
+    Nothing,
+    /// It shows already: what was waited for or asked since (another target) is no longer wanted
+    /// (an outside review of 2026-12-12, finding 33: B asked while A showed, then back on A, and B's
+    /// picture arrived and was shown).
+    KeepShown,
+    /// Another shows: asked at once.
+    AskNow,
+    /// Nothing shows: after the wait.
+    Wait,
+}
+
+fn on_rest(pending: Option<Target>, asked: Option<Target>, shown: Option<Target>, t: Target) -> Rest {
+    if shown == Some(t) {
+        return if pending.is_some() || asked.is_some() { Rest::KeepShown } else { Rest::Nothing };
+    }
+    if pending == Some(t) || asked == Some(t) {
+        return Rest::Nothing;
+    }
+    if shown.is_some() { Rest::AskNow } else { Rest::Wait }
+}
+
 /// The pointer rests on `t` from now: its peek after the wait, at once while another shows.
 pub fn rest(t: Target) {
-    let peeking = STATE.with_borrow_mut(|s| {
-        if s.pending == Some(t) || s.asked.is_some_and(|a| a.1 == t) || s.shown == Some(t) {
-            return None;
+    let peeking = STATE.with_borrow_mut(|s| match on_rest(s.pending, s.asked.map(|a| a.1), s.shown, t) {
+        Rest::Nothing => None,
+        // Back on the one shown: whatever was waited for or asked since is no longer wanted.
+        Rest::KeepShown => {
+            stop(s);
+            None
         }
-        stop(s);
-        Some(s.shown.is_some())
+        Rest::AskNow => {
+            stop(s);
+            Some(true)
+        }
+        Rest::Wait => {
+            stop(s);
+            Some(false)
+        }
     });
     match peeking {
         Some(true) => ask(t),
@@ -534,4 +569,24 @@ pub fn fade_step() {
 /// Our window `hwnd` left shown as one see-through pixel: nothing to see or catch the pointer.
 fn clear(hwnd: HWND) {
     crate::layered::present(hwnd, Rect::new(0, 0, 1, 1), &bevel_core::fb::Framebuffer::new(1, 1, 0xFF00_0000), &[0]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An outside review of 2026-12-12, finding 33, in the order of the events: A shows; the pointer
+    /// rests on B (asked at once); back on A before B's picture arrives. The return to A cancels B's
+    /// read (`KeepShown`: `rest` stops what was asked, so `arrived` drops B's picture, whose number is
+    /// no longer the one asked); the old rule did nothing there and B's picture was shown.
+    #[test]
+    fn back_on_the_peek_shown_cancels_the_one_asked_since() {
+        let (a, b) = (Target::Window(1 as HWND), Target::Window(2 as HWND));
+        assert_eq!(on_rest(None, None, Some(a), b), Rest::AskNow, "B while A shows: asked at once");
+        assert_eq!(on_rest(None, Some(b), Some(a), a), Rest::KeepShown, "back on A: B no longer wanted");
+        assert_eq!(on_rest(Some(b), None, Some(a), a), Rest::KeepShown, "also while B only waited");
+        assert_eq!(on_rest(None, None, Some(a), a), Rest::Nothing, "A alone: nothing to do");
+        assert_eq!(on_rest(None, Some(b), Some(a), b), Rest::Nothing, "B already asked");
+        assert_eq!(on_rest(None, None, None, Target::Desktop), Rest::Wait, "nothing shows: after the wait");
+    }
 }
