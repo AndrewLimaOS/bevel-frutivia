@@ -704,24 +704,18 @@ pub fn parse(text: &str) -> (Config, Vec<String>) {
 }
 
 /// `text` with its `key` line set to `value` (added if missing); every other line,
-/// comments included, is kept as it was.
+/// comments included, is kept as it was. With the key on several lines, the LAST one is set: it is
+/// the one `parse` goes by (an outside review of 2026-12-12, finding 40: the first was set, and the
+/// setting came back at the next start).
 pub fn with_setting(text: &str, key: &str, value: &str) -> String {
-    let mut found = false;
-    let mut lines: Vec<String> = text
-        .lines()
-        .map(|line| {
-            let setting = line.split('#').next().unwrap_or("");
-            let is_key = setting.split_once('=').is_some_and(|(k, _)| k.trim().eq_ignore_ascii_case(key));
-            if is_key && !found {
-                found = true;
-                format!("{key} = {value}")
-            } else {
-                line.to_string()
-            }
-        })
-        .collect();
-    if !found {
-        lines.push(format!("{key} = {value}"));
+    let is_key = |line: &str| {
+        let setting = line.split('#').next().unwrap_or("");
+        setting.split_once('=').is_some_and(|(k, _)| k.trim().eq_ignore_ascii_case(key))
+    };
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    match lines.iter().rposition(|line| is_key(line)) {
+        Some(last) => lines[last] = format!("{key} = {value}"),
+        None => lines.push(format!("{key} = {value}")),
     }
     lines.join("\n") + "\n"
 }
@@ -742,6 +736,21 @@ pub fn without_setting(text: &str, key: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An outside review of 2026-12-12, finding 40: a settings.txt with a setting on two lines (the
+    /// last one counts) gets the change where it counts; comments and other settings stay.
+    #[test]
+    fn a_setting_on_two_lines_is_changed_where_it_counts() {
+        let text = "# Bevel95's settings\nera = win95\nauto_hide = no # mine\nscale = 2\nera = win98\n# the end\n";
+        assert_eq!(parse(text).0.era, Era::Win98, "the last line counts");
+        let changed = with_setting(text, "era", "win2000");
+        assert_eq!(parse(&changed).0.era, Era::Win2000, "and is the one changed");
+        assert_eq!(changed, "# Bevel95's settings\nera = win95\nauto_hide = no # mine\nscale = 2\nera = win2000\n# the end\n");
+        let once = with_setting("era = win95\n", "era", "win98");
+        assert_eq!(once, "era = win98\n");
+        let added = with_setting("# only a comment\n", "era", "win98");
+        assert_eq!(added, "# only a comment\nera = win98\n");
+    }
 
     #[test]
     fn a_setting_can_be_made_absent_again() {
