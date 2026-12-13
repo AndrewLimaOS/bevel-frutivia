@@ -288,17 +288,20 @@ fn waiting_lists(open: &[Open], running: &[usize], asked: &HashSet<usize>) -> (V
 /// unowned window of Bevel95's own class not asked before (`asked`). A minimized one is restored
 /// first, so the question it may ask is seen, and the program may come to the front with it.
 fn ask_to_close(pid: u32, asked: &mut HashSet<usize>) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, PostMessageW, SW_RESTORE, ShowWindow, WM_CLOSE};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, PostMessageW, SW_RESTORE, ShowWindowAsync, WM_CLOSE};
     for w in windows_of(pid) {
         if !w.ours || !w.enabled || w.owned || asked.contains(&(w.hwnd as usize)) {
             continue;
         }
         asked.insert(w.hwnd as usize);
         // SAFETY: a window of another process: restoring it and posting it WM_CLOSE are what its
-        // own title bar would do; a window gone meanwhile makes the calls fail harmlessly.
+        // own title bar would do; a window gone meanwhile makes the calls fail harmlessly. The
+        // restore is posted (ShowWindowAsync), so a program whose thread waits on something (a
+        // network drive that is away) cannot hold Setup's window and its waiting (an outside
+        // review of 2026-12-12, finding 7: ShowWindow waited for that program's answer).
         unsafe {
             if w.iconic {
-                ShowWindow(w.hwnd, SW_RESTORE);
+                ShowWindowAsync(w.hwnd, SW_RESTORE);
             }
             AllowSetForegroundWindow(pid);
             if PostMessageW(w.hwnd, WM_CLOSE, 0, 0) == 0 {
@@ -524,6 +527,18 @@ fn end(p: &Open) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Nothing Setup does to another program's windows waits for that program's answer: they are
+    /// read, and restored and asked to close by posted calls (an outside review of 2026-12-12,
+    /// finding 7: a synchronous ShowWindow on a minimized program that waited on a drive held Setup).
+    #[test]
+    fn setup_never_waits_on_another_programs_window() {
+        let text = include_str!("setup_close.rs");
+        let code = text.split("#[cfg(test)]").next().unwrap();
+        for waits in ["ShowWindow(", "SendMessageW(", "SetWindowPos("] {
+            assert!(!code.contains(waits), "{waits} waits on the other program");
+        }
+    }
 
     /// The copy's programs are found by their full program path: a stand-in "calculator.exe" (a copy
     /// of Windows' own where.exe, which waits for nothing: ping) running from the copy's programs
