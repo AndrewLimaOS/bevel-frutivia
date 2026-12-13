@@ -57,6 +57,48 @@ pub const AUTOHIDE: u32 = 1;
 /// How many times the setting is asked for and read back before a restore gives up.
 pub const TRIES: usize = 3;
 
+/// The first "Shell_TrayWnd" as Windows finds it (`FindWindowExW(null, null, "Shell_TrayWnd", null)`,
+/// no window skipped): the window every SHAppBarMessage is sent to, without a time limit. It can be
+/// Explorer's taskbar, a Bevel95 stand-in (this bar's own, or that of a hung bar left alive for its
+/// file job), or another program's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum First {
+    /// No such window: SHAppBarMessage finds nothing to wait on.
+    Nothing,
+    /// A window: one of Bevel95's stand-ins (`STAND_IN_MARK`) or not, and counted as hung by Windows
+    /// (IsHungAppWindow: no message taken for 5 s) or not.
+    Window { stand_in: bool, hung: bool },
+}
+
+/// How long the first "Shell_TrayWnd" is given to answer a WM_NULL (SendMessageTimeoutW with
+/// SMTO_ABORTIFHUNG) before anything that waits on it is asked: `stand_in` for a Bevel95 stand-in,
+/// `other` for Explorer's (or another program's) taskbar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Waits {
+    pub stand_in: Duration,
+    pub other: Duration,
+}
+
+/// Before a restore's or a hide's calls.
+pub const RESTORE_WAITS: Waits = Waits { stand_in: Duration::from_secs(1), other: Duration::from_secs(1) };
+/// Before a look at the setting (the outcome's check after a restore, the bar's look at its strip):
+/// a look may be repeated, so each waits little.
+pub const LOOK_WAITS: Waits = Waits { stand_in: Duration::from_millis(200), other: Duration::from_millis(200) };
+
+/// Whether the first "Shell_TrayWnd" `first` answers now, so that a call which waits on it without a
+/// limit may follow (a review of round 2 of the repairs after an outside review of 2026-12-12: the
+/// probe had asked the first window that is NOT a stand-in, so a hung bar's stand-in, the very window
+/// SHAppBarMessage talks to, was never asked). No window: yes, nothing to wait on. Counted as hung by
+/// Windows: no, and nothing is sent. Otherwise `ask` sends WM_NULL with the wait for its kind and says
+/// whether it was answered in time.
+pub fn first_answers_by(first: First, waits: Waits, ask: impl FnOnce(Duration) -> bool) -> bool {
+    match first {
+        First::Nothing => true,
+        First::Window { hung: true, .. } => false,
+        First::Window { stand_in, hung: false } => ask(if stand_in { waits.stand_in } else { waits.other }),
+    }
+}
+
 /// A place where a record can be.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Place {
@@ -238,10 +280,11 @@ pub trait Taskbar {
     }
     /// Sets them (ABM_SETSTATE, the documented call).
     fn set_state(&self, state: u32);
-    /// The first "Shell_TrayWnd" (the one SHAppBarMessage sends to, without a time limit) answers
-    /// a message within a short limit. A bar left alive by `--restore` for its file job may be hung,
-    /// its stand-in with it: then no call that waits on that window is made, and the record stays
-    /// for the next start. By default yes.
+    /// The first "Shell_TrayWnd" (the one SHAppBarMessage sends to, without a time limit), found as
+    /// Windows finds it with no window skipped, answers now (`first_answers_by`). A bar left alive by
+    /// `--restore` for its file job may be hung, its stand-in with it: then no call that waits on
+    /// that window is made, and the record stays for a later restore. `restore_with` asks this right
+    /// before EVERY `state`, `state_known` and `set_state`. By default yes.
     fn first_answers(&self) -> bool {
         true
     }
@@ -303,11 +346,17 @@ pub fn restore_with(taskbar: &dyn Taskbar, places: &Places, log: &dyn Fn(&str)) 
     }
     // A first "Shell_TrayWnd" that does not answer (a hung bar's stand-in): every SHAppBarMessage
     // would wait on it for ever, so nothing is asked of it; Windows' taskbar windows are shown all
-    // the same (by the caller, posted), and the record stays for a later restore to settle.
-    if !taskbar.first_answers() {
-        log("restore: the first taskbar window (a bar's notification area that does not answer) was not asked; \
+    // the same (by the caller, posted), and the record stays for a later restore to settle. Asked
+    // again right before EVERY call below that waits on that window (`answers`): the window
+    // SHAppBarMessage reaches is always one just proven to answer.
+    let answers = || taskbar.first_answers();
+    let unanswered = |autohide: bool| {
+        log("restore: the first taskbar window (a notification area or taskbar that does not answer) was not asked; \
              the record of the auto-hide setting stays until a restore reaches Windows' taskbar itself");
-        return Restored::Kept { why: Kept::StandIn, autohide: original.is_some_and(|o| o & AUTOHIDE != 0) };
+        Restored::Kept { why: Kept::StandIn, autohide }
+    };
+    if !answers() {
+        return unanswered(original.is_some_and(|o| o & AUTOHIDE != 0));
     }
     // The original, or when it cannot be understood auto-hide off (Windows' default; the other
     // bits as they are). The taskbar is asked for its bits only then: at the session's end every
@@ -315,6 +364,9 @@ pub fn restore_with(taskbar: &dyn Taskbar, places: &Places, log: &dyn Fn(&str)) 
     let wanted = wanted(original, || taskbar.state());
     let autohide = wanted & AUTOHIDE != 0;
     if taskbar.stand_in_in_the_way() {
+        if !answers() {
+            return unanswered(autohide);
+        }
         taskbar.set_state(wanted);
         log(&format!(
             "restore: asked for the Windows taskbar's original state ({wanted}) through Bevel95's own notification area; \
@@ -322,13 +374,23 @@ pub fn restore_with(taskbar: &dyn Taskbar, places: &Places, log: &dyn Fn(&str)) 
         ));
         return Restored::Kept { why: Kept::StandIn, autohide };
     }
-    let took = (0..TRIES).any(|i| {
+    let mut took = false;
+    for i in 0..TRIES {
         if i > 0 {
             taskbar.pause();
         }
+        if !answers() {
+            return unanswered(autohide);
+        }
         taskbar.set_state(wanted);
-        taskbar.state() & AUTOHIDE == wanted & AUTOHIDE
-    });
+        if !answers() {
+            return unanswered(autohide);
+        }
+        if taskbar.state() & AUTOHIDE == wanted & AUTOHIDE {
+            took = true;
+            break;
+        }
+    }
     if !took {
         log(&format!("restore: Windows' taskbar did not take its original state ({wanted}) after {TRIES} tries; the record stays"));
         return Restored::Kept { why: Kept::NotTaken, autohide };
@@ -397,5 +459,126 @@ mod tests {
         assert_eq!(p.list[1], Place { path: Path::new("D:\\Tools\\Bevel95").join(STATE_FILE), shared: false });
         assert_eq!(p.note, Some(Path::new("D:\\Tools\\Bevel95").join(USED_NOTE)));
         assert!(!p.known);
+    }
+
+    /// A review of round 2 of the repairs after an outside review of 2026-12-12: the rule for the
+    /// first "Shell_TrayWnd" (no window skipped). None: nothing asked, yes. Hung by Windows' count:
+    /// no, nothing sent (a stand-in or not). Otherwise asked, with the wait of its kind.
+    #[test]
+    fn the_first_window_is_asked_with_the_wait_of_its_kind_and_a_hung_one_never() {
+        let waits = Waits { stand_in: Duration::from_millis(100), other: Duration::from_millis(900) };
+        let never = |_: Duration| -> bool { panic!("nothing is sent") };
+        assert!(first_answers_by(First::Nothing, waits, never));
+        for stand_in in [false, true] {
+            assert!(!first_answers_by(First::Window { stand_in, hung: true }, waits, never), "hung: not asked");
+        }
+        let asked = std::cell::Cell::new(None);
+        let ask = |answer: bool| {
+            let asked = &asked;
+            move |d: Duration| {
+                asked.set(Some(d));
+                answer
+            }
+        };
+        assert!(first_answers_by(First::Window { stand_in: true, hung: false }, waits, ask(true)));
+        assert_eq!(asked.get(), Some(waits.stand_in));
+        assert!(!first_answers_by(First::Window { stand_in: false, hung: false }, waits, ask(false)));
+        assert_eq!(asked.get(), Some(waits.other));
+        assert!(LOOK_WAITS.stand_in <= RESTORE_WAITS.stand_in && LOOK_WAITS.other <= RESTORE_WAITS.other);
+    }
+
+    /// A taskbar that counts its proofs: every call that waits on the first window must come right
+    /// after a `first_answers` that said yes (the review of round 2), and `answers_for` says how many
+    /// proofs say yes before the window stops answering.
+    struct Proving {
+        answers_for: usize,
+        proofs: std::cell::Cell<usize>,
+        proven: std::cell::Cell<bool>,
+        in_the_way: bool,
+        takes: bool,
+        state: std::cell::Cell<u32>,
+        calls: std::cell::Cell<usize>,
+    }
+
+    impl Proving {
+        fn new(state: u32, answers_for: usize) -> Proving {
+            Proving {
+                answers_for,
+                proofs: 0.into(),
+                proven: false.into(),
+                in_the_way: false,
+                takes: true,
+                state: state.into(),
+                calls: 0.into(),
+            }
+        }
+        fn spend(&self) {
+            assert!(self.proven.replace(false), "a call that waits on the first window without a proof right before it");
+            self.calls.set(self.calls.get() + 1);
+        }
+    }
+
+    impl Taskbar for Proving {
+        fn present(&self) -> bool {
+            true
+        }
+        fn stand_in_in_the_way(&self) -> bool {
+            self.in_the_way
+        }
+        fn state(&self) -> u32 {
+            self.spend();
+            self.state.get()
+        }
+        fn set_state(&self, value: u32) {
+            self.spend();
+            if self.takes && !self.in_the_way {
+                self.state.set(value);
+            }
+        }
+        fn first_answers(&self) -> bool {
+            self.proofs.set(self.proofs.get() + 1);
+            let yes = self.proofs.get() <= self.answers_for;
+            self.proven.set(yes);
+            yes
+        }
+    }
+
+    /// Every SHAppBarMessage of a restore comes right after a proof that the first window answers;
+    /// a window that stops answering midway is asked nothing more, and the record stays.
+    #[test]
+    fn every_call_of_a_restore_comes_right_after_a_proof() {
+        let dir = std::env::temp_dir().join(format!("bevel95-core-record-proof-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let places = places_for(None, &dir, true);
+        let record = dir.join(STATE_FILE);
+        // Answers throughout: put back and read back, each call proven.
+        fs::write(&record, "0\n").unwrap();
+        let t = Proving::new(AUTOHIDE, usize::MAX);
+        assert_eq!(restore_with(&t, &places, &|_| {}), Restored::PutBack);
+        assert_eq!((t.state.get(), t.calls.get()), (0, 2), "one set, one read back");
+        assert!(!record.exists());
+        // A record not understood asks the bits first: proven too.
+        fs::write(&record, "x\n").unwrap();
+        let t = Proving::new(AUTOHIDE | 2, usize::MAX);
+        assert_eq!(restore_with(&t, &places, &|_| {}), Restored::PutBack);
+        assert_eq!(t.state.get(), 2);
+        // Stops answering after each number of proofs: never a call without one, the record kept.
+        // (Seven proofs in all when it is never taken: the first, then a set and a read three times.)
+        for n in 0..8 {
+            fs::write(&record, "0\n").unwrap();
+            let t = Proving { takes: false, ..Proving::new(AUTOHIDE, n) };
+            let r = restore_with(&t, &places, &|_| {});
+            assert_eq!(r, Restored::Kept { why: if n >= 7 { Kept::NotTaken } else { Kept::StandIn }, autohide: false }, "{n}");
+            assert!(record.exists(), "{n}");
+        }
+        // Through a stand-in: the one call proven.
+        let t = Proving { in_the_way: true, ..Proving::new(AUTOHIDE, usize::MAX) };
+        assert_eq!(restore_with(&t, &places, &|_| {}), Restored::Kept { why: Kept::StandIn, autohide: false });
+        assert_eq!(t.calls.get(), 1);
+        let t = Proving { in_the_way: true, ..Proving::new(AUTOHIDE, 1) };
+        restore_with(&t, &places, &|_| {});
+        assert_eq!(t.calls.get(), 0, "it stopped answering: nothing asked");
+        fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -26,8 +26,8 @@ use crate::util::wide;
 // core's (`bevel_core::taskbar_record`, 2026-12-06), shared with restore-taskbar.exe, which needs no
 // other file of Bevel95's; the Windows calls stay here.
 use bevel_core::taskbar_record::{
-    HidePlan, Place, Places, Pretend, RECORD_LOCK, RECORD_WAIT, Record, SEEN_FILE, STATE_FILE, find, find_counted, hide_plan,
-    known_original,
+    First, HidePlan, LOOK_WAITS, Place, Places, Pretend, RECORD_LOCK, RECORD_WAIT, RESTORE_WAITS, Record, SEEN_FILE, STATE_FILE, Waits,
+    find, find_counted, first_answers_by, hide_plan, known_original,
 };
 #[cfg(test)]
 use bevel_core::taskbar_record::{RestorePlan, TRIES, USED_NOTE, restore_plan, same_folder, used_note};
@@ -316,10 +316,11 @@ pub fn answers(tray: HWND) -> bool {
 /// and certain: Bevel95's stand-in is the first "Shell_TrayWnd" (so the question goes through its
 /// time-limited `tray::forward`, never straight to Explorer without a limit) and passes it on to
 /// Explorer's own window, and the answer arrived in time (a message not taken reads 0, which would
-/// look like "off"). None otherwise: the rectangle decides (`bar_place::windows_reserves`).
+/// look like "off"). None otherwise: the rectangle decides (`bar_place::windows_reserves`). The
+/// first window (a stand-in, perhaps a hung bar's) is proven to answer right before the question.
 pub fn autohide_now() -> Option<bool> {
     let tray = explorer_tray();
-    if tray.is_null() || !stand_in_first() || main_tray() != tray {
+    if tray.is_null() || !stand_in_first() || main_tray() != tray || !first_answers_of(TRAY_CLASS, LOOK_WAITS) {
         return None;
     }
     let before = crate::tray::not_taken();
@@ -366,15 +367,15 @@ fn hide_with(taskbar: &dyn Taskbar, places: &Places) -> bool {
             // stand-in's passing-on that ran out of time reads 0, "off") is never recorded as known:
             // nothing is recorded or changed this time, and a later hide asks again (an outside
             // review of 2026-12-12, finding 20).
-            let Some(original) = taskbar.state_known() else {
+            // The first taskbar window (the one the question reaches) is proven to answer first: a
+            // hung bar's stand-in is never asked (a review of round 2 of the repairs after an outside
+            // review of 2026-12-12).
+            let known = if taskbar.first_answers() { taskbar.state_known() } else { None };
+            let Some(original) = known else {
                 if !UNKNOWN_LOGGED.swap(true, std::sync::atomic::Ordering::SeqCst) {
                     log("hide: Windows' taskbar's setting could not be read for certain (Explorer did not answer in time); nothing recorded, its auto-hide setting is left alone this time and asked again on the next ticks");
                 }
-                // Asked again by the bar's tick (`ask_again_due`) until an answer is certain.
-                UNKNOWN_TRIES.with(|t| t.set(t.get().saturating_add(1)));
-                if UNKNOWN_TRIES.with(|t| t.get()) == ASK_AGAIN_MOST {
-                    log("hide: Windows' taskbar's setting stayed unknown; it is no longer asked on the tick (its strip may stay reserved until Explorer answers)");
-                }
+                ask_again_later();
                 return false;
             };
             UNKNOWN_TRIES.with(|t| t.set(0));
@@ -408,11 +409,31 @@ fn hide_with(taskbar: &dyn Taskbar, places: &Places) -> bool {
             false
         }
     };
-    if recorded && taskbar.state() & ABS_AUTOHIDE == 0 {
-        taskbar.set_state(ABS_AUTOHIDE);
-        SWITCHED_ON.with(|s| s.set(true));
+    // Each call that waits on the first taskbar window comes right after it answered; one that does
+    // not answer leaves the setting as it is this time, and the tick asks again.
+    if recorded {
+        if !taskbar.first_answers() {
+            ask_again_later();
+        } else if taskbar.state() & ABS_AUTOHIDE != 0 {
+            UNKNOWN_TRIES.with(|t| t.set(0));
+        } else if taskbar.first_answers() {
+            taskbar.set_state(ABS_AUTOHIDE);
+            SWITCHED_ON.with(|s| s.set(true));
+            UNKNOWN_TRIES.with(|t| t.set(0));
+        } else {
+            ask_again_later();
+        }
     }
     recorded
+}
+
+/// The last hide could not finish for an answer it did not get: the bar's tick asks again
+/// (`ask_again_due`), a bounded number of times.
+fn ask_again_later() {
+    UNKNOWN_TRIES.with(|t| t.set(t.get().saturating_add(1)));
+    if UNKNOWN_TRIES.with(|t| t.get()) == ASK_AGAIN_MOST {
+        log("hide: Windows' taskbar's setting stayed unknown; it is no longer asked on the tick (its strip may stay reserved until Explorer answers)");
+    }
 }
 
 /// A start that finds Windows' taskbar NOT set to hide itself (with no record of Bevel95's) removes
@@ -492,31 +513,45 @@ impl Taskbar for Windows {
     fn pause(&self) {
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
-    /// WM_NULL to the first "Shell_TrayWnd" with a limit (a hung window is not waited for at all):
-    /// SHAppBarMessage would wait on it without one.
+    /// The REAL first "Shell_TrayWnd", as SHAppBarMessage finds it (no stand-in skipped), answers
+    /// now (`first_answers_of`).
     fn first_answers(&self) -> bool {
-        let tray = main_tray();
-        if tray.is_null() {
-            return true;
-        }
-        let mut result = 0usize;
-        // SAFETY: a plain message with a time limit; any handle is accepted.
-        unsafe {
-            windows_sys::Win32::UI::WindowsAndMessaging::SendMessageTimeoutW(
-                tray,
-                windows_sys::Win32::UI::WindowsAndMessaging::WM_NULL,
-                0,
-                0,
-                windows_sys::Win32::UI::WindowsAndMessaging::SMTO_ABORTIFHUNG | windows_sys::Win32::UI::WindowsAndMessaging::SMTO_BLOCK,
-                FIRST_ANSWERS_MS,
-                &mut result,
-            ) != 0
-        }
+        first_answers_of(TRAY_CLASS, RESTORE_WAITS)
     }
 }
 
-/// How long the first taskbar window is given to answer before a restore asks it anything.
-const FIRST_ANSWERS_MS: u32 = 1000;
+/// The class of Windows' taskbar window (and of Bevel95's stand-ins).
+const TRAY_CLASS: &str = "Shell_TrayWnd";
+
+// The probe of the first window of `class` (the seam: the tests give a made-up class). The same code
+// is in programs/taskbar-restore/src/restore.rs; a test there keeps the two equal.
+// first_answers_of: begin
+/// Whether the first top-level window of `class`, as Windows finds it (FindWindowExW from the top,
+/// no window skipped: the one SHAppBarMessage sends to), answers now (`taskbar_record::first_answers_by`):
+/// none, yes; counted as hung by Windows (IsHungAppWindow), no, and nothing is sent; else WM_NULL with
+/// SMTO_ABORTIFHUNG and the wait for its kind (a Bevel95 stand-in or not, by `STAND_IN_MARK`).
+fn first_answers_of(class: &str, waits: Waits) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IsHungAppWindow, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_NULL};
+    let class = wide(class);
+    let mark = wide(STAND_IN_MARK);
+    // SAFETY: valid null-terminated strings; GetPropW and IsHungAppWindow take any handle.
+    let (first, seen) = unsafe {
+        let first = FindWindowExW(null_mut(), null_mut(), class.as_ptr(), null());
+        let seen = if first.is_null() {
+            First::Nothing
+        } else {
+            First::Window { stand_in: !GetPropW(first, mark.as_ptr()).is_null(), hung: IsHungAppWindow(first) != 0 }
+        };
+        (first, seen)
+    };
+    first_answers_by(seen, waits, |wait| {
+        let mut result = 0usize;
+        let ms = wait.as_millis().min(u128::from(u32::MAX)) as u32;
+        // SAFETY: a message that carries nothing, with a time limit; a stale handle fails harmlessly.
+        unsafe { SendMessageTimeoutW(first, WM_NULL, 0, 0, SMTO_ABORTIFHUNG, ms, &mut result) != 0 }
+    })
+}
+// first_answers_of: end
 
 /// Whether the first "Shell_TrayWnd" Windows finds (the one SHAppBarMessage talks to) is one of
 /// Bevel95's stand-ins.
@@ -612,9 +647,12 @@ impl View for Live {
         // SAFETY: IsWindowVisible accepts any handle.
         !all.is_empty() && all.into_iter().all(|h| unsafe { IsWindowVisible(h) } != 0)
     }
+    /// Asked only of Explorer's own window when it is the first one, right after it answered (a
+    /// short wait: a look may be repeated); else not known.
     fn autohide(&self) -> Option<bool> {
         let tray = explorer_tray();
-        (!tray.is_null() && !stand_in_first() && main_tray() == tray).then(|| state(tray) & ABS_AUTOHIDE != 0)
+        (!tray.is_null() && !stand_in_first() && main_tray() == tray && first_answers_of(TRAY_CLASS, LOOK_WAITS))
+            .then(|| state(tray) & ABS_AUTOHIDE != 0)
     }
     fn pause(&self) {
         std::thread::sleep(LOOK_PAUSE);
@@ -699,11 +737,28 @@ mod tests {
         /// The first taskbar window answers (false: a hung bar's stand-in, which would never answer
         /// the state calls: asking it is a failure of the test).
         answers: bool,
+        /// A `first_answers` said yes and no call has been made since: every call that waits on the
+        /// first window must come right after one (a review of round 2 of the repairs after an
+        /// outside review of 2026-12-12).
+        proven: std::cell::Cell<bool>,
     }
 
     impl Fake {
         fn new(state: u32) -> Fake {
-            Fake { present: true.into(), stand_in: false, takes: true, state: state.into(), told: Vec::new().into(), unknown: false, answers: true }
+            Fake {
+                present: true.into(),
+                stand_in: false,
+                takes: true,
+                state: state.into(),
+                told: Vec::new().into(),
+                unknown: false,
+                answers: true,
+                proven: false.into(),
+            }
+        }
+        fn spend_proof(&self, what: &str) {
+            assert!(self.answers, "a window that never answers was {what}");
+            assert!(self.proven.replace(false), "{what} without a proof right before that the first window answers");
         }
     }
 
@@ -715,17 +770,19 @@ mod tests {
             self.stand_in
         }
         fn state(&self) -> u32 {
-            assert!(self.answers, "a window that never answers was asked its state");
+            self.spend_proof("asked its state");
             if self.unknown { 0 } else { self.state.get() }
         }
         fn state_known(&self) -> Option<u32> {
+            self.spend_proof("asked its state");
             (!self.unknown).then(|| self.state.get())
         }
         fn first_answers(&self) -> bool {
+            self.proven.set(self.answers);
             self.answers
         }
         fn set_state(&self, value: u32) {
-            assert!(self.answers, "a window that never answers was told a state");
+            self.spend_proof("told a state");
             self.told.borrow_mut().push(value);
             if self.takes && !self.stand_in {
                 self.state.set(value);
@@ -746,7 +803,7 @@ mod tests {
         fs::write(&own[0].path, "0\n").unwrap();
         let taskbar = Fake::new(ABS_AUTOHIDE);
         assert_eq!(restore_with(&taskbar, run), Restored::PutBack);
-        assert_eq!(taskbar.state(), 0, "put back");
+        assert_eq!(taskbar.state.get(), 0, "put back");
         assert!(!own[0].path.exists(), "the record goes after it took");
         // Nothing to do without a record.
         assert_eq!(restore_with(&taskbar, run), Restored::Nothing);
@@ -773,7 +830,7 @@ mod tests {
         fs::write(&own[0].path, format!("{ABS_AUTOHIDE}\n")).unwrap();
         let already = Fake::new(ABS_AUTOHIDE);
         assert_eq!(restore_with(&already, run), Restored::PutBack);
-        assert_eq!(already.state(), ABS_AUTOHIDE);
+        assert_eq!(already.state.get(), ABS_AUTOHIDE);
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -796,7 +853,7 @@ mod tests {
         let fresh = Fake::new(0);
         assert!(hide_with(&fresh, run));
         assert_eq!(fs::read_to_string(&own[0].path).unwrap(), "0\n");
-        assert_eq!(fresh.state(), ABS_AUTOHIDE);
+        assert_eq!(fresh.state.get(), ABS_AUTOHIDE);
         assert!(SWITCHED_ON.with(|s| s.replace(false)), "switched on: the bar's look waits for Explorer to settle");
         fs::remove_dir_all(dir).unwrap();
     }
@@ -856,6 +913,176 @@ mod tests {
         assert!(hung.told.borrow().is_empty());
         assert!(places[0].path.exists(), "the record stays");
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A review of round 2 of the repairs after an outside review of 2026-12-12: a hide whose first
+    /// taskbar window does not answer (a hung bar's stand-in in front) asks it nothing (the fake fails
+    /// the test if it is asked), records nothing, changes nothing, and the tick asks again; with a
+    /// record already there, the switch is left for the tick too.
+    #[test]
+    fn a_hide_never_asks_a_first_window_that_does_not_answer() {
+        let (dir, places) = scratch("hide-hung");
+        let run = &run_of(&places[..1], None);
+        let hung = Fake { answers: false, ..Fake::new(0) };
+        UNKNOWN_TRIES.with(|t| t.set(0));
+        assert!(!hide_with(&hung, run));
+        assert!(!places[0].path.exists() && hung.told.borrow().is_empty());
+        assert!(ask_again_due());
+        // A record there (an earlier run's): recorded, but auto-hide is not switched by this hide.
+        fs::write(&places[0].path, "0\n").unwrap();
+        SWITCHED_ON.with(|s| s.set(false));
+        assert!(hide_with(&hung, run));
+        assert!(hung.told.borrow().is_empty() && !SWITCHED_ON.with(|s| s.get()));
+        // Once it answers, the switch is made and the asking ends.
+        let fine = Fake::new(0);
+        assert!(hide_with(&fine, run));
+        assert_eq!(fine.told.borrow().as_slice(), [ABS_AUTOHIDE]);
+        assert!(!ask_again_due());
+        SWITCHED_ON.with(|s| s.set(false));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The text of the function that begins at `head` in `src` (to its matching brace).
+    fn body_of<'a>(src: &'a str, head: &str) -> &'a str {
+        let at = src.find(head).unwrap_or_else(|| panic!("{head} not found"));
+        let open = at + src[at..].find('{').unwrap();
+        let mut depth = 0;
+        for (i, c) in src[open..].char_indices() {
+            match c {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return &src[at..open + i + 1];
+                    }
+                }
+                _ => {}
+            }
+        }
+        panic!("{head}: no end");
+    }
+
+    /// The source guard of the review of round 2 (the fake's `first_answers` returned a field, so the
+    /// real lookup was never tested): the probe takes the REAL first "Shell_TrayWnd" (FindWindowExW
+    /// from the top, nothing skipped; never `main_tray`, which skips the stand-ins), asks Windows
+    /// whether it is hung, then sends WM_NULL with SMTO_ABORTIFHUNG; and every direct ask of the
+    /// setting in this file outside the record's own code comes after such a proof.
+    #[test]
+    fn the_probe_asks_the_first_window_as_windows_finds_it() {
+        let src = include_str!("explorer.rs");
+        let probe = body_of(src, "fn first_answers_of(");
+        let trait_probe = body_of(src, "fn first_answers(&self)");
+        for body in [probe, trait_probe] {
+            assert!(!body.contains("main_tray") && !body.contains("explorer_tray"), "{body}");
+        }
+        assert!(trait_probe.contains("first_answers_of(TRAY_CLASS, RESTORE_WAITS)"));
+        for needed in ["FindWindowExW(null_mut(), null_mut(), class.as_ptr(), null())", "IsHungAppWindow(first)", "SMTO_ABORTIFHUNG", "WM_NULL", "first_answers_by("] {
+            assert!(probe.contains(needed), "{needed}");
+        }
+        assert!(!probe.contains("loop"), "one window, never a walk past the first");
+        for head in ["pub fn autohide_now(", "fn autohide(&self)"] {
+            let body = body_of(src, head);
+            let (proof, ask) = (body.find("first_answers_of(").unwrap_or(usize::MAX), body.find("state(tray)").unwrap());
+            assert!(proof < ask, "{head}: the setting asked before the first window was proven to answer");
+        }
+        // The raw calls are made only from the seam's Windows (state, state_known, set_state: the
+        // record's code proves the window right before each) and the two looks above.
+        let code = &src[..src.find("#[cfg(test)]\nmod tests").unwrap()];
+        let calls = code.matches("state(tray)").count() + code.matches("state(main_tray()").count();
+        assert_eq!(calls, 5, "a new direct ask of the setting: give it a proof first and count it here");
+    }
+
+    /// The probe on real windows of a made-up class (never the person's taskbar; the windows are never
+    /// shown): none; one whose thread answers; one whose thread never takes a message (as a hung
+    /// bar's stand-in), not answering within the wait, marked as a stand-in or not; and, once Windows
+    /// counts that thread as hung (5 s), not asked at all.
+    #[test]
+    fn the_probe_on_real_windows_of_a_made_up_class() {
+        use std::sync::mpsc::channel;
+        use std::time::{Duration, Instant};
+        use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, IsHungAppWindow, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW,
+            RegisterClassW, SetPropW, WM_QUIT, WNDCLASSW, WS_POPUP,
+        };
+        let waits = Waits { stand_in: Duration::from_millis(150), other: Duration::from_millis(600) };
+        let pid = std::process::id();
+        // A window of `class` on a thread of its own; `pumps`: it takes its messages; `mark`: Bevel95's
+        // stand-in mark. Returns the thread's id and a sender that lets a silent thread end.
+        let make = |class: String, pumps: bool, mark: bool| {
+            let (ready, wait) = channel();
+            let (stop, stopped) = channel::<()>();
+            let thread = std::thread::spawn(move || {
+                let name = wide(&class);
+                // SAFETY: a class of this test's own with the default procedure; a window never shown;
+                // the strings live through the calls; the window goes with this thread.
+                unsafe {
+                    let instance = GetModuleHandleW(null());
+                    let wc = WNDCLASSW { lpfnWndProc: Some(DefWindowProcW), hInstance: instance, lpszClassName: name.as_ptr(), ..Default::default() };
+                    RegisterClassW(&wc);
+                    let w = CreateWindowExW(0, name.as_ptr(), null(), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), instance, null());
+                    assert!(!w.is_null());
+                    if mark {
+                        SetPropW(w, wide(STAND_IN_MARK).as_ptr(), 1 as windows_sys::Win32::Foundation::HANDLE);
+                    }
+                    let mut msg = MSG::default();
+                    // Once, so that Windows counts the thread as started.
+                    PeekMessageW(&mut msg, null_mut(), 0, 0, PM_NOREMOVE);
+                    ready.send(windows_sys::Win32::System::Threading::GetCurrentThreadId()).unwrap();
+                    if pumps {
+                        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+                            DispatchMessageW(&msg);
+                        }
+                    } else {
+                        let _ = stopped.recv();
+                    }
+                }
+            });
+            (wait.recv().unwrap(), stop, thread)
+        };
+        // None of that class: yes, at once.
+        assert!(first_answers_of(&format!("Bevel95TestNone{pid}"), waits));
+        // A window whose thread answers.
+        let (id, _stop, answering) = make(format!("Bevel95TestAnswers{pid}"), true, false);
+        assert!(first_answers_of(&format!("Bevel95TestAnswers{pid}"), waits));
+        // SAFETY: a message to a thread of this test.
+        unsafe { PostThreadMessageW(id, WM_QUIT, 0, 0) };
+        answering.join().unwrap();
+        // A window whose thread never takes a message: not answered within the wait (another
+        // program's wait), and a marked one within the stand-in's.
+        let (_, stop_silent, silent) = make(format!("Bevel95TestSilent{pid}"), false, false);
+        let started = Instant::now();
+        assert!(!first_answers_of(&format!("Bevel95TestSilent{pid}"), waits));
+        assert!(started.elapsed() >= Duration::from_millis(550), "{:?}", started.elapsed());
+        let (_, stop_marked, marked) = make(format!("Bevel95TestMarked{pid}"), false, true);
+        let started = Instant::now();
+        assert!(!first_answers_of(&format!("Bevel95TestMarked{pid}"), waits));
+        let took = started.elapsed();
+        assert!(took >= Duration::from_millis(120), "{took:?}");
+        let timed = std::env::var_os("BEVEL95_TIMED").is_some();
+        if timed {
+            assert!(took < Duration::from_millis(550), "the stand-in's wait: {took:?}");
+        }
+        // Windows counts the silent thread as hung after 5 s without a message: then it is not asked.
+        let class = wide(&format!("Bevel95TestSilent{pid}"));
+        // SAFETY: a class name; FindWindowExW and IsHungAppWindow take any handle.
+        let first = unsafe { FindWindowExW(null_mut(), null_mut(), class.as_ptr(), null()) };
+        let since = Instant::now();
+        // SAFETY: as above.
+        while unsafe { IsHungAppWindow(first) } == 0 && since.elapsed() < Duration::from_secs(8) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        // SAFETY: as above.
+        assert!(unsafe { IsHungAppWindow(first) } != 0, "Windows counts a thread silent for 5 s as hung");
+        let started = Instant::now();
+        assert!(!first_answers_of(&format!("Bevel95TestSilent{pid}"), Waits { stand_in: Duration::from_secs(5), other: Duration::from_secs(5) }));
+        if timed {
+            assert!(started.elapsed() < Duration::from_millis(500), "not sent: {:?}", started.elapsed());
+        }
+        stop_silent.send(()).unwrap();
+        stop_marked.send(()).unwrap();
+        silent.join().unwrap();
+        marked.join().unwrap();
     }
 
     /// Remove's restore in Setup's test mode takes a stand-in taskbar (never Windows' own) and the
@@ -931,7 +1158,7 @@ mod tests {
         assert!(hide_with(&taskbar, &as_portable));
         assert_eq!(fs::read_to_string(installed.join(STATE_FILE)).unwrap(), "0\n");
         assert!(!portable.join(STATE_FILE).exists());
-        assert_eq!(taskbar.state(), ABS_AUTOHIDE);
+        assert_eq!(taskbar.state.get(), ABS_AUTOHIDE);
         // Written once: a second hide (the tick, Explorer restarted) keeps it as it is.
         age(&installed.join(STATE_FILE), 600);
         let written = fs::metadata(installed.join(STATE_FILE)).unwrap().modified().unwrap();
@@ -942,7 +1169,7 @@ mod tests {
         // its --restore, or the next start of any copy) still finds the record.
         fs::remove_dir_all(&portable).unwrap();
         assert_eq!(restore_with(&taskbar, &as_installed), Restored::PutBack);
-        assert_eq!(taskbar.state(), 0);
+        assert_eq!(taskbar.state.get(), 0);
         assert!(!installed.join(STATE_FILE).exists(), "spent, so removed");
         // And the other way: the installed copy's record is found and removed by a portable copy.
         fs::create_dir_all(&portable).unwrap();
@@ -976,7 +1203,7 @@ mod tests {
         // Its folder goes now: the per-user record is enough.
         fs::remove_file(&old.path).unwrap();
         assert_eq!(restore_with(&taskbar, &run_of(&places[..1], None)), Restored::PutBack);
-        assert_eq!(taskbar.state(), 0);
+        assert_eq!(taskbar.state.get(), 0);
         // Both there, the per-user one younger (another value): the oldest is the original, and a
         // restore removes both.
         fs::write(&old.path, "0\n").unwrap();
