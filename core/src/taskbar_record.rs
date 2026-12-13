@@ -238,6 +238,13 @@ pub trait Taskbar {
     }
     /// Sets them (ABM_SETSTATE, the documented call).
     fn set_state(&self, state: u32);
+    /// The first "Shell_TrayWnd" (the one SHAppBarMessage sends to, without a time limit) answers
+    /// a message within a short limit. A bar left alive by `--restore` for its file job may be hung,
+    /// its stand-in with it: then no call that waits on that window is made, and the record stays
+    /// for the next start. By default yes.
+    fn first_answers(&self) -> bool {
+        true
+    }
     /// A short wait before looking again.
     fn pause(&self) {}
 }
@@ -293,6 +300,14 @@ pub fn restore_with(taskbar: &dyn Taskbar, places: &Places, log: &dyn Fn(&str)) 
         // the next start) can still use them.
         log("restore: the Windows taskbar window was not found; setting not restored yet");
         return Restored::Kept { why: Kept::NoTaskbar, autohide: original.is_some_and(|o| o & AUTOHIDE != 0) };
+    }
+    // A first "Shell_TrayWnd" that does not answer (a hung bar's stand-in): every SHAppBarMessage
+    // would wait on it for ever, so nothing is asked of it; Windows' taskbar windows are shown all
+    // the same (by the caller, posted), and the record stays for a later restore to settle.
+    if !taskbar.first_answers() {
+        log("restore: the first taskbar window (a bar's notification area that does not answer) was not asked; \
+             the record of the auto-hide setting stays until a restore reaches Windows' taskbar itself");
+        return Restored::Kept { why: Kept::StandIn, autohide: original.is_some_and(|o| o & AUTOHIDE != 0) };
     }
     // The original, or when it cannot be understood auto-hide off (Windows' default; the other
     // bits as they are). The taskbar is asked for its bits only then: at the session's end every

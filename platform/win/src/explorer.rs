@@ -472,7 +472,31 @@ impl Taskbar for Windows {
     fn pause(&self) {
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
+    /// WM_NULL to the first "Shell_TrayWnd" with a limit (a hung window is not waited for at all):
+    /// SHAppBarMessage would wait on it without one.
+    fn first_answers(&self) -> bool {
+        let tray = main_tray();
+        if tray.is_null() {
+            return true;
+        }
+        let mut result = 0usize;
+        // SAFETY: a plain message with a time limit; any handle is accepted.
+        unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::SendMessageTimeoutW(
+                tray,
+                windows_sys::Win32::UI::WindowsAndMessaging::WM_NULL,
+                0,
+                0,
+                windows_sys::Win32::UI::WindowsAndMessaging::SMTO_ABORTIFHUNG | windows_sys::Win32::UI::WindowsAndMessaging::SMTO_BLOCK,
+                FIRST_ANSWERS_MS,
+                &mut result,
+            ) != 0
+        }
+    }
 }
+
+/// How long the first taskbar window is given to answer before a restore asks it anything.
+const FIRST_ANSWERS_MS: u32 = 1000;
 
 /// Whether the first "Shell_TrayWnd" Windows finds (the one SHAppBarMessage talks to) is one of
 /// Bevel95's stand-ins.
@@ -512,7 +536,7 @@ pub fn restore_before_remove(dir: &Path) -> Restored {
     if std::env::var_os("BEVEL95_SETUP_TEST").is_some() {
         return restore_with(&Pretend::default(), &places);
     }
-    let done = restore_with(&Windows, &places);
+    let done = restore_through(&Windows, &places, &show_trays);
     show_trays();
     done
 }
@@ -534,10 +558,20 @@ pub fn restore() -> Restored {
     // Waits for a `hide` running on another thread (at most `RECORD_WAIT`, then goes on as
     // before); inside `hide` on this very thread (its panic) it goes on at once.
     let held = hold(RECORD_LOCK, RECORD_WAIT);
-    let done = restore_with(&Windows, &places());
+    let done = restore_through(&Windows, &places(), &show_trays);
     drop(held);
     show_trays();
     done
+}
+
+/// Windows' taskbar windows shown FIRST (`show`: posted calls only, nothing waits), then the
+/// record's decision (`restore_with`), which may wait on the first taskbar window. A hung bar left
+/// alive for its file job keeps a stand-in that answers nothing: the taskbar is back all the same
+/// (a review of round 1 of the repairs after an outside review of 2026-12-12: the person's restore
+/// showed nothing while the state call waited).
+fn restore_through(taskbar: &dyn Taskbar, places: &Places, show: &dyn Fn()) -> Restored {
+    show();
+    restore_with(taskbar, places)
 }
 
 // ---- Checking a restore (2026-12-06: the log said "restored" whatever had happened) ----
@@ -642,11 +676,14 @@ mod tests {
         told: std::cell::RefCell<Vec<u32>>,
         /// Its answer is not certain (a passing-on that ran out of time): `state` then reads 0.
         unknown: bool,
+        /// The first taskbar window answers (false: a hung bar's stand-in, which would never answer
+        /// the state calls: asking it is a failure of the test).
+        answers: bool,
     }
 
     impl Fake {
         fn new(state: u32) -> Fake {
-            Fake { present: true.into(), stand_in: false, takes: true, state: state.into(), told: Vec::new().into(), unknown: false }
+            Fake { present: true.into(), stand_in: false, takes: true, state: state.into(), told: Vec::new().into(), unknown: false, answers: true }
         }
     }
 
@@ -658,12 +695,17 @@ mod tests {
             self.stand_in
         }
         fn state(&self) -> u32 {
+            assert!(self.answers, "a window that never answers was asked its state");
             if self.unknown { 0 } else { self.state.get() }
         }
         fn state_known(&self) -> Option<u32> {
             (!self.unknown).then(|| self.state.get())
         }
+        fn first_answers(&self) -> bool {
+            self.answers
+        }
         fn set_state(&self, value: u32) {
+            assert!(self.answers, "a window that never answers was told a state");
             self.told.borrow_mut().push(value);
             if self.takes && !self.stand_in {
                 self.state.set(value);
@@ -755,6 +797,34 @@ mod tests {
         let answered = Fake::new(ABS_AUTOHIDE);
         assert!(hide_with(&answered, run));
         assert_eq!(fs::read_to_string(&own[0].path).unwrap(), format!("{ABS_AUTOHIDE}\n"), "the person's own: on");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// `--restore` with a hung bar left alive for its file job (a review of round 1 of the repairs
+    /// after an outside review of 2026-12-12): Windows' taskbar windows are shown before any call
+    /// that may wait on the first taskbar window; a first window that never answers is not asked at
+    /// all (the fake fails the test if it is), and the record stays for a later restore.
+    #[test]
+    fn a_restore_shows_the_taskbar_first_and_never_waits_on_a_hung_stand_in() {
+        let (dir, places) = scratch("hung");
+        let run = &run_of(&places[..1], None);
+        fs::write(&places[0].path, "0\n").unwrap();
+        // The order: shown while nothing was told yet.
+        let taskbar = Fake::new(ABS_AUTOHIDE);
+        let told_when_shown = std::cell::RefCell::new(Vec::new());
+        let done = restore_through(&taskbar, run, &|| told_when_shown.borrow_mut().push(taskbar.told.borrow().len()));
+        assert_eq!(done, Restored::PutBack);
+        assert_eq!(told_when_shown.borrow().as_slice(), [0], "shown once, before the state call");
+        assert_eq!(taskbar.told.borrow().as_slice(), [0], "then the setting was put back");
+        // A hung stand-in first: shown, nothing asked, the record kept.
+        fs::write(&places[0].path, "0\n").unwrap();
+        let hung = Fake { stand_in: true, answers: false, ..Fake::new(ABS_AUTOHIDE) };
+        let shown = std::cell::Cell::new(0);
+        let done = restore_through(&hung, run, &|| shown.set(shown.get() + 1));
+        assert_eq!(done, Restored::Kept { why: Kept::StandIn, autohide: false });
+        assert_eq!(shown.get(), 1, "the taskbar was shown");
+        assert!(hung.told.borrow().is_empty());
+        assert!(places[0].path.exists(), "the record stays");
         fs::remove_dir_all(dir).unwrap();
     }
 

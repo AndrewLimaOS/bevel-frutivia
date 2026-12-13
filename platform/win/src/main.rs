@@ -602,7 +602,7 @@ fn restore_command() -> u32 {
                         }
                     }
                     HungBar::LeaveForItsJob => {
-                        log::log("--restore: the bar did not close within 3 seconds, but a copy or move of files runs in it: it is not ended (it ends when the job is done); Windows' taskbar is given back now");
+                        log::log("--restore: the bar did not close within 3 seconds, but a copy or move of files runs in it: it is not ended, so the copy is not cut off; a bar that is hung may not end by itself afterwards (Task Manager can end it once the copy is done); Windows' taskbar is shown now, and its auto-hide setting is not asked of a notification area that does not answer");
                     }
                     HungBar::Another => log::log("--restore: the bar's window now belongs to another process; nothing was ended"),
                 }
