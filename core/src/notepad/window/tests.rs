@@ -446,3 +446,84 @@ fn replace_and_replace_all() {
     assert_eq!(w.replace_all(&Search { what: "x".into(), match_case: true, down: true }, "yy"), 3);
     assert_eq!(all(&w), "yy yy yy");
 }
+
+/// Replace All as it was until an outside review of 2026-12-12 (finding 9): Find Next and a
+/// replacement, again and again. Kept here as the measure of the one-pass Replace All.
+fn replace_all_one_by_one(w: &mut NotepadWindow, search: &Search, with: &str) -> usize {
+    if !w.editable() || search.what.is_empty() {
+        return 0;
+    }
+    let start = Pos::default();
+    w.select(start, start);
+    let down = Search { down: true, ..search.clone() };
+    let mut n = 0;
+    while w.find_next(&down) {
+        w.put(encoding::lines_of(with), Kind::Other);
+        n += 1;
+    }
+    w.last_search = search.clone();
+    w.dirty = None;
+    n
+}
+
+/// The one-pass Replace All gives what replacing one place after another gave: the count, the
+/// text, the caret, and every Undo step (undone one by one), for overlapping patterns, case
+/// folding, replacements holding the pattern, empty and several-line replacements.
+#[test]
+fn replace_all_in_one_pass_gives_what_one_by_one_gave() {
+    let texts = ["", "a", "aaa", "aaaa", "abab a", "aAaA\r\nAAA\r\naa", "İi ıI iİ", "ba\r\n\r\naab\r\naaaaa", "xyz"];
+    let whats = ["a", "aa", "aba", "A", "i", "İ", "aaa", "b\r\na"];
+    let withs = ["", "a", "aa", "b", "x\r\ny", "\r\n", "aaa"];
+    for text in texts {
+        for what in whats {
+            for with in withs {
+                for match_case in [true, false] {
+                    let s = Search { what: what.into(), match_case, down: true };
+                    let (mut old, mut new) = (window(text), window(text));
+                    let case = format!("{text:?} {what:?} -> {with:?} case {match_case}");
+                    assert_eq!(new.replace_all(&s, with), replace_all_one_by_one(&mut old, &s, with), "{case}: the count");
+                    assert_eq!(all(&new), all(&old), "{case}: the text");
+                    assert_eq!(new.selection(), old.selection(), "{case}: the caret");
+                    assert_eq!(new.history.changes, old.history.changes, "{case}: the changes counted");
+                    loop {
+                        let (a, b) = (new.undo(), old.undo());
+                        assert_eq!(a, b, "{case}: an Undo step more or less");
+                        assert_eq!(all(&new), all(&old), "{case}: after an Undo");
+                        assert_eq!(new.selection(), old.selection(), "{case}: the selection after an Undo");
+                        if !a {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A save marks saved only the text as it was when its bytes were taken: a change made while it
+/// ran (the Replace window's Replace All) keeps the text marked changed (an outside review of
+/// 2026-12-12, finding 11).
+#[test]
+fn a_save_marks_only_the_revision_it_wrote() {
+    let mut w = window("a cat");
+    w.insert_text("!");
+    assert!(w.modified());
+    let revision = w.revision();
+    // The bytes are written meanwhile; the Replace window changes the text.
+    assert_eq!(w.replace_all(&Search { what: "cat".into(), match_case: false, down: true }, "dog"), 1);
+    let format = w.format;
+    w.saved_revision_as("C:\\t\\a.text", format, revision);
+    assert!(w.modified(), "the change made during the save is not saved");
+    w.saved_revision_as("C:\\t\\a.text", format, w.revision());
+    assert!(!w.modified(), "a save of the text as it is now: saved");
+}
+
+/// 100,000 places on one line are replaced in one pass (it took about ten billion steps before).
+#[test]
+fn replace_all_on_one_long_line_is_quick() {
+    let mut w = window(&"a".repeat(100_000));
+    let started = std::time::Instant::now();
+    assert_eq!(w.replace_all(&Search { what: "a".into(), match_case: false, down: true }, "b"), 100_000);
+    assert_eq!(all(&w), "b".repeat(100_000));
+    assert!(started.elapsed() < std::time::Duration::from_secs(10), "{:?}", started.elapsed());
+}

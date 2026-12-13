@@ -1145,17 +1145,58 @@ impl NotepadWindow {
 
     /// Replace All: every place from the top, each one Undo step (PROVISIONAL: 2000's own Undo of
     /// Replace All not tried). The count replaced.
+    ///
+    /// One pass from the top: each line is searched once for its places (left to right, none
+    /// overlapping, the replacement never searched again) and rebuilt once, with exactly the text,
+    /// caret and Undo steps that replacing one place after another gave (an outside review of
+    /// 2026-12-12, finding 9: each place searched the whole line again from its start, about ten
+    /// billion steps for 100,000 places on one line).
     pub fn replace_all(&mut self, search: &Search, with: &str) -> usize {
         if !self.editable() || search.what.is_empty() {
             return 0;
         }
         let start = Pos::default();
         self.select(start, start);
-        let down = Search { down: true, ..search.clone() };
+        let what: Vec<char> = if search.match_case { search.what.chars().collect() } else { crate::text::fold(&search.what).chars().collect() };
+        let inserted = encoding::lines_of(with);
         let mut n = 0;
-        while self.find_next(&down) {
-            self.put(encoding::lines_of(with), Kind::Other);
-            n += 1;
+        let mut caret = start;
+        let mut line = 0;
+        while line < self.text.line_count() {
+            let s = self.text.line(line);
+            let places = places_in(s, &what, search.match_case);
+            if places.is_empty() {
+                line += 1;
+                continue;
+            }
+            let s = s.to_string();
+            // The line as it comes out, and each place's step as `put` recorded it.
+            let mut out = vec![String::new()];
+            let mut steps = Vec::with_capacity(places.len());
+            let mut last = 0;
+            for &(a, b) in &places {
+                out.last_mut().expect("never empty").push_str(&s[last..a]);
+                let at = Pos::new(line + out.len() - 1, out.last().map_or(0, String::len));
+                steps.push((at, vec![s[a..b].to_string()]));
+                join_lines(&mut out, &inserted);
+                last = b;
+            }
+            caret = Pos::new(line + out.len() - 1, out.last().map_or(0, String::len));
+            out.last_mut().expect("never empty").push_str(&s[last..]);
+            let made = out.len();
+            self.text.replace(Pos::new(line, 0), Pos::new(line, s.len()), &out);
+            for (at, removed) in steps {
+                self.history.record(at, removed, inserted.clone(), Kind::Other);
+            }
+            n += places.len();
+            line += made;
+        }
+        if n > 0 {
+            self.caret = caret;
+            self.anchor = caret;
+            self.at_row_end = false;
+            self.goal = None;
+            self.show_caret();
         }
         self.last_search = search.clone();
         self.dirty = None;
@@ -2259,6 +2300,36 @@ impl NotepadWindow {
             self.dirty = None;
         }
         Some(r)
+    }
+}
+
+/// The places of `what` (already folded unless `match_case`) in the line `s`, as byte ranges, left
+/// to right and none overlapping: each search goes on after the place before, as Find Next does
+/// after a replacement.
+fn places_in(s: &str, what: &[char], match_case: bool) -> Vec<(usize, usize)> {
+    let chars: Vec<(usize, char)> =
+        if match_case { s.char_indices().collect() } else { s.char_indices().zip(crate::text::fold(s).chars()).map(|((i, _), f)| (i, f)).collect() };
+    let mut out = Vec::new();
+    let mut k = 0;
+    while !what.is_empty() && k + what.len() <= chars.len() {
+        if chars[k..k + what.len()].iter().map(|c| c.1).eq(what.iter().copied()) {
+            out.push((chars[k].0, chars.get(k + what.len()).map_or(s.len(), |c| c.0)));
+            k += what.len();
+        } else {
+            k += 1;
+        }
+    }
+    out
+}
+
+/// `b` joined to the end of `a` (the last line of `a` goes on with the first of `b`).
+fn join_lines(a: &mut Vec<String>, b: &[String]) {
+    if let Some((first, rest)) = b.split_first() {
+        match a.last_mut() {
+            Some(last) => last.push_str(first),
+            None => a.push(first.clone()),
+        }
+        a.extend(rest.iter().cloned());
     }
 }
 
