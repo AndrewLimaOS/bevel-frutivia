@@ -701,6 +701,48 @@ pub fn restore() -> Restored {
     done
 }
 
+/// The probe's waits at the session's end (WM_ENDSESSION): Windows allows a program only a few
+/// seconds there, which Explorer's 5 s (`RESTORE_WAITS`) alone could pass; 1.5 s on this path only.
+/// (The stand-in is stopped before; another bar's keeps its second.)
+const SESSION_END_WAITS: Waits = Waits { stand_in: std::time::Duration::from_secs(1), other: std::time::Duration::from_millis(1500) };
+
+/// Windows' own taskbar at the session's end: `Windows` with the session end's shorter probe.
+struct AtSessionEnd;
+
+impl Taskbar for AtSessionEnd {
+    fn present(&self) -> bool {
+        Windows.present()
+    }
+    fn stand_in_in_the_way(&self) -> bool {
+        Windows.stand_in_in_the_way()
+    }
+    fn state(&self) -> u32 {
+        Windows.state()
+    }
+    fn state_known(&self) -> Option<u32> {
+        Windows.state_known()
+    }
+    fn set_state(&self, value: u32) {
+        Windows.set_state(value);
+    }
+    fn pause(&self) {
+        Windows.pause();
+    }
+    fn first_answers(&self) -> bool {
+        first_answers_of(TRAY_CLASS, SESSION_END_WAITS)
+    }
+}
+
+/// `restore` at WM_ENDSESSION (the session ends for certain): the same rules, with the probe's
+/// shorter wait (`SESSION_END_WAITS`). A record kept is settled by the next start.
+pub fn restore_at_session_end() -> Restored {
+    let held = hold(RECORD_LOCK, RECORD_WAIT);
+    let done = restore_through(&AtSessionEnd, &places(), &show_trays);
+    drop(held);
+    show_trays();
+    done
+}
+
 /// Windows' taskbar windows shown FIRST (`show`: posted calls only, nothing waits), then the
 /// record's decision (`restore_with`), which may wait on the first taskbar window. A hung bar left
 /// alive for its file job keeps a stand-in that answers nothing: the taskbar is back all the same
@@ -1131,6 +1173,28 @@ mod tests {
         assert_eq!(hook.matches("appbar::remove(").count(), hook.matches("explorer::first_window_answers()").count());
         assert!(hook.find("explorer::show_trays()").unwrap() < hook.find("appbar::remove(").unwrap());
         assert_eq!(RESTORE_WAITS.other, std::time::Duration::from_secs(5));
+    }
+
+    /// The session's end (the fourth round of the repairs after the outside review of 2026-12-12,
+    /// 3): WM_ENDSESSION restores with the probe's 1.5 s, not Explorer's 5 s, which alone could pass
+    /// the time Windows allows there; every other path keeps its waits.
+    #[test]
+    fn the_session_end_probes_briefly() {
+        assert_eq!(SESSION_END_WAITS.other, std::time::Duration::from_millis(1500));
+        assert!(SESSION_END_WAITS.stand_in <= RESTORE_WAITS.stand_in);
+        let src = include_str!("explorer.rs");
+        let probe = body_of(src, "impl Taskbar for AtSessionEnd");
+        let probe = body_of(probe, "fn first_answers(&self)");
+        assert!(probe.contains("first_answers_of(TRAY_CLASS, SESSION_END_WAITS)") && !probe.contains("main_tray"));
+        let restore = body_of(src, "pub fn restore_at_session_end(");
+        assert!(restore.contains("hold(RECORD_LOCK, RECORD_WAIT)") && restore.contains("restore_through(&AtSessionEnd, &places(), &show_trays)"));
+        let bar = include_str!("bar.rs");
+        let session = &bar[bar.find("        WM_ENDSESSION => {").unwrap()..bar.find("        WM_DESTROY => {").unwrap()];
+        assert!(session.contains("explorer::restore_at_session_end()") && !session.contains("explorer::restore()"));
+        // The query (the session may still go on) and the bar's own end keep the restore's waits.
+        assert!(body_of(bar, "fn on_destroy(").contains("explorer::restore()"));
+        let code = &src[..src.find("#[cfg(test)]\nmod tests").unwrap()];
+        assert_eq!(code.matches("SESSION_END_WAITS)").count(), 1, "used on this path only");
     }
 
     /// The probe on real windows of a made-up class (never the person's taskbar; the windows are never

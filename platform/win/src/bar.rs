@@ -7084,9 +7084,10 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             if wparam != 0 {
                 // The session ends for certain: the stand-in goes first, so the setting is put
-                // back by Windows' taskbar itself and read back before the record goes.
+                // back by Windows' taskbar itself and read back before the record goes. The probe
+                // waits 1.5 s here, not 5 (Windows allows only a few seconds at this point).
                 tray::stop();
-                match explorer::restore() {
+                match explorer::restore_at_session_end() {
                     explorer::Restored::Kept { why, .. } => {
                         log(&format!("the session ends: the Windows taskbar's setting was not put back ({why:?}); the record stays for the next start"));
                     }

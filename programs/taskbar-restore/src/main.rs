@@ -81,8 +81,14 @@ const ONE_WAIT: Duration = Duration::from_secs(3);
 /// `--restore`'s own waits).
 const BAR_WINDOW_WAIT: Duration = Duration::from_secs(3);
 const BAR_PROCESS_WAIT: Duration = Duration::from_secs(2);
-/// How long `bevel95.exe --restore` is waited for (its own waits add up to about 12 s).
-const PROGRAM_WAIT: Duration = Duration::from_secs(30);
+/// How long `bevel95.exe --restore` is waited for. Its own waits, counted (2026-12-12): the bar's
+/// window 3 s; then its process 2 s (window gone) or, ended by force, 5 s; the record's lock 1 s; the
+/// restore's proofs that the first taskbar window answers, up to seven of 5 s each (one before the
+/// question, then one before each set and each read, three tries) = 35 s, and two pauses of 0.2 s;
+/// the look afterwards, ten looks of a 0.2 s proof with 0.1 s between = 2.9 s. In all 47.3 s at the
+/// very worst (an Explorer that answers every proof just within its 5 s); a busy Explorer that does
+/// not answer the first proof ends it after about 14 s.
+const PROGRAM_WAIT: Duration = Duration::from_secs(50);
 
 fn main() {
     std::hint::black_box(STAMP);
@@ -208,5 +214,25 @@ fn run_restore(program: &Path) -> Program {
         let got = GetExitCodeProcess(info.hProcess, &mut code) != 0;
         CloseHandle(info.hProcess);
         if !ended || !got { Program::TimedOut } else { Program::Ended(code) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// `bevel95.exe --restore` is waited for longer than its own waits can add up to (the fourth round
+    /// of the repairs after the outside review of 2026-12-12, 3: the comment said about 12 s).
+    #[test]
+    fn the_restore_program_is_waited_for_longer_than_its_worst_case() {
+        use bevel_core::taskbar_record::{LOOK_WAITS, RECORD_WAIT, RESTORE_WAITS, TRIES};
+        use bevel_core::taskbar_report::{LOOK_PAUSE, LOOKS};
+        use std::time::Duration;
+        // platform/win/src/main.rs `restore_command`: 60 looks of 50 ms at the window, then 2 s (gone)
+        // or 5 s (ended by force) at the process.
+        let bar = Duration::from_millis(60 * 50) + Duration::from_secs(5);
+        let proofs = RESTORE_WAITS.other * (1 + 2 * TRIES as u32) + Duration::from_millis(200) * (TRIES as u32 - 1);
+        let look = LOOK_WAITS.other * LOOKS as u32 + LOOK_PAUSE * (LOOKS as u32 - 1);
+        let sum = bar + RECORD_WAIT + proofs + look;
+        assert_eq!(sum, Duration::from_millis(47_300));
+        assert!(super::PROGRAM_WAIT >= sum, "{:?} < {sum:?}", super::PROGRAM_WAIT);
     }
 }
