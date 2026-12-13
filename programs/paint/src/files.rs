@@ -225,26 +225,17 @@ pub fn copy_to() {
     // file the person confirmed, a photo among them). Read on the window's thread of its own.
     // What the name holds right after the window closed (`document::look_at_chosen`, fifth round,
     // item 3): a new name is written only as a new file, an existing one only while unchanged.
-    let work = move || {
-        file_window::save(&ask).map(|p| {
-            let other = not_a_bitmap(Path::new(&p));
-            let found = document::look_at_chosen(Path::new(&p));
-            (p, other, found)
-        })
-    };
+    let work = move || file_window::save(&ask).map(|p| (looked_at(&p), p));
     let started = off_thread::run("paint copy-to window", work, move |chosen| {
-        let Some((path, other, found)) = chosen else { return hold(false) };
-        // The window's path exactly as it gave it (it added ".bmp" itself and asked before a file
-        // that exists); a name Windows cannot keep is refused (the review of 2026-12-01, 6).
-        if document::bad_name(&path) {
-            hold(false);
-            return message(&file::bad_name(&path));
-        }
-        if let Some(words) = refusal(other, &path) {
-            hold(false);
-            log("Paint: Copy To onto an existing file that is not a bitmap (or cannot be read just now) was refused");
-            return message(&words);
-        }
+        let Some((looked, path)) = chosen else { return hold(false) };
+        let found = match may_write(&path, looked) {
+            Ok(found) => found,
+            Err(words) => {
+                hold(false);
+                log("Paint: Copy To onto a name Windows cannot keep, or an existing file that is not a bitmap (or cannot be read just now), was refused");
+                return message(&words);
+            }
+        };
         let writing = path.clone();
         let started = off_thread::run(
             "paint copy to",
@@ -347,30 +338,43 @@ pub fn save_as(after: Option<After>) {
     // on the window's thread of its own, not Paint's.
     // And what the name holds right after the window closed (`document::look_at_chosen`, fifth
     // round, item 3): the write then makes only a new file, or replaces only that version.
-    let work = move || file_window::save(&ask).map(|p| {
-        let other = not_a_bitmap(Path::new(&p));
-        let found = document::look_at_chosen(Path::new(&p));
-        (p, other, found)
-    });
+    let work = move || file_window::save(&ask).map(|p| (looked_at(&p), p));
     let started = off_thread::run("paint save window", work, move |chosen| match chosen {
-        Some((path, ..)) if document::bad_name(&path) => {
-            hold(false);
-            message(&file::bad_name(&path));
-        }
-        // An existing file of another kind (a photo's own name typed in): a bitmap is not written
-        // into it (the review of 2026-12-02, finding 12); one that cannot be read just now neither.
-        Some((path, target, found)) => match refusal(target, &path) {
-            Some(words) => {
+        // A name Windows cannot keep, an existing file of another kind (a photo's own name typed
+        // in) or one that cannot be read just now: refused (`may_write`).
+        Some((looked, path)) => match may_write(&path, looked) {
+            Err(words) => {
                 hold(false);
-                log("Paint: Save As onto an existing file that is not a bitmap (or cannot be read just now) was refused");
+                log("Paint: Save As onto a name Windows cannot keep, or an existing file that is not a bitmap (or cannot be read just now), was refused");
                 message(&words);
             }
-            None => write(path, after, Some(found)),
+            Ok(found) => write(path, after, Some(found)),
         },
         None => hold(false),
     });
     if !started {
         hold(false);
+    }
+}
+
+/// What Save As and Copy To read of the chosen name on the Save As window's own thread: what kind
+/// of file is there (`not_a_bitmap`) and what the write may expect (`document::look_at_chosen`).
+fn looked_at(path: &str) -> (Target, document::Chosen) {
+    (not_a_bitmap(Path::new(path)), document::look_at_chosen(Path::new(path)))
+}
+
+/// Whether Paint may write a bitmap at `path` as the Save As window gave it (`looked`: `looked_at`):
+/// a name Windows cannot keep (the review of 2026-12-01, 6), an existing file of another kind or
+/// one that cannot be read just now (the review of 2026-12-02, finding 12; an outside review of
+/// 2026-12-12, finding 16) is refused with its words; else what the write expects at the name
+/// (`document::write_chosen`). Save As and Copy To both decide here.
+fn may_write(path: &str, looked: (Target, document::Chosen)) -> Result<document::Chosen, String> {
+    if document::bad_name(path) {
+        return Err(file::bad_name(path));
+    }
+    match refusal(looked.0, path) {
+        Some(words) => Err(words),
+        None => Ok(looked.1),
     }
 }
 
@@ -596,12 +600,56 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Copy To takes the same check as Save As before it writes a selection (the source: its work
-    /// asks `not_a_bitmap` and refuses with the same words).
+    /// Copy To and Save As decide by the same steps before they write a bitmap (an outside review of
+    /// 2026-12-12, finding 16; the fifth round replaced a check of the source text by this): driven
+    /// on real files as the two do it (`looked_at` on the window's thread, `may_write`, then
+    /// `document::write_chosen`): a photo, a file held by another program and a name Windows cannot
+    /// keep are refused and stay as they were; a bitmap is replaced; a new name is made, but not
+    /// over a file another program made after the choice.
     #[test]
-    fn copy_to_writes_only_over_a_bitmap() {
-        let text = include_str!("files.rs");
-        let body = text.split("pub fn copy_to()").nth(1).and_then(|t| t.split("\n}\n").next()).unwrap();
-        assert!(body.contains("not_a_bitmap(") && body.contains("refusal(other, &path)"));
+    fn copy_to_and_save_as_write_only_over_a_bitmap() {
+        let dir = std::env::temp_dir().join("bevel95-paint-copy-to-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = |p: &std::path::Path| p.to_string_lossy().into_owned();
+        let bitmap = bmp::write24(&bevel_core::paint_app::picture::Picture::new(2, 2, 0x00FF_FFFF));
+        let copy_to = |path: &str| may_write(path, looked_at(path)).map(|found| document::write_chosen(Path::new(path), &bitmap, found));
+        // A photo under its own name: refused, its bytes stay.
+        let photo = dir.join("photo.jpg");
+        std::fs::write(&photo, b"\xFF\xD8\xFF\xE0 a photo").unwrap();
+        assert!(copy_to(&s(&photo)).is_err());
+        assert_eq!(std::fs::read(&photo).unwrap(), b"\xFF\xD8\xFF\xE0 a photo");
+        // A file named .bmp that is not a bitmap: refused too.
+        let fake = dir.join("fake.bmp");
+        std::fs::write(&fake, b"not a bitmap").unwrap();
+        assert!(copy_to(&s(&fake)).is_err());
+        assert_eq!(std::fs::read(&fake).unwrap(), b"not a bitmap");
+        // Held by another program just now: refused, said so.
+        let held = dir.join("held.bmp");
+        std::fs::write(&held, &bitmap).unwrap();
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let _h = std::fs::OpenOptions::new().read(true).share_mode(0).open(&held).unwrap();
+            let words = copy_to(&s(&held)).unwrap_err();
+            assert!(words.contains("cannot read"), "{words}");
+        }
+        // A name Windows cannot keep.
+        assert!(copy_to(&s(&dir.join("CON.bmp"))).is_err());
+        // A bitmap: replaced (Windows' Save As window asked).
+        let old = dir.join("old.bmp");
+        std::fs::write(&old, &bitmap[..]).unwrap();
+        assert!(matches!(copy_to(&s(&old)), Ok(document::Commit::Saved(_))));
+        // A new name: made.
+        let new = dir.join("new.bmp");
+        assert!(matches!(copy_to(&s(&new)), Ok(document::Commit::Saved(_))));
+        assert_eq!(std::fs::read(&new).unwrap(), bitmap);
+        // A new name, and another program makes the file after the choice: not written over.
+        let late = dir.join("late.bmp");
+        let looked = looked_at(&s(&late));
+        std::fs::write(&late, b"BM another program's").unwrap();
+        let found = may_write(&s(&late), looked).unwrap();
+        assert_eq!(document::write_chosen(&late, &bitmap, found), document::Commit::Appeared);
+        assert_eq!(std::fs::read(&late).unwrap(), b"BM another program's");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
