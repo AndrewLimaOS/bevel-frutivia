@@ -1533,9 +1533,10 @@ fn look_changed_message() -> u32 {
 }
 
 /// Called by the bar after its look or size changed (and was saved): every kit window of
-/// another program hears of it and reads the settings again.
+/// another program hears of it, all with one stamp, and each kind of window follows it once
+/// (`first_look`), reading the settings again.
 pub fn tell_programs_look_changed() {
-    let (class, message) = (wide(KIT_CLASS), look_changed_message());
+    let (class, message, stamp) = (wide(KIT_CLASS), look_changed_message(), next_look_stamp());
     // SAFETY: plain calls; `after` is null or a window this loop just found; the message carries
     // no pointers and is posted, so no program is waited for.
     unsafe {
@@ -1549,7 +1550,7 @@ pub fn tell_programs_look_changed() {
             let mut process = 0;
             GetWindowThreadProcessId(after, &mut process);
             if process != ours {
-                PostMessageW(after, message, 0, 0);
+                PostMessageW(after, message, stamp, 0);
             }
         }
     }
@@ -1889,6 +1890,26 @@ struct KnownKind {
     look_changed: fn(),
     /// After a change of look: what follows every other message (ollow_all).
     follow: fn(),
+    /// The stamp of the last change of look this kind followed (`tell_programs_look_changed`;
+    /// 0: none yet): each window of the kind hears the message, the kind follows it once.
+    last_look: Cell<usize>,
+}
+
+/// Whether a change of look stamped `stamp` is new to a kind that last followed `last` (and notes
+/// it): every window of the kind gets the message, and the kind's `look_changed` updates all its
+/// windows, so only the first message of a stamp is followed (an outside review of 2026-12-12,
+/// fifth round, item 8: ten folder windows made a hundred retheme passes). A message without a
+/// stamp (0, an older bar's) is always followed.
+fn first_look(last: &Cell<usize>, stamp: usize) -> bool {
+    stamp == 0 || last.replace(stamp) != stamp
+}
+
+/// A new stamp for one change of look: this process's id and a count, never 0.
+fn next_look_stamp() -> usize {
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    // SAFETY: a plain query.
+    let pid = unsafe { GetCurrentProcessId() } as usize;
+    (pid << 32) | (COUNT.fetch_add(1, Ordering::Relaxed).wrapping_add(1).max(1) as usize)
 }
 
 thread_local! {
@@ -1901,7 +1922,7 @@ pub fn register<H: Hosted>() {
     KINDS.with(|k| {
         let mut k = k.borrow_mut();
         if !k.iter().any(|kind| kind.id == id) {
-            k.push(KnownKind { id, message: message::<H>, look_changed: H::look_changed, follow: follow_all::<H> });
+            k.push(KnownKind { id, message: message::<H>, look_changed: H::look_changed, follow: follow_all::<H>, last_look: Cell::new(0) });
         }
     });
 }
@@ -2051,11 +2072,15 @@ pub unsafe extern "system" fn kit_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
         && msg >= 0xC000
         && msg == look_changed_message()
     {
-        look_changed();
-        // What follows every other message follows this one too (the review of 2026-12-06,
-        // finding 2: a folder window's tree rows left to read waited for the next message).
-        follow();
-        tell_after_message();
+        // Once per change of look and kind, however many of its windows hear it (`first_look`).
+        let first = kind.is_some_and(|id| KINDS.with(|k| k.borrow().iter().find(|x| x.id == id).is_some_and(|x| first_look(&x.last_look, wparam))));
+        if first {
+            look_changed();
+            // What follows every other message follows this one too (the review of 2026-12-06,
+            // finding 2: a folder window's tree rows left to read waited for the next message).
+            follow();
+            tell_after_message();
+        }
         return 0;
     }
     if let Some(answer) = known.and_then(|(handle, _, _)| handle(hwnd, msg, wparam, lparam)) {
@@ -2155,6 +2180,74 @@ mod focus_tests {
         assert!(keyboard_went_inside(None, true), "no window named, still in front: the page took it");
         assert!(!keyboard_went_inside(None, false), "another program came in front: the field keeps it");
         assert!(!keyboard_went_inside(Some(false), true), "a window outside");
+    }
+}
+
+#[cfg(test)]
+mod look_tests {
+    use super::*;
+
+    struct Folders;
+    struct Other;
+
+    thread_local! {
+        static FOLLOWED: Cell<(u32, u32)> = const { Cell::new((0, 0)) };
+    }
+
+    fn folders_followed() {
+        FOLLOWED.with(|f| f.set((f.get().0 + 1, f.get().1)));
+    }
+
+    fn other_followed() {
+        FOLLOWED.with(|f| f.set((f.get().0, f.get().1 + 1)));
+    }
+
+    fn no_message(_: HWND, _: u32, _: WPARAM, _: LPARAM) -> Option<LRESULT> {
+        None
+    }
+
+    fn nothing() {}
+
+    /// The fifth round's item 8: ten windows of one kind (a program's folder windows) and one of
+    /// another each hear the change of look (the window procedure, as Windows calls it for the
+    /// posted message); each kind's `look_changed`, which updates all its windows, runs ONCE per
+    /// change, and again for the next change. No window is made: the windows are entries of the
+    /// kit's own table, the kinds registered as `register` does.
+    #[test]
+    fn a_change_of_look_updates_each_kind_once_however_many_windows() {
+        let kinds = [(TypeId::of::<Folders>(), folders_followed as fn()), (TypeId::of::<Other>(), other_followed as fn())];
+        KINDS.with(|k| {
+            for (id, look_changed) in kinds {
+                k.borrow_mut().push(KnownKind { id, message: no_message, look_changed, follow: nothing, last_look: Cell::new(0) });
+            }
+        });
+        let windows: Vec<HWND> = (0..11).map(|n| (0x7000_0000usize + n * 16) as HWND).collect();
+        WINDOWS.with(|w| {
+            for (n, &hwnd) in windows.iter().enumerate() {
+                let kind = if n < 10 { kinds[0].0 } else { kinds[1].0 };
+                w.borrow_mut().push(Slot { hwnd, kind, host: None });
+            }
+        });
+        let message = look_changed_message();
+        let tell = |stamp: usize| {
+            for &hwnd in &windows {
+                // SAFETY: the kit's procedure, called as Windows would for a posted message; these
+                // windows are table entries only, and the message touches no window.
+                assert_eq!(unsafe { kit_proc(hwnd, message, stamp, 0) }, 0);
+            }
+        };
+        let first = next_look_stamp();
+        tell(first);
+        assert_eq!(FOLLOWED.with(Cell::get), (1, 1), "each kind once for eleven windows");
+        let second = next_look_stamp();
+        assert_ne!(first, second);
+        tell(second);
+        assert_eq!(FOLLOWED.with(Cell::get), (2, 2), "and once again for the next change");
+        // An older bar's message carries no stamp: followed every time, as before.
+        tell(0);
+        assert_eq!(FOLLOWED.with(Cell::get), (12, 3));
+        WINDOWS.with(|w| w.borrow_mut().retain(|s| !windows.contains(&s.hwnd)));
+        KINDS.with(|k| k.borrow_mut().retain(|x| x.id != kinds[0].0 && x.id != kinds[1].0));
     }
 }
 
