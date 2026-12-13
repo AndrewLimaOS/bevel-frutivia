@@ -42,7 +42,7 @@ use windows_sys::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows_sys::Win32::UI::Shell::{
     ASSOCF_INIT_IGNOREUNKNOWN, ASSOCSTR_PROGID, AssocQueryStringW, DROPFILES, FO_COPY, FO_DELETE, FO_MOVE, FO_RENAME, FOF_ALLOWUNDO, FOF_MULTIDESTFILES,
     FOF_NOCONFIRMATION, FOF_NOCONFIRMMKDIR, FOF_RENAMEONCOLLISION, FOF_WANTNUKEWARNING, ILClone, ILFindLastID, ILFree, ILRemoveLastID,
-    SEE_MASK_INVOKEIDLIST, SHCreateDataObject, SHELLEXECUTEINFOW, SHERB_NOCONFIRMATION, SHEmptyRecycleBinW,
+    SEE_MASK_INVOKEIDLIST, SHCreateDataObject, SHELLEXECUTEINFOW,
     SHCreateStreamOnFileEx, SHFILEOPSTRUCTW, SHFileOperationW, SHMultiFileProperties, SHOP_FILEPATH, SHObjectProperties, SHParseDisplayName,
     SHQUERYRBINFO, SHQueryRecycleBinW, ShellExecuteExW, ShellExecuteW, ShellLink,
 };
@@ -1408,17 +1408,6 @@ pub fn original_name(bytes: &[u8]) -> Option<String> {
     };
     let path = String::from_utf16_lossy(&utf16);
     Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned())
-}
-
-/// Empty Recycle Bin (after Yes in the look's question): Windows' own, without its second
-/// question (its progress window and sound stay).
-pub fn empty_recycle_bin() {
-    on_thread("desktop empty bin", || {
-        // SAFETY: a null root empties every drive's Recycle Bin.
-        let hr = unsafe { SHEmptyRecycleBinW(null_mut(), null(), SHERB_NOCONFIRMATION) };
-        log(&format!("Empty Recycle Bin: 0x{hr:08X}"));
-        changed();
-    });
 }
 
 #[cfg(test)]
