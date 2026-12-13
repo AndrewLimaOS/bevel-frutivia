@@ -5,8 +5,8 @@
 //! closes when anything else is pressed or on Esc, and wears DWM's frame over the glass under Aero.
 //!
 //! Under them, the Wi-Fi networks in range (`wifi::available`, read on a worker thread when the
-//! flyout opens, and after a scan when the refresh button is pressed; the last list read shows
-//! meanwhile): a click selects one, Connect connects with its saved profile (Disconnect for the
+//! flyout opens, at once and again after a scan, and after a scan when the refresh button is
+//! pressed; one scan at a time; the last list read shows meanwhile): a click selects one, Connect connects with its saved profile (Disconnect for the
 //! connected one); an open network without a profile gets one at once, "Connect automatically"
 //! its connection mode; a secured one without a profile opens "Connect to a Network" (`key_dialog`),
 //! which asks for its key; an 802.1X one opens Windows' own list. A click on the adapter's entry folds its networks away (until the flyout closes); with
@@ -16,7 +16,8 @@
 //! instead of the flyout (bar.rs), so it is always within reach.
 //!
 //! Each opening has its own number: a worker's answer carries the number of the flyout it was
-//! started for, and a flyout closed and opened again meanwhile drops it.
+//! started for, and a flyout closed and opened again meanwhile drops it. A Wi-Fi reading is the
+//! exception: the newest one published is told to whichever flyout is open (`tell_flyout`).
 //!
 //! shortcut: Connect and Disconnect close the flyout (Windows 7 keeps it open, "Connecting..."), and
 //! "Connect automatically" is not written to a profile that exists; upgrade when the profile's XML
@@ -25,7 +26,7 @@
 use std::cell::RefCell;
 use std::ptr::{null, null_mut};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use bevel_core::fb::{Framebuffer, Rect};
@@ -72,18 +73,68 @@ struct Snapshot {
 /// (`network::Readings`: an older reading that ends late is dropped; an outside review of
 /// 2026-12-12, finding 31).
 static LAST: Mutex<network::Readings<Snapshot>> = Mutex::new(network::Readings::new(Snapshot { found: Vec::new(), radio_off: false, denied: false }));
-/// The readings' numbers, as they start.
+/// The readings' numbers, as they start reading (after a scan's wait: `readings`).
 static READS: AtomicU64 = AtomicU64::new(0);
+/// A scan and the reading after it are under way (one at a time, program-wide: `scan_now`).
+static SCANNING: AtomicBool = AtomicBool::new(false);
+/// The open flyout's window (0: none): a reading published is the newest, so the flyout open when
+/// it is published is told, whichever opening asked for it (a flyout reopened meanwhile included).
+static FLYOUT: AtomicUsize = AtomicUsize::new(0);
+
+/// What a reading asks of Windows (the tests' seam): the list as Windows has it now, and a scan,
+/// waited for until it ended.
+trait Wlan {
+    fn read(&mut self) -> Snapshot;
+    fn scan(&mut self);
+}
+
+/// Windows' own WLAN service.
+struct Windows;
+
+impl Wlan for Windows {
+    fn read(&mut self) -> Snapshot {
+        let (found, denied) = crate::wifi::available();
+        let radio_off = found.is_empty() && crate::wifi::radio_off();
+        Snapshot { found, radio_off, denied }
+    }
+    fn scan(&mut self) {
+        crate::wifi::scan(crate::wifi::SCAN_LIMIT);
+    }
+}
+
+/// Whether a request that wants a scan starts one: not while one is under way (its reading is
+/// coming, and the flyout is told of it), so nothing ever scans twice at once or in a loop.
+fn scan_now(scanning: &AtomicBool) -> bool {
+    !scanning.swap(true, Ordering::SeqCst)
+}
+
+/// One request's readings: with `first`, the list Windows has now (its store of what the last scan
+/// heard, which after a while holds only the connected network: a report of 2026-12-13); with `scan`, a scan waited for, then the list again. Each reading is numbered as it
+/// starts reading, after the scan's wait (a quicker reading started during the scan never outranks
+/// what the scan found), published into `last` only if no later-started one was (finding 31), and
+/// `told` after each one published.
+fn readings(first: bool, scan: bool, wlan: &mut impl Wlan, reads: &AtomicU64, last: &Mutex<network::Readings<Snapshot>>, mut told: impl FnMut()) {
+    for after_scan in [first.then_some(false), scan.then_some(true)].into_iter().flatten() {
+        if after_scan {
+            wlan.scan();
+        }
+        let read = reads.fetch_add(1, Ordering::SeqCst) + 1;
+        let snapshot = wlan.read();
+        if last.lock().unwrap_or_else(|e| e.into_inner()).publish(read, snapshot) {
+            told();
+        } else {
+            crate::log::log("Windows 7 network: an older Wi-Fi reading ended after a newer one; dropped");
+        }
+    }
+}
 
 /// The reading last published: its networks, radio and refusal notes.
 fn last() -> (Vec<crate::wifi::Available>, bool, bool) {
     let l = LAST.lock().unwrap_or_else(|e| e.into_inner());
     (l.value.found.clone(), l.value.radio_off, l.value.denied)
 }
-/// The open flyout's number (`open` counts them), and the number a read under way was started for
-/// (0: none).
+/// The open flyout's number (`open` counts them).
 static OPENING: AtomicUsize = AtomicUsize::new(0);
-static READING_FOR: AtomicUsize = AtomicUsize::new(0);
 
 struct Open {
     hwnd: HWND,
@@ -194,7 +245,9 @@ pub fn open(owner: HWND) -> bool {
             opening,
         })
     });
-    read_wifi(hwnd, false);
+    FLYOUT.store(hwnd as usize, Ordering::SeqCst);
+    // What Windows has now at once, then a scan's (Windows 7's flyout scanned as it opened).
+    read_wifi(true, true);
     repaint(hwnd);
     // SAFETY: our own window.
     unsafe {
@@ -231,27 +284,36 @@ fn answered(wparam: WPARAM) -> bool {
     with_open(|o| o.opening == wparam).unwrap_or(false)
 }
 
-/// Reads the Wi-Fi networks in range on a worker thread (after a scan with `scan`), then posts
-/// `WM_WIFI_READ` to the flyout; nothing if a read for this opening is under way.
-fn read_wifi(hwnd: HWND, scan: bool) {
-    let Some(opening) = with_open(|o| o.opening) else { return };
-    if READING_FOR.swap(opening, Ordering::SeqCst) == opening {
+/// Reads the Wi-Fi networks in range on a worker thread (`readings`: with `first`, the list Windows
+/// has now; with `scan`, after a scan, unless one is under way: `scan_now`), posting `WM_WIFI_READ`
+/// to the open flyout after each reading published. Asked once as the flyout opens (both), once a
+/// press of refresh (a scan) and after the radio was turned on (the list): never in a loop.
+fn read_wifi(first: bool, scan: bool) {
+    let scan = scan && scan_now(&SCANNING);
+    if !first && !scan {
         return;
     }
-    // Numbered as it starts: published only if no later-started reading was published first.
-    let read = READS.fetch_add(1, Ordering::SeqCst) + 1;
-    on_worker(hwnd, "wi-fi list", Some(WM_WIFI_READ), move || {
+    let started = bevel_winkit::worker::spawn("wi-fi list", move || {
+        readings(first, scan, &mut Windows, &READS, &LAST, tell_flyout);
         if scan {
-            // Read once Windows says the scan ended (at most `SCAN_LIMIT`).
-            crate::wifi::scan(crate::wifi::SCAN_LIMIT);
+            SCANNING.store(false, Ordering::SeqCst);
         }
-        let (found, denied) = crate::wifi::available();
-        let radio_off = found.is_empty() && crate::wifi::radio_off();
-        if !LAST.lock().unwrap_or_else(|e| e.into_inner()).publish(read, Snapshot { found, radio_off, denied }) {
-            crate::log::log("Windows 7 network: an older Wi-Fi reading ended after a newer one; dropped");
-        }
-        let _ = READING_FOR.compare_exchange(opening, 0, Ordering::SeqCst, Ordering::SeqCst);
     });
+    if let Err(e) = started {
+        crate::log::log(&format!("wi-fi list: the thread could not start ({e})"));
+        if scan {
+            SCANNING.store(false, Ordering::SeqCst);
+        }
+    }
+}
+
+/// Tells the open flyout (if any) that a Wi-Fi reading was published.
+fn tell_flyout() {
+    let hwnd = FLYOUT.load(Ordering::SeqCst);
+    if hwnd != 0 {
+        // SAFETY: a plain post; a flyout closed meanwhile drops it.
+        unsafe { PostMessageW(hwnd as HWND, WM_WIFI_READ, OPENING.load(Ordering::SeqCst), 0) };
+    }
 }
 
 /// A Wi-Fi list read: its records always taken (what Connect acts on: adapter, profile, security;
@@ -351,6 +413,7 @@ pub fn close(give_back_focus: bool) -> bool {
     let Some(open) = OPEN.with(|cell| cell.try_borrow_mut().ok().and_then(|mut o| o.take())) else {
         return false;
     };
+    let _ = FLYOUT.compare_exchange(open.hwnd as usize, 0, Ordering::SeqCst, Ordering::SeqCst);
     // SAFETY: our own window; `previous` is checked to still exist.
     unsafe {
         if give_back_focus && !open.previous.is_null() && IsWindow(open.previous) != 0 {
@@ -395,7 +458,7 @@ fn refresh_list(hwnd: HWND) {
     let networks = status::connected_networks();
     with_open(|o| o.networks = networks);
     relayout(hwnd);
-    read_wifi(hwnd, true);
+    read_wifi(false, true);
 }
 
 /// Connect (with the network's saved profile; a new one for an open network; "Connect to a Network"
@@ -652,7 +715,7 @@ pub unsafe extern "system" fn seven_network_proc(hwnd: HWND, msg: u32, wparam: W
             return 0;
         }
         WM_RADIO_ON if answered(wparam) => {
-            read_wifi(hwnd, false);
+            read_wifi(true, false);
             return 0;
         }
         WM_TIMER if wparam == GLOW => {
@@ -671,4 +734,125 @@ pub unsafe extern "system" fn seven_network_proc(hwnd: HWND, msg: u32, wparam: W
     }
     // SAFETY: default handling for everything else.
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn networks(n: usize) -> Vec<crate::wifi::Available> {
+        (0..n)
+            .map(|k| crate::wifi::Available {
+                ssid: format!("N{k}"),
+                signal: 90 - k as u8,
+                secured: true,
+                connected: k == 0,
+                has_profile: k == 0,
+                profile: String::new(),
+                interface: windows_sys::core::GUID::from_u128(0),
+                raw: Vec::new(),
+                auth: 7,
+                cipher: 4,
+            })
+            .collect()
+    }
+
+    /// A fake WLAN: each reading gives the next list's size (the last one again after them), with
+    /// `during` run inside a reading (another request's readings ending meanwhile).
+    struct Fake<'a> {
+        lists: Vec<usize>,
+        scans: usize,
+        during: Option<Box<dyn FnMut() + 'a>>,
+    }
+
+    impl Wlan for Fake<'_> {
+        fn read(&mut self) -> Snapshot {
+            if let Some(mut f) = self.during.take() {
+                f();
+            }
+            let n = if self.lists.len() > 1 { self.lists.remove(0) } else { self.lists[0] };
+            Snapshot { found: networks(n), radio_off: false, denied: false }
+        }
+        fn scan(&mut self) {
+            self.scans += 1;
+        }
+    }
+
+    fn empty() -> Mutex<network::Readings<Snapshot>> {
+        Mutex::new(network::Readings::new(Snapshot { found: Vec::new(), radio_off: false, denied: false }))
+    }
+
+    /// The report of 2026-12-13: Windows' stored list had only the connected network. Opening the
+    /// flyout now reads that at once and again after one scan: the flyout, told of each, ends with
+    /// the scan's five rows (redrawn, the selection kept by its name).
+    #[test]
+    fn the_opening_scans_and_the_flyout_ends_with_the_scans_list() {
+        let (reads, last) = (AtomicU64::new(0), empty());
+        let mut shown: Vec<InRange> = Vec::new();
+        let mut redraws = Vec::new();
+        let mut wlan = Fake { lists: vec![1, 5], scans: 0, during: None };
+        readings(true, true, &mut wlan, &reads, &last, || {
+            let now = in_range(&last.lock().unwrap().value.found);
+            let (redraw, _) = network::list_read(&shown, (false, false), Some(0), &now, (false, false));
+            redraws.push((now.len(), redraw));
+            shown = now;
+        });
+        assert_eq!(wlan.scans, 1, "one scan");
+        assert_eq!(redraws, [(1, true), (5, true)], "told twice; drawn with one row, then with five");
+        assert_eq!(last.lock().unwrap().value.found.len(), 5);
+        // A press of refresh: a scan, then the list (one reading told).
+        let mut told = 0;
+        let mut wlan = Fake { lists: vec![6], scans: 0, during: None };
+        readings(false, true, &mut wlan, &reads, &last, || told += 1);
+        assert_eq!((wlan.scans, told, last.lock().unwrap().value.found.len()), (1, 1, 6));
+    }
+
+    /// A reading that began before another but ends after it does not replace it (finding 31);
+    /// and a reading is numbered when it starts reading, after its scan's wait, so a quick reading
+    /// made while a scan ran never outranks what the scan found.
+    #[test]
+    fn a_late_older_reading_never_replaces_a_newer_one() {
+        let (reads, last) = (AtomicU64::new(0), empty());
+        // A's reading starts (numbered), B's (a scan's five) starts and ends inside it: A's two dropped.
+        let mut told_b = 0;
+        let mut a = Fake {
+            lists: vec![2],
+            scans: 0,
+            during: Some(Box::new(|| readings(true, false, &mut Fake { lists: vec![5], scans: 0, during: None }, &reads, &last, || told_b += 1))),
+        };
+        let mut told_a = 0;
+        readings(true, false, &mut a, &reads, &last, || told_a += 1);
+        assert_eq!((told_a, last.lock().unwrap().value.found.len()), (0, 5), "the older reading is dropped");
+        drop(a);
+        assert_eq!(told_b, 1);
+        // A scan's reading during whose scan a quick reading (one row) was published: the scan's
+        // reading is numbered after it, and its five rows are what stays.
+        let (reads, last) = (AtomicU64::new(0), empty());
+        struct Scanning<'a> {
+            quick: &'a dyn Fn(),
+        }
+        impl Wlan for Scanning<'_> {
+            fn read(&mut self) -> Snapshot {
+                Snapshot { found: networks(5), radio_off: false, denied: false }
+            }
+            fn scan(&mut self) {
+                (self.quick)();
+            }
+        }
+        let quick = || readings(true, false, &mut Fake { lists: vec![1], scans: 0, during: None }, &reads, &last, || {});
+        readings(false, true, &mut Scanning { quick: &quick }, &reads, &last, || {});
+        assert_eq!(last.lock().unwrap().value.found.len(), 5);
+    }
+
+    /// One scan at a time: the opening's scan starts one; a press of refresh or a reopening while it
+    /// runs starts none (its reading is told to the open flyout); once it ended, the next does.
+    #[test]
+    fn one_scan_at_a_time() {
+        let scanning = AtomicBool::new(false);
+        assert!(scan_now(&scanning), "the opening scans");
+        assert!(!scan_now(&scanning), "refresh during it: no second scan");
+        assert!(!scan_now(&scanning), "reopened during it: no second scan");
+        scanning.store(false, Ordering::SeqCst);
+        assert!(scan_now(&scanning), "a press after it ended scans");
+    }
 }
