@@ -513,6 +513,9 @@ mod tests {
                 self.state.set(value);
             }
         }
+        fn first_answers(&self) -> bool {
+            true
+        }
     }
 
     impl View for Fake {

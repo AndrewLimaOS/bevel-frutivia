@@ -289,10 +289,9 @@ pub trait Taskbar {
     /// Windows finds it with no window skipped, answers now (`first_answers_by`). A bar left alive by
     /// `--restore` for its file job may be hung, its stand-in with it: then no call that waits on
     /// that window is made, and the record stays for a later restore. `restore_with` asks this right
-    /// before EVERY `state`, `state_known` and `set_state`. By default yes.
-    fn first_answers(&self) -> bool {
-        true
-    }
+    /// before EVERY `state`, `state_known` and `set_state`. No default: every taskbar says how it
+    /// is proven (restore-taskbar.exe's had none, and so answered yes for any window).
+    fn first_answers(&self) -> bool;
     /// A short wait before looking again.
     fn pause(&self) {}
 }
@@ -437,6 +436,10 @@ impl Taskbar for Pretend {
     }
     fn set_state(&self, value: u32) {
         self.0.set(value);
+    }
+    /// No window of Windows': nothing to wait on.
+    fn first_answers(&self) -> bool {
+        true
     }
 }
 

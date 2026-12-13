@@ -9,7 +9,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use bevel_core::pointer_rule;
-use bevel_core::taskbar_record::{self as record, AUTOHIDE, Places, RECORD_LOCK, RECORD_WAIT, Restored, Taskbar};
+use bevel_core::taskbar_record::{
+    self as record, AUTOHIDE, First, LOOK_WAITS, Places, RECORD_LOCK, RECORD_WAIT, RESTORE_WAITS, Restored, STAND_IN_MARK, Taskbar, Waits,
+    first_answers_by,
+};
 use bevel_core::taskbar_report::{self as report, Known, LOOK_PAUSE, LOOKS, Outcome, View};
 
 use crate::decide::Mode;
@@ -51,13 +54,20 @@ pub fn restore_here(mode: Mode, places: Places, known: Known, strip: Option<usiz
             #[cfg(feature = "test-seam")]
             Mode::StandIn => crate::seam::restore(&places, known),
             Mode::Real => {
-                if let Some(window) = strip {
+                // Windows' taskbar windows are shown FIRST (posted calls: nothing waits), before any
+                // call that waits on the first taskbar window (a review of round 2 of the repairs
+                // after an outside review of 2026-12-12: this ran after the record's calls).
+                show_trays();
+                // The strip given back (ABM_REMOVE waits on the first taskbar window without a
+                // limit) only when that window answered just now.
+                if let Some(window) = strip
+                    && Windows.first_answers()
+                {
                     let mut abd = appbar_data(window as HWND);
                     // SAFETY: a correctly sized APPBARDATA; harmless for a window Windows dropped.
                     unsafe { SHAppBarMessage(ABM_REMOVE, &mut abd) };
                 }
                 let restored = locked(|| record::restore_with(&Windows, &places, &|_| {}));
-                show_trays();
                 broadcast_taskbar_created();
                 give_back_pointers();
                 (restored, seen_after(restored, &Live, known))
@@ -143,7 +153,46 @@ impl Taskbar for Windows {
     fn pause(&self) {
         std::thread::sleep(Duration::from_millis(200));
     }
+    /// The REAL first "Shell_TrayWnd", as SHAppBarMessage finds it (no stand-in skipped), answers
+    /// now; `restore_with` asks it right before every state call.
+    fn first_answers(&self) -> bool {
+        first_answers_of(TRAY_CLASS, RESTORE_WAITS)
+    }
 }
+
+/// The class of Windows' taskbar window (and of Bevel95's stand-ins).
+const TRAY_CLASS: &str = "Shell_TrayWnd";
+
+// The probe of the first window of `class`: the same code as platform/win/src/explorer.rs's
+// (this program has no other file of Bevel95's to share it from; tests/same_probe.rs keeps the two
+// equal).
+// first_answers_of: begin
+/// Whether the first top-level window of `class`, as Windows finds it (FindWindowExW from the top,
+/// no window skipped: the one SHAppBarMessage sends to), answers now (`taskbar_record::first_answers_by`):
+/// none, yes; counted as hung by Windows (IsHungAppWindow), no, and nothing is sent; else WM_NULL with
+/// SMTO_ABORTIFHUNG and the wait for its kind (a Bevel95 stand-in or not, by `STAND_IN_MARK`).
+fn first_answers_of(class: &str, waits: Waits) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IsHungAppWindow, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_NULL};
+    let class = wide(class);
+    let mark = wide(STAND_IN_MARK);
+    // SAFETY: valid null-terminated strings; GetPropW and IsHungAppWindow take any handle.
+    let (first, seen) = unsafe {
+        let first = FindWindowExW(null_mut(), null_mut(), class.as_ptr(), null());
+        let seen = if first.is_null() {
+            First::Nothing
+        } else {
+            First::Window { stand_in: !GetPropW(first, mark.as_ptr()).is_null(), hung: IsHungAppWindow(first) != 0 }
+        };
+        (first, seen)
+    };
+    first_answers_by(seen, waits, |wait| {
+        let mut result = 0usize;
+        let ms = wait.as_millis().min(u128::from(u32::MAX)) as u32;
+        // SAFETY: a message that carries nothing, with a time limit; a stale handle fails harmlessly.
+        unsafe { SendMessageTimeoutW(first, WM_NULL, 0, 0, SMTO_ABORTIFHUNG, ms, &mut result) != 0 }
+    })
+}
+// first_answers_of: end
 
 /// Windows' own taskbar as it is now (nothing is changed by looking).
 pub struct Live;
@@ -159,7 +208,9 @@ impl View for Live {
     }
     fn autohide(&self) -> Option<bool> {
         let tray = explorer_tray();
-        (!tray.is_null() && !stand_in_first() && main_tray() == tray).then(|| Windows.state() & AUTOHIDE != 0)
+        // Asked only right after the first window (Explorer's own here) answered, with a short wait.
+        (!tray.is_null() && !stand_in_first() && main_tray() == tray && first_answers_of(TRAY_CLASS, LOOK_WAITS))
+            .then(|| Windows.state() & AUTOHIDE != 0)
     }
     fn pause(&self) {
         std::thread::sleep(LOOK_PAUSE);
