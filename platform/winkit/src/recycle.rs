@@ -195,11 +195,48 @@ unsafe fn text_of(name: &mut STRRET, child: *const ITEMIDLIST) -> Option<String>
     Some(String::from_utf16_lossy(&buf[..n]))
 }
 
+/// How a listing of the Recycle Bin's items ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ended {
+    /// IEnumIDList::Next said there is nothing more (S_FALSE with no item).
+    AtTheEnd,
+    /// Next answered an error, or S_OK without an item: the list stopped part-way.
+    Broken(HRESULT),
+}
+
+/// A listing split into the items with a parsing name, the items without one (to be let go), and
+/// whether the list was read whole: it ended normally and every item had a name (an outside review
+/// of 2026-12-12, fifth round, item 1: an error from Next was taken for the end of the list and an
+/// item whose name could not be read was left out, so two short lists could agree and Yes emptied
+/// the items neither had named).
+pub fn sort_listing<T>(items: Vec<(T, Option<String>)>, ended: Ended) -> (Vec<(T, String)>, Vec<T>, bool) {
+    let mut named = Vec::with_capacity(items.len());
+    let mut nameless = Vec::new();
+    for (t, p) in items {
+        match p.filter(|p| !p.is_empty()) {
+            Some(p) => named.push((t, p)),
+            None => nameless.push(t),
+        }
+    }
+    let whole = ended == Ended::AtTheEnd && nameless.is_empty();
+    (named, nameless, whole)
+}
+
+/// How much of a listing a reader needs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Need {
+    /// What could be read (a window's display: an item the shell cannot name is left out, as before).
+    WhatCanBeRead,
+    /// All of it or nothing (Empty Recycle Bin's question and its Yes, Restore and delete for good).
+    Whole,
+}
+
 /// Every child of the Recycle Bin with its parsing name: the item lists are the caller's to free.
+/// With `Need::Whole`, None unless the list was read whole.
 ///
 /// # Safety
 /// `bin` must be the Recycle Bin's live IShellFolder.
-unsafe fn children(bin: *mut c_void) -> Option<Vec<(*mut ITEMIDLIST, String)>> {
+unsafe fn children(bin: *mut c_void, need: Need) -> Option<Vec<(*mut ITEMIDLIST, String)>> {
     // SAFETY: as the caller promises.
     unsafe {
         let mut list: *mut c_void = null_mut();
@@ -208,16 +245,23 @@ unsafe fn children(bin: *mut c_void) -> Option<Vec<(*mut ITEMIDLIST, String)>> {
         if hr < 0 {
             return None;
         }
-        let mut out = Vec::new();
         // S_FALSE with no list: an empty Recycle Bin.
         if list.is_null() {
-            return Some(out);
+            return Some(Vec::new());
         }
-        loop {
+        let mut items = Vec::new();
+        let ended = loop {
             let mut child: *mut ITEMIDLIST = null_mut();
             let mut got = 0u32;
-            if method::<Next>(list, NEXT)(list, 1, &mut child, &mut got) != 0 || got == 0 || child.is_null() {
-                break;
+            let hr = method::<Next>(list, NEXT)(list, 1, &mut child, &mut got);
+            if hr == 1 && (got == 0 || child.is_null()) {
+                break Ended::AtTheEnd;
+            }
+            if hr < 0 || got == 0 || child.is_null() {
+                if !child.is_null() {
+                    CoTaskMemFree(child as *const c_void);
+                }
+                break Ended::Broken(hr);
             }
             let mut name = STRRET::default();
             let parsed = if method::<GetDisplayNameOf>(bin, GET_DISPLAY_NAME_OF)(bin, child, SHGDN_FORPARSING, &mut name) >= 0 {
@@ -225,13 +269,30 @@ unsafe fn children(bin: *mut c_void) -> Option<Vec<(*mut ITEMIDLIST, String)>> {
             } else {
                 None
             };
-            match parsed.filter(|p| !p.is_empty()) {
-                Some(p) => out.push((child, p)),
-                None => CoTaskMemFree(child as *const c_void),
+            items.push((child, parsed));
+        };
+        release(list);
+        let (named, nameless, whole) = sort_listing(items, ended);
+        for c in nameless {
+            CoTaskMemFree(c as *const c_void);
+        }
+        if !whole {
+            log(&format!(
+                "Recycle Bin: its list was not read whole ({}){}",
+                match ended {
+                    Ended::AtTheEnd => "an item without a name".to_string(),
+                    Ended::Broken(hr) => format!("stopped part-way, 0x{hr:08X}"),
+                },
+                if need == Need::Whole { "; not used" } else { "; shown as far as read" }
+            ));
+            if need == Need::Whole {
+                for (c, _) in named {
+                    CoTaskMemFree(c as *const c_void);
+                }
+                return None;
             }
         }
-        release(list);
-        Some(out)
+        Some(named)
     }
 }
 
@@ -317,9 +378,20 @@ pub fn ending_of(parsing: &str) -> String {
     }
 }
 
-/// Everything in the Recycle Bin now, as the shell describes it. `None` when the Recycle Bin
-/// could not be read at all (a reader then keeps what it showed). Off the window's thread.
+/// Everything in the Recycle Bin now that the shell could describe, for a window to show. `None`
+/// when the Recycle Bin could not be read at all (a reader then keeps what it showed). Off the
+/// window's thread. Never the ground for deleting anything: that is `read_whole`.
 pub fn read() -> Option<Vec<BinItem>> {
+    read_as(Need::WhatCanBeRead)
+}
+
+/// Everything in the Recycle Bin now, read whole, or None: the list stopped part-way or an item
+/// could not be named (Empty Recycle Bin's question and its Yes go only by this).
+pub fn read_whole() -> Option<Vec<BinItem>> {
+    read_as(Need::Whole)
+}
+
+fn read_as(need: Need) -> Option<Vec<BinItem>> {
     crate::com::init();
     // SAFETY: COM objects through their documented tables; every reference and item list made
     // here is let go before the return.
@@ -331,7 +403,7 @@ pub fn read() -> Option<Vec<BinItem>> {
         }
         let mut folder2: *mut c_void = null_mut();
         method::<QueryInterface>(bin, QUERY_INTERFACE)(bin, &IID_SHELL_FOLDER2, &mut folder2);
-        let Some(kids) = children(bin) else {
+        let Some(kids) = children(bin, need) else {
             if !folder2.is_null() {
                 release(folder2);
             }
@@ -544,7 +616,7 @@ fn act(ids: &[String], work: Work, owner: usize) -> Outcome {
 unsafe fn children_dated(bin: *mut c_void) -> Option<Vec<(*mut ITEMIDLIST, String, u64)>> {
     // SAFETY: as the caller promises; the IShellFolder2 asked for here is let go.
     unsafe {
-        let kids = children(bin)?;
+        let kids = children(bin, Need::Whole)?;
         let mut folder2: *mut c_void = null_mut();
         method::<QueryInterface>(bin, QUERY_INTERFACE)(bin, &IID_SHELL_FOLDER2, &mut folder2);
         let out = kids
@@ -690,12 +762,43 @@ pub fn would_empty() -> Option<Vec<BinItem>> {
     read()
 }
 
-/// Empty Recycle Bin through `empty` (the real one is `SHEmptyRecycleBinW` without Windows' own
-/// question, reached only through `empty_checked`); the tests give their own and never empty this PC's.
-pub fn empty_with(empty: impl FnOnce() -> HRESULT) -> HRESULT {
-    let hr = empty();
-    log(&format!("Empty Recycle Bin: 0x{hr:08X}"));
-    hr
+/// Empty Recycle Bin through `empty`, once for each drive's Recycle Bin in `roots` (the real one is
+/// `SHEmptyRecycleBinW` for that root without Windows' own question, reached only through
+/// `empty_checked`); the answer is the first failure, else the last success. The tests give their
+/// own and never empty this PC's.
+pub fn empty_with(roots: &[String], mut empty: impl FnMut(&str) -> HRESULT) -> HRESULT {
+    let mut answer = 0;
+    for root in roots {
+        let hr = empty(root);
+        if answer >= 0 {
+            answer = hr;
+        }
+    }
+    log(&format!("Empty Recycle Bin: {} drive(s)' Recycle Bin emptied, 0x{answer:08X}", roots.len()));
+    answer
+}
+
+/// The folder whose Recycle Bin holds an item, from its parsing name: the name up to
+/// `\$Recycle.Bin\`, its backslash kept (a drive's root such as `C:\`, or a volume's mount point).
+/// None when the name has no such part.
+pub fn bin_root_of(parsing: &str) -> Option<&str> {
+    const MARK: &str = "\\$recycle.bin\\";
+    let k = parsing.to_ascii_lowercase().find(MARK)?;
+    // ASCII lower-casing keeps every byte's place, so `k` is a boundary in `parsing` too.
+    (k > 0).then(|| &parsing[..=k])
+}
+
+/// The Recycle Bins (`bin_root_of`) that hold the items `ids` name, each once; None when one of them
+/// cannot be told (then nothing is emptied).
+pub fn roots_of(ids: &[String]) -> Option<Vec<String>> {
+    let mut roots: Vec<String> = Vec::new();
+    for id in ids {
+        let root = bin_root_of(parsing_of(id)?)?;
+        if !roots.iter().any(|r| r.eq_ignore_ascii_case(root)) {
+            roots.push(root.to_string());
+        }
+    }
+    Some(roots)
 }
 
 /// What Yes to Empty Recycle Bin found when it looked again.
@@ -707,9 +810,15 @@ pub enum EmptyAnswer {
     /// question is asked again with what it holds now (its items' ids and names; none when it is
     /// empty now: nothing to ask).
     Changed(Vec<(String, String)>),
-    /// It could not be read again: nothing was emptied.
+    /// It could not be read again whole (the list stopped part-way, an item had no name, or an
+    /// item's drive could not be told): nothing was emptied; the window says so.
     Unread,
 }
+
+/// The message when the Recycle Bin could not be read whole for Empty Recycle Bin (Bevel95's own
+/// words, PROVISIONAL: the old Windows had no such case).
+pub const UNREAD_TITLE: &str = "Recycle Bin";
+pub const UNREAD_TEXT: &str = "The Recycle Bin could not be read completely, so nothing was deleted. Please try again.";
 
 /// The same set of items: every id asked about is there and nothing else is.
 pub fn same_set(asked: &[String], now: &[BinItem]) -> bool {
@@ -717,28 +826,40 @@ pub fn same_set(asked: &[String], now: &[BinItem]) -> bool {
 }
 
 /// Yes to Empty Recycle Bin (the review of 2026-12-06, finding 1): the Recycle Bin is read again
-/// (`read`, off the window's thread); only when it holds exactly the items the question named
-/// (`asked`, their ids) is it emptied (`empty`); otherwise nothing is emptied and the question is
-/// to be asked again with the new count or name. The tests give both and never empty this PC's.
-pub fn empty_checked(asked: &[String], read: impl FnOnce() -> Option<Vec<BinItem>>, empty: impl FnOnce() -> HRESULT) -> EmptyAnswer {
+/// whole (`read_whole`, off the window's thread); only when it holds exactly the items the
+/// question named (`asked`, their ids) is it emptied (`empty`, given each drive's Recycle Bin that
+/// holds one of them); otherwise nothing is emptied and the question is to be asked again with the
+/// new count or name. A list not read whole, now or when the question was asked (`asked` is then
+/// short of something, which `read` now finds), never empties: `read` must be `read_whole`, and the
+/// drives emptied are only those whose items were named (an outside review of 2026-12-12, fifth
+/// round, item 1: SHEmptyRecycleBin with no drive emptied every drive's, also the items no list
+/// had shown). The tests give both and never empty this PC's.
+pub fn empty_checked(asked: &[String], read: impl FnOnce() -> Option<Vec<BinItem>>, empty: impl FnMut(&str) -> HRESULT) -> EmptyAnswer {
     let Some(now) = read() else {
-        log("Empty Recycle Bin: the Recycle Bin could not be read again at Yes; nothing emptied");
+        log("Empty Recycle Bin: the Recycle Bin could not be read again whole at Yes; nothing emptied");
         return EmptyAnswer::Unread;
     };
     if !same_set(asked, &now) {
         log(&format!("Empty Recycle Bin: it changed since the question ({} item(s) asked about, {} now); asked again, nothing emptied", asked.len(), now.len()));
         return EmptyAnswer::Changed(now.into_iter().map(|b| (b.id, b.name)).collect());
     }
-    EmptyAnswer::Emptied(empty_with(empty))
+    let Some(roots) = roots_of(asked) else {
+        log("Empty Recycle Bin: an item's drive could not be told; nothing emptied");
+        return EmptyAnswer::Unread;
+    };
+    EmptyAnswer::Emptied(empty_with(&roots, empty))
 }
 
 /// Yes to Empty Recycle Bin from a window (`owner`: Windows' progress window belongs to it): read
-/// again, emptied only if unchanged (`empty_checked`). On a file job's thread.
+/// again whole, emptied only if unchanged, and only the drives' Recycle Bins that hold the items
+/// named (`empty_checked`). On a file job's thread.
 pub fn empty_if_unchanged(asked: &[String], owner: usize) -> EmptyAnswer {
-    let answer = empty_checked(asked, read, || {
+    let answer = empty_checked(asked, read_whole, |root| {
         use windows_sys::Win32::UI::Shell::{SHERB_NOCONFIRMATION, SHEmptyRecycleBinW};
-        // SAFETY: a null root empties every drive's Recycle Bin.
-        unsafe { SHEmptyRecycleBinW(owner as HWND, std::ptr::null(), SHERB_NOCONFIRMATION) }
+        let root: Vec<u16> = root.encode_utf16().chain(std::iter::once(0)).collect();
+        // SAFETY: a NUL-ended path on the drive whose Recycle Bin is emptied (never null: that
+        // would empty every drive's).
+        unsafe { SHEmptyRecycleBinW(owner as HWND, root.as_ptr(), SHERB_NOCONFIRMATION) }
     });
     if matches!(answer, EmptyAnswer::Emptied(_)) {
         crate::file_ops::changed();
@@ -1186,13 +1307,13 @@ mod tests {
     /// emptied; one more, one fewer or a replaced item asks again and empties nothing.
     #[test]
     fn empty_at_yes_empties_only_what_the_question_named() {
-        let a = item("C:\\$R\\$RA.doc", 1, "a.doc");
-        let b = item("C:\\$R\\$RB.doc", 2, "b.doc");
-        let c = item("C:\\$R\\$RC.doc", 3, "c.doc");
+        let a = item("C:\\$Recycle.Bin\\S\\$RA.doc", 1, "a.doc");
+        let b = item("C:\\$Recycle.Bin\\S\\$RB.doc", 2, "b.doc");
+        let c = item("C:\\$Recycle.Bin\\S\\$RC.doc", 3, "c.doc");
         let asked = vec![a.id.clone(), b.id.clone()];
         let run = |now: Vec<BinItem>| {
             let mut emptied = false;
-            let answer = empty_checked(&asked, || Some(now), || {
+            let answer = empty_checked(&asked, || Some(now), |_| {
                 emptied = true;
                 0
             });
@@ -1203,12 +1324,82 @@ mod tests {
         assert_eq!(run(vec![a.clone(), b.clone(), c.clone()]), (EmptyAnswer::Changed(pairs(&[&a, &b, &c])), false), "one more");
         assert_eq!(run(vec![a.clone()]), (EmptyAnswer::Changed(pairs(&[&a])), false), "one fewer");
         assert_eq!(run(vec![a.clone(), c.clone()]), (EmptyAnswer::Changed(pairs(&[&a, &c])), false), "one replaced");
-        let reused = item("C:\\$R\\$RB.doc", 9, "b.doc");
+        let reused = item("C:\\$Recycle.Bin\\S\\$RB.doc", 9, "b.doc");
         assert_eq!(run(vec![a.clone(), reused.clone()]), (EmptyAnswer::Changed(pairs(&[&a, &reused])), false), "a name reused by a later item");
         assert_eq!(run(Vec::new()), (EmptyAnswer::Changed(Vec::new()), false), "emptied elsewhere");
         let mut emptied = false;
-        assert_eq!(empty_checked(&asked, || None, || { emptied = true; 0 }), EmptyAnswer::Unread);
+        assert_eq!(empty_checked(&asked, || None, |_| { emptied = true; 0 }), EmptyAnswer::Unread);
         assert!(!emptied);
+    }
+
+    /// What `children` makes of a listing as Next gave it, with `Need::Whole`: the parsing names
+    /// in order, or None (the pidls stand in as numbers).
+    fn listed(items: Vec<(u32, Option<&str>)>, ended: Ended) -> Option<Vec<String>> {
+        let (named, _nameless, whole) = sort_listing(items.into_iter().map(|(t, p)| (t, p.map(String::from))).collect(), ended);
+        whole.then(|| named.into_iter().map(|(_, p)| p).collect())
+    }
+
+    /// The fifth round's item 1: an enumeration that stops part-way, or an item the shell cannot
+    /// name, is never a list Empty Recycle Bin goes by. Driven as the reads happen: the question is
+    /// asked about a short list, Yes reads again, and the emptying (a fake) is called only for a
+    /// whole list equal to what was asked, and only with the drives of the items named.
+    #[test]
+    fn a_list_not_read_whole_never_empties() {
+        let a = "C:\\$Recycle.Bin\\S-1\\$RA.txt";
+        let b = "C:\\$Recycle.Bin\\S-1\\$RB.txt";
+        let d = "D:\\$Recycle.Bin\\S-1\\$RD.txt";
+        // The listing rules.
+        assert_eq!(listed(vec![(1, Some(a)), (2, Some(b))], Ended::AtTheEnd), Some(vec![a.to_string(), b.to_string()]));
+        assert_eq!(listed(vec![], Ended::AtTheEnd), Some(vec![]), "an empty Recycle Bin is a whole list");
+        assert_eq!(listed(vec![(1, Some(a))], Ended::Broken(0x8007_0015_u32 as HRESULT)), None, "an error from Next is not the end");
+        assert_eq!(listed(vec![(1, Some(a))], Ended::Broken(0)), None, "S_OK without an item is not the end");
+        assert_eq!(listed(vec![(1, Some(a)), (2, None)], Ended::AtTheEnd), None, "an item without a name");
+        assert_eq!(listed(vec![(1, Some(a)), (2, Some(""))], Ended::AtTheEnd), None, "an item with an empty name");
+        // Lenient (a window's display) keeps what could be named, and hands the rest back to free.
+        let (named, nameless, whole) = sort_listing(vec![(1, Some(a.to_string())), (2, None)], Ended::AtTheEnd);
+        assert_eq!((named.len(), nameless, whole), (1, vec![2], false));
+
+        let to_items = |names: Option<Vec<String>>| names.map(|n| n.into_iter().enumerate().map(|(k, p)| item(&p, k as u64 + 1, "x")).collect::<Vec<_>>());
+        let ids = |names: &[&str]| names.iter().enumerate().map(|(k, p)| id_of(p, k as u64 + 1)).collect::<Vec<_>>();
+        let run = |asked: &[String], read: Option<Vec<BinItem>>| {
+            let mut roots = Vec::new();
+            let answer = empty_checked(asked, || read, |r| {
+                roots.push(r.to_string());
+                0
+            });
+            (answer, roots)
+        };
+        // The old hole: B's name could not be read at the question AND at Yes, so both lists were
+        // [A] and agreed; now neither read is a list at all.
+        let short = listed(vec![(1, Some(a)), (2, None)], Ended::AtTheEnd);
+        assert_eq!(short, None, "the question's read gives no list: the desktop shows the message, no question");
+        let (answer, roots) = run(&ids(&[a]), to_items(listed(vec![(1, Some(a)), (2, None)], Ended::AtTheEnd)));
+        assert_eq!((answer, roots), (EmptyAnswer::Unread, vec![]), "Yes on a short read: nothing emptied");
+        let (answer, roots) = run(&ids(&[a]), to_items(listed(vec![(1, Some(a))], Ended::Broken(0x8000_4005_u32 as HRESULT))));
+        assert_eq!((answer, roots), (EmptyAnswer::Unread, vec![]), "Yes on a list stopped part-way: nothing emptied");
+        // A window showed a short list [A] (lenient); Yes reads whole and finds B: asked again.
+        let (answer, roots) = run(&ids(&[a]), to_items(listed(vec![(1, Some(a)), (2, Some(b))], Ended::AtTheEnd)));
+        assert!(matches!(answer, EmptyAnswer::Changed(ref now) if now.len() == 2) && roots.is_empty(), "{answer:?}");
+        // Whole and the same: only the drives of the items named, each once, never all drives.
+        let (answer, roots) = run(&ids(&[a, b, d]), to_items(listed(vec![(1, Some(a)), (2, Some(b)), (3, Some(d))], Ended::AtTheEnd)));
+        assert_eq!((answer, roots), (EmptyAnswer::Emptied(0), vec!["C:\\".to_string(), "D:\\".to_string()]));
+        // An item whose drive cannot be told: nothing emptied.
+        let odd = "C:\\Somewhere\\$RX.txt";
+        let (answer, roots) = run(&ids(&[odd]), to_items(listed(vec![(1, Some(odd))], Ended::AtTheEnd)));
+        assert_eq!((answer, roots), (EmptyAnswer::Unread, vec![]));
+    }
+
+    #[test]
+    fn a_recycle_bin_is_told_by_its_items_parsing_name() {
+        assert_eq!(bin_root_of("C:\\$Recycle.Bin\\S-1\\$RA.txt"), Some("C:\\"));
+        assert_eq!(bin_root_of("d:\\$RECYCLE.BIN\\S-1\\$RA"), Some("d:\\"));
+        assert_eq!(bin_root_of("C:\\Mount\\Vol\\$Recycle.Bin\\S-1\\$RA"), Some("C:\\Mount\\Vol\\"));
+        assert_eq!(bin_root_of("\\\\server\\share\\$RECYCLE.BIN\\S-1\\$RA"), Some("\\\\server\\share\\"));
+        assert_eq!(bin_root_of("$Recycle.Bin\\x"), None);
+        assert_eq!(bin_root_of("C:\\Users\\someone\\a.txt"), None);
+        let ids = [id_of("C:\\$Recycle.Bin\\S\\$R1", 1), id_of("c:\\$recycle.bin\\S\\$R2", 2), id_of("E:\\$Recycle.Bin\\S\\$R3", 0)];
+        assert_eq!(roots_of(&ids), Some(vec!["C:\\".to_string(), "E:\\".to_string()]));
+        assert_eq!(roots_of(&["not an id".to_string()]), None);
     }
 
     #[test]
@@ -1222,12 +1413,15 @@ mod tests {
 
     #[test]
     fn empty_goes_only_through_the_seam_given() {
-        let mut called = false;
-        let hr = empty_with(|| {
-            called = true;
-            0
+        let mut called = Vec::new();
+        let hr = empty_with(&["C:\\".to_string(), "D:\\".to_string()], |r| {
+            called.push(r.to_string());
+            if r == "C:\\" { 0x8007_0005_u32 as HRESULT } else { 0 }
         });
-        assert!(called);
-        assert_eq!(hr, 0);
+        assert_eq!(called, ["C:\\", "D:\\"]);
+        assert_eq!(hr, 0x8007_0005_u32 as HRESULT, "the first failure is the answer");
+        let mut none = 0;
+        assert_eq!(empty_with(&[], |_| { none += 1; 0 }), 0);
+        assert_eq!(none, 0, "no drive named: nothing emptied");
     }
 }

@@ -1835,8 +1835,10 @@ fn bin_delete(hwnd: HWND, by_keyboard: bool) {
 /// the window's thread: only if it holds exactly what the question named is it emptied (Windows'
 /// own emptying, SHEmptyRecycleBin without its second question, a counted file job, its progress
 /// window owned by this window); if anything came, went or was replaced, nothing is emptied and
-/// the question is asked again with what it holds now (the review of 2026-12-06, finding 1). This
-/// deletes every item of the Recycle Bin for good, those of every drive.
+/// the question is asked again with what it holds now (the review of 2026-12-06, finding 1). The
+/// window's list may be short of an item the shell could not name; Yes reads the Recycle Bin again
+/// WHOLE (`recycle::read_whole`), so such an item makes it "changed" or, unreadable, stops with a
+/// message, and only the drives whose items were named are emptied (fifth round, item 1).
 fn bin_empty(hwnd: HWND, by_keyboard: bool) {
     let Some(items) = kit::with::<FolderHost, _>(|h| h.form.view.items.iter().map(|i| (i.id.clone(), i.name.clone())).collect::<Vec<_>>()) else { return };
     ask_empty_of(hwnd, items, by_keyboard);
@@ -1863,11 +1865,21 @@ fn ask_empty_of(hwnd: HWND, items: Vec<(String, String)>, by_keyboard: bool) {
                     answer
                 },
                 move |answer| {
-                    if let recycle::EmptyAnswer::Changed(now) = answer
-                        && kit::windows::<FolderHost>().contains(&hwnd)
-                    {
-                        kit::scope::<FolderHost, _>(hwnd, || restart_reader(hwnd, StartedBy::LookChange));
-                        ask_empty_of(hwnd, now, false);
+                    if !kit::windows::<FolderHost>().contains(&hwnd) {
+                        return;
+                    }
+                    match answer {
+                        recycle::EmptyAnswer::Changed(now) => {
+                            kit::scope::<FolderHost, _>(hwnd, || restart_reader(hwnd, StartedBy::LookChange));
+                            ask_empty_of(hwnd, now, false);
+                        }
+                        // Not read whole at Yes (fifth round, item 1): nothing emptied, and said so.
+                        recycle::EmptyAnswer::Unread => {
+                            if let Some(place) = confirm_place(hwnd) {
+                                confirm::show_message(place, recycle::UNREAD_TITLE, recycle::UNREAD_TEXT);
+                            }
+                        }
+                        recycle::EmptyAnswer::Emptied(_) => {}
                     }
                 },
             );

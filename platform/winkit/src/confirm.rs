@@ -218,10 +218,15 @@ pub fn close_asked() {
 /// read stops (an outside review of 2026-12-12, finding 1: the desktop's Yes emptied whatever the
 /// Recycle Bin held by then, every drive's).
 pub fn ask_empty(place: Place, by_keyboard: bool) {
-    let started = crate::off_thread::run("recycle bin question", crate::recycle::read, move |items: Option<Vec<crate::recycle::BinItem>>| {
+    // Read whole or not at all (an outside review of 2026-12-12, fifth round, item 1): a question
+    // asked about part of the Recycle Bin is never the ground for emptying it.
+    let started = crate::off_thread::run("recycle bin question", crate::recycle::read_whole, move |items: Option<Vec<crate::recycle::BinItem>>| {
         match items {
             Some(items) => ask_empty_items(place, items.into_iter().map(|b| (b.id, b.name)).collect(), by_keyboard),
-            None => log("Empty Recycle Bin: the Recycle Bin could not be read; no question"),
+            None => {
+                log("Empty Recycle Bin: the Recycle Bin could not be read whole; no question, the message instead");
+                show_message(place, crate::recycle::UNREAD_TITLE, crate::recycle::UNREAD_TEXT);
+            }
         }
     });
     if !started {
@@ -273,12 +278,10 @@ fn empty_after_yes(asked: Vec<String>, again: Option<Box<Place>>) {
             }
             answer
         },
-        move |answer| {
-            if let crate::recycle::EmptyAnswer::Changed(now) = answer
-                && let Some(place) = again
-            {
-                ask_empty_items(*place, now, false);
-            }
+        move |answer| match (answer, again) {
+            (crate::recycle::EmptyAnswer::Changed(now), Some(place)) => ask_empty_items(*place, now, false),
+            (crate::recycle::EmptyAnswer::Unread, Some(place)) => show_message(*place, crate::recycle::UNREAD_TITLE, crate::recycle::UNREAD_TEXT),
+            _ => {}
         },
     );
     if !started {
