@@ -117,11 +117,16 @@ fn give_back() {
     // that answers (as the bar's end and the panic hook do; fifth round, item 4: unproven here, a
     // stalled Explorer held this give-back without a limit). One that does not answer drops the
     // appbar of the bar's window when the window goes.
-    crate::explorer::show_trays();
-    if bar != 0 && crate::explorer::first_window_answers() {
-        crate::appbar::remove(bar as windows_sys::Win32::Foundation::HWND);
-    }
-    crate::explorer::restore();
+    bevel_core::taskbar_record::give_back(
+        crate::explorer::show_trays,
+        || {},
+        || bar != 0 && crate::explorer::first_window_answers(),
+        || {
+            crate::appbar::remove(bar as windows_sys::Win32::Foundation::HWND);
+        },
+        || {},
+        crate::explorer::restore,
+    );
 }
 
 /// Shows `text` once, in Windows' own box, on a thread of its own (so a panicking window thread

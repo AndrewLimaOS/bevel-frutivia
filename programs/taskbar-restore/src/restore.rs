@@ -75,15 +75,22 @@ pub fn restore_here(mode: Mode, guard: Guard, places: Places, known: Known, stri
                 show_trays();
                 let restored = guarded(guard, || {
                     // The strip given back (ABM_REMOVE waits on the first taskbar window without a
-                    // limit) only when that window answered just now.
-                    if let Some(window) = strip
-                        && Windows.first_answers()
-                    {
-                        let mut abd = appbar_data(window as HWND);
-                        // SAFETY: a correctly sized APPBARDATA; harmless for a window Windows dropped.
-                        unsafe { SHAppBarMessage(ABM_REMOVE, &mut abd) };
-                    }
-                    record::restore_with(&Windows, &places, &|_| {})
+                    // limit) only when that window answered just now; then the setting. The core's
+                    // order (`record::give_back`, tested by behaviour); shown above already.
+                    record::give_back(
+                        || {},
+                        || {},
+                        || strip.is_some() && Windows.first_answers(),
+                        || {
+                            if let Some(window) = strip {
+                                let mut abd = appbar_data(window as HWND);
+                                // SAFETY: a correctly sized APPBARDATA; harmless for a window Windows dropped.
+                                unsafe { SHAppBarMessage(ABM_REMOVE, &mut abd) };
+                            }
+                        },
+                        || {},
+                        || record::restore_with(&Windows, &places, &|_| {}),
+                    )
                 });
                 // Skipped (the watch mode without the lock, or a bar holds the place): nothing more
                 // either (the pointers and the broadcast belong to that bar now); the watcher looks

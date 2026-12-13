@@ -6143,17 +6143,20 @@ fn on_destroy(bar: HWND) {
     with_app(|app| app.ours = false);
     // Windows' taskbar is asked to show FIRST (posted calls: nothing waits), before any call that
     // waits on Explorer (a review of round 2 of the repairs after an outside review of 2026-12-12).
-    explorer::show_trays();
-    tray::stop();
     // The strip is given back only by a taskbar that answers (ABM_REMOVE waits on it without a
-    // limit); one that does not drops the appbar of this window when the window goes.
-    if explorer::first_window_answers() {
-        appbar::remove(bar);
-    } else {
-        log("bar closing: Windows' taskbar did not answer in time; its strip is not asked for back (it follows the bar's window)");
-    }
+    // limit); one that does not drops the appbar of this window when the window goes. The order is
+    // the core's (`taskbar_record::give_back`), tested by behaviour.
+    let restored = bevel_core::taskbar_record::give_back(
+        explorer::show_trays,
+        tray::stop,
+        explorer::first_window_answers,
+        || {
+            appbar::remove(bar);
+        },
+        || log("bar closing: Windows' taskbar did not answer in time; its strip is not asked for back (it follows the bar's window)"),
+        explorer::restore,
+    );
     // Put back, then looked at (a second at most): the exit line says what was found.
-    let restored = explorer::restore();
     let taskbar = explorer::look_now(restored);
     tray::broadcast_taskbar_created();
     // Connect to a Network goes, a connection under way undone now (its profile made with the
@@ -7423,7 +7426,7 @@ mod tests {
         let src = include_str!("bar.rs");
         let end = &src[src.find("fn on_destroy(").unwrap()..src.find("unsafe extern \"system\" fn bar_proc(").unwrap()];
         let (restore, decide, give_up) = (
-            end.find("let restored = explorer::restore();").unwrap(),
+            end.find("let restored = bevel_core::taskbar_record::give_back(").unwrap(),
             end.find("EXIT_WAIT_DUE.store(bevel_core::taskbar_record::waits_at_exit(restored, ordinary)").unwrap(),
             end.find("give_up_place();").unwrap(),
         );

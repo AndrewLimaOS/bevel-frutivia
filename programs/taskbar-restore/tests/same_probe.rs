@@ -26,17 +26,22 @@ fn the_probe_is_the_bars_own() {
 
 /// The restore here shows Windows' taskbar first, proves the first window before its own ABM_REMOVE,
 /// and its taskbar proves the first window (the record's code asks it before every state call).
+/// The proof, the strip and the setting go in the core's order (`record::give_back`), tested by
+/// behaviour there and below (the fifth round replaced the order's text check); what stays a look at
+/// the source: the taskbar is shown before the guard, and the program's calls go through it.
 #[test]
 fn the_restore_here_shows_first_and_proves_before_it_waits() {
+    use bevel_core::taskbar_record as record;
+    // The order, driven: a taskbar that does not answer is never asked for the strip.
+    for answers in [true, false] {
+        let steps = std::cell::RefCell::new(Vec::new());
+        record::give_back(|| {}, || {}, || answers, || steps.borrow_mut().push("remove"), || {}, || steps.borrow_mut().push("restore"));
+        assert_eq!(steps.take(), if answers { vec!["remove", "restore"] } else { vec!["restore"] });
+    }
     let src = include_str!("../src/restore.rs");
     let here = &src[src.find("Mode::Real => {").unwrap()..src.find("give_back_pointers();").unwrap()];
-    let (shown, proof, remove, record) = (
-        here.find("show_trays();").unwrap(),
-        here.find("Windows.first_answers()").unwrap(),
-        here.find("SHAppBarMessage(ABM_REMOVE").unwrap(),
-        here.find("record::restore_with(").unwrap(),
-    );
-    assert!(shown < proof && proof < remove && remove < record, "{here}");
+    let (shown, give_back) = (here.find("show_trays();").unwrap(), here.find("record::give_back(").unwrap());
+    assert!(shown < give_back && here.contains("Windows.first_answers()") && here.contains("record::restore_with("), "{here}");
     assert_eq!(here.matches("show_trays();").count(), 1);
     assert!(src.contains("fn first_answers(&self) -> bool {\n        first_answers_of(TRAY_CLASS, RESTORE_WAITS)\n    }"));
     let look = &src[src.find("fn autohide(&self)").unwrap()..];

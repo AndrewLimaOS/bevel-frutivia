@@ -481,6 +481,33 @@ pub fn wait_at_exit(
     AtExit::NotAnswered
 }
 
+/// The give-back's order wherever Bevel95 lets go of Windows' taskbar for good (the bar's end, the
+/// could-not-start box, the panic hook on the bar's own thread): Windows' taskbar windows shown
+/// FIRST (`show`: posted calls, nothing waits), Bevel95's stand-in stopped (`stop`, so the calls
+/// below reach Explorer), the strip asked back (`remove`, which waits on the first taskbar window
+/// without a limit) only right after that window answered (`answers`; else `skipped`: the appbar
+/// goes with the bar's window), then the setting put back (`restore`, which proves the window
+/// before each call itself). One function for every path, so the order is tested by behaviour
+/// (the fifth round of the repairs after the outside review of 2026-12-12 replaced checks of the
+/// source text by `the_give_back_shows_first_and_asks_only_an_answering_taskbar`).
+pub fn give_back<R>(
+    show: impl FnOnce(),
+    stop: impl FnOnce(),
+    answers: impl FnOnce() -> bool,
+    remove: impl FnOnce(),
+    skipped: impl FnOnce(),
+    restore: impl FnOnce() -> R,
+) -> R {
+    show();
+    stop();
+    if answers() {
+        remove();
+    } else {
+        skipped();
+    }
+    restore()
+}
+
 /// What the bar still owes Windows' taskbar while it runs (an outside review of 2026-12-12, fifth
 /// round, item 4): an appbar call skipped because the first taskbar window did not answer (`strip`:
 /// the strip given back while switched to Windows' taskbar, or the reservation while Bevel95's bar
@@ -788,6 +815,36 @@ mod tests {
         assert_eq!(wait_at_exit(now, || true, || Again::Done(gone), pause), AtExit::Restored(gone));
         // Each look is quick: the answer's probe waits 200 ms at most (`LOOK_WAITS`).
         assert!(LOOK_WAITS.other < EXIT_LOOK && LOOK_WAITS.stand_in < EXIT_LOOK);
+    }
+
+    /// The give-back's order (`give_back`, used by the bar's end, the could-not-start box and the
+    /// panic hook on the bar's thread): shown first, the stand-in stopped, the strip asked back only
+    /// right after a proof that answered, the setting last; a taskbar that does not answer is never
+    /// asked for the strip, and the setting is still put back (the restore proves its own calls).
+    #[test]
+    fn the_give_back_shows_first_and_asks_only_an_answering_taskbar() {
+        use std::cell::RefCell;
+        for answers in [true, false] {
+            let steps = RefCell::new(Vec::new());
+            let step = |s: &'static str| steps.borrow_mut().push(s);
+            let restored = give_back(
+                || step("show"),
+                || step("stop"),
+                || {
+                    step("probe");
+                    answers
+                },
+                || step("remove"),
+                || step("skipped"),
+                || {
+                    step("restore");
+                    Restored::PutBack
+                },
+            );
+            assert_eq!(restored, Restored::PutBack);
+            let want: &[&str] = if answers { &["show", "stop", "probe", "remove", "restore"] } else { &["show", "stop", "probe", "skipped", "restore"] };
+            assert_eq!(steps.take(), want, "answers: {answers}");
+        }
     }
 
     /// The fifth round's item 4: what the switch to Windows' taskbar left owed (the strip not given
