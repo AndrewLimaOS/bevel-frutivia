@@ -25,7 +25,7 @@
 use std::cell::RefCell;
 use std::ptr::{null, null_mut};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use bevel_core::fb::{Framebuffer, Rect};
@@ -60,11 +60,26 @@ const WM_WIFI_READ: u32 = WM_APP + 1;
 /// Posted when the radio was asked to turn on (`turn_radio_on`): the list is read again.
 const WM_RADIO_ON: u32 = WM_APP + 2;
 
-/// The Wi-Fi networks last read (shown at once when the flyout opens), and a read under way.
-static LAST: Mutex<Vec<crate::wifi::Available>> = Mutex::new(Vec::new());
-/// Every Wi-Fi adapter's radio was off at the last read; the list was refused (location access).
-static RADIO_OFF: AtomicBool = AtomicBool::new(false);
-static DENIED: AtomicBool = AtomicBool::new(false);
+/// One Wi-Fi reading: the networks in range with everything Connect needs (adapter, profile,
+/// security); every adapter's radio was off; the list was refused (location access).
+struct Snapshot {
+    found: Vec<crate::wifi::Available>,
+    radio_off: bool,
+    denied: bool,
+}
+
+/// The Wi-Fi reading last published (shown at once when the flyout opens), by its reading's number
+/// (`network::Readings`: an older reading that ends late is dropped; an outside review of
+/// 2026-12-12, finding 31).
+static LAST: Mutex<network::Readings<Snapshot>> = Mutex::new(network::Readings::new(Snapshot { found: Vec::new(), radio_off: false, denied: false }));
+/// The readings' numbers, as they start.
+static READS: AtomicU64 = AtomicU64::new(0);
+
+/// The reading last published: its networks, radio and refusal notes.
+fn last() -> (Vec<crate::wifi::Available>, bool, bool) {
+    let l = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    (l.value.found.clone(), l.value.radio_off, l.value.denied)
+}
 /// The open flyout's number (`open` counts them), and the number a read under way was started for
 /// (0: none).
 static OPENING: AtomicUsize = AtomicUsize::new(0);
@@ -120,9 +135,8 @@ pub fn open(owner: HWND) -> bool {
     };
     close(false);
     let networks = status::connected_networks();
-    let found = LAST.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let (found, radio_off, denied) = last();
     let shown = in_range(&found);
-    let (radio_off, denied) = (RADIO_OFF.load(Ordering::SeqCst), DENIED.load(Ordering::SeqCst));
     let aero = with_app(|app| app.aero_glass()).unwrap_or(false);
     let list = WifiList { networks: &shown, radio_off, denied, ..WifiList::default() };
     let (layout, rect, aero) = laid_out(dpi, networks.len(), list, factor, centre, bar_top, screen, aero);
@@ -224,6 +238,8 @@ fn read_wifi(hwnd: HWND, scan: bool) {
     if READING_FOR.swap(opening, Ordering::SeqCst) == opening {
         return;
     }
+    // Numbered as it starts: published only if no later-started reading was published first.
+    let read = READS.fetch_add(1, Ordering::SeqCst) + 1;
     on_worker(hwnd, "wi-fi list", Some(WM_WIFI_READ), move || {
         if scan {
             crate::wifi::scan();
@@ -231,27 +247,26 @@ fn read_wifi(hwnd: HWND, scan: bool) {
             std::thread::sleep(Duration::from_secs(3));
         }
         let (found, denied) = crate::wifi::available();
-        RADIO_OFF.store(found.is_empty() && crate::wifi::radio_off(), Ordering::SeqCst);
-        DENIED.store(denied, Ordering::SeqCst);
-        *LAST.lock().unwrap_or_else(|e| e.into_inner()) = found;
+        let radio_off = found.is_empty() && crate::wifi::radio_off();
+        if !LAST.lock().unwrap_or_else(|e| e.into_inner()).publish(read, Snapshot { found, radio_off, denied }) {
+            crate::log::log("Windows 7 network: an older Wi-Fi reading ended after a newer one; dropped");
+        }
         let _ = READING_FOR.compare_exchange(opening, 0, Ordering::SeqCst, Ordering::SeqCst);
     });
 }
 
-/// A Wi-Fi list read: shown if it changed, the selected network kept by its name.
+/// A Wi-Fi list read: its records always taken (what Connect acts on: adapter, profile, security;
+/// an outside review of 2026-12-12, finding 31), drawn again only if what it shows changed, the
+/// selected network kept by its name.
 fn wifi_read(hwnd: HWND) {
-    let found = LAST.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let (found, radio_off, denied) = last();
     let shown = in_range(&found);
-    let (radio_off, denied) = (RADIO_OFF.load(Ordering::SeqCst), DENIED.load(Ordering::SeqCst));
     let changed = with_open(|o| {
-        if o.shown == shown && o.radio_off == radio_off && o.denied == denied {
-            return false;
-        }
+        let (redraw, selected) = network::list_read(&o.shown, (o.radio_off, o.denied), o.selected, &shown, (radio_off, denied));
         (o.radio_off, o.denied) = (radio_off, denied);
-        let name = o.selected.and_then(|k| o.shown.get(k)).map(|n| n.name.clone());
-        o.selected = name.and_then(|name| shown.iter().position(|n| n.name == name));
+        o.selected = selected;
         (o.found, o.shown) = (found, shown);
-        true
+        redraw
     });
     if changed == Some(true) {
         relayout(hwnd);

@@ -245,6 +245,44 @@ pub struct InRange {
     pub connected: bool,
 }
 
+/// The Wi-Fi list as last published, with the number of the reading it came from (readings are
+/// numbered as they start): a reading that ends after a later-started one was published is dropped,
+/// so an older worker never puts back what a newer one replaced (an outside review of 2026-12-12,
+/// finding 31). `value` carries everything an action needs (each network's adapter, profile and
+/// security), not only what the rows show.
+#[derive(Debug)]
+pub struct Readings<T> {
+    published: u64,
+    pub value: T,
+}
+
+impl<T> Readings<T> {
+    pub const fn new(value: T) -> Readings<T> {
+        Readings { published: 0, value }
+    }
+
+    /// Publishes `value` of reading `read`; false (dropped) when a later-started reading was
+    /// published already.
+    pub fn publish(&mut self, read: u64, value: T) -> bool {
+        if read <= self.published {
+            return false;
+        }
+        self.published = read;
+        self.value = value;
+        true
+    }
+}
+
+/// A Wi-Fi reading arrived while the flyout is open: whether it is laid out and drawn again (only
+/// when what it shows changed: `shown` rows and the radio and refusal notes), and the selected row
+/// kept by its name. The records behind the rows are taken in either case (finding 31: a network
+/// forgotten in Windows keeps its row and bars, but no longer its profile, and Connect must know).
+pub fn list_read(was: &[InRange], was_notes: (bool, bool), selected: Option<usize>, now: &[InRange], now_notes: (bool, bool)) -> (bool, Option<usize>) {
+    let redraw = was != now || was_notes != now_notes;
+    let name = selected.and_then(|k| was.get(k)).map(|n| &n.name);
+    (redraw, name.and_then(|name| now.iter().position(|n| &n.name == name)))
+}
+
 /// Windows 7's bars for a signal quality of 0 to 100 (WlanMM.dll): none at 0, else a fifth's worth
 /// and one more, at most five (1..=19 one, 80..=100 five).
 pub fn bars(quality: u8) -> u8 {
@@ -668,6 +706,27 @@ pub fn paint_aero(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An outside review of 2026-12-12, finding 31: a reading that started before another but ends
+    /// after it is dropped; and a reading whose rows look the same is not drawn again, but its
+    /// records are still the ones the flyout acts on (the platform takes them in any case), the
+    /// selection kept by its name.
+    #[test]
+    fn a_wifi_reading_is_published_newest_first_and_its_records_always_taken() {
+        let mut list = Readings::new(vec!["none"]);
+        assert!(list.publish(2, vec!["newer"]));
+        assert!(!list.publish(1, vec!["older"]), "started first, ended last: dropped");
+        assert_eq!(list.value, ["newer"]);
+        assert!(list.publish(3, vec!["newest"]));
+        let row = |name: &str| InRange { name: name.into(), bars: 3, secured: true, connected: false };
+        let rows = [row("Home"), row("Cafe")];
+        // The same rows (a profile forgotten in Windows changes nothing they show): not drawn again.
+        assert_eq!(list_read(&rows, (false, false), Some(1), &rows, (false, false)), (false, Some(1)));
+        // Another order: drawn again, the selection follows its name.
+        let swapped = [row("Cafe"), row("Home")];
+        assert_eq!(list_read(&rows, (false, false), Some(1), &swapped, (false, false)), (true, Some(0)));
+        assert_eq!(list_read(&rows, (false, false), Some(0), &rows[1..], (true, false)), (true, None), "gone: no selection");
+    }
 
     const DPIS: [Dpi; 5] = [Dpi::P100, Dpi::P125, Dpi::P150, Dpi::P175, Dpi::P200];
 
