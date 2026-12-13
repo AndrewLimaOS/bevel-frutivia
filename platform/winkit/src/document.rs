@@ -383,6 +383,10 @@ trait Calls {
     fn replace_file(&self, target: &[u16], temp: &[u16], backup: &[u16]) -> Result<(), i32>;
     /// MoveFileExW without replacing anything.
     fn move_new(&self, from: &[u16], to: &[u16]) -> bool;
+    /// The moved-aside version's identity (`read_aside`).
+    fn read_aside(&self, path: &Path) -> Option<(Identity, bool)> {
+        read_aside(path)
+    }
 }
 
 struct Windows;
@@ -451,13 +455,20 @@ fn replace(target: &Path, temp: &Path, dir: &Path, short: &str, calls: &dyn Call
     loop {
         let code = match calls.replace_file(&w_target, &w_temp, &w_backup) {
             Ok(()) => {
-                match expected.map(|e| aside_is(&e, read_aside(&backup))) {
+                match expected.map(|e| aside_is(&e, calls.read_aside(&backup))) {
                     Some(Aside::Changed) if backup.exists() => {
                         log("a save found the file changed by another program at the last moment; that version is kept beside it (.bevel95-old-...tmp)");
                         return Ok(Some(backup.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
                     }
-                    // Not proven changed: no claim of a change, no copy kept.
-                    Some(Aside::CannotTell) => log("a save could not read the version it moved aside just now; it is not counted as changed"),
+                    // Not proven changed and not proven the same (a review of round 2 of the repairs
+                    // after an outside review of 2026-12-12: it was deleted): no claim of a change,
+                    // and no deletion either. It stays beside the document under its `-old-` name,
+                    // which Bevel95 never clears; the person sees nothing, the log says so without
+                    // the name (the log's rule).
+                    Some(Aside::CannotTell) => {
+                        log("a save could not read the version it moved aside just now; it is not counted as changed, and it is kept beside the document (.bevel95-old-...tmp)");
+                        return Ok(None);
+                    }
                     _ => {}
                 }
                 remove_or_say(&backup);
@@ -823,6 +834,53 @@ mod tests {
         assert!(old.contains(OLD_MARK) && new.contains(SAVE_MARK));
         let words = Refusal::parted_words("letter.text", &old, &new);
         assert!(words.contains("nothing is under that name now") && words.contains(&old) && words.contains(&new));
+    }
+
+    /// Windows' own calls, except that the moved-aside version cannot be read (an antivirus holding
+    /// it, a stick pulled at that moment).
+    struct AsideUnreadable;
+
+    impl Calls for AsideUnreadable {
+        fn replace_file(&self, target: &[u16], temp: &[u16], backup: &[u16]) -> Result<(), i32> {
+            Windows.replace_file(target, temp, backup)
+        }
+        fn move_new(&self, from: &[u16], to: &[u16]) -> bool {
+            Windows.move_new(from, to)
+        }
+        fn read_aside(&self, _: &Path) -> Option<(Identity, bool)> {
+            None
+        }
+    }
+
+    /// A review of round 2 of the repairs after an outside review of 2026-12-12: a version moved
+    /// aside that could not be read was deleted although it was never proven to be the one expected.
+    /// Now it is kept beside the document under its `-old-` name (never cleared by Bevel95), and the
+    /// save is not reported as a change; when it can be read and is the one expected, it goes.
+    #[test]
+    fn a_version_moved_aside_that_cannot_be_read_is_kept() {
+        let dir = scratch("aside-unread");
+        let doc = dir.join("letter.text");
+        fs::write(&doc, b"old words").unwrap();
+        let expected = identity(&doc).unwrap();
+        let (temp, mut f) = new_temp(&dir, "letter.text", SAVE_MARK).unwrap();
+        f.write_all(b"new words").unwrap();
+        drop(f);
+        assert_eq!(replace(&doc, &temp, &dir, "letter.text", &AsideUnreadable, Some(expected)), Ok(None), "no claim of a change");
+        assert_eq!(fs::read(&doc).unwrap(), b"new words");
+        let left = names(&dir);
+        assert_eq!(left.len(), 2, "{left:?}");
+        let aside = left.iter().find(|n| n.contains(OLD_MARK)).expect("the version moved aside is kept");
+        assert_eq!(fs::read(dir.join(aside)).unwrap(), b"old words");
+        assert!(!may_clear(aside, &dir, &|_| false), "and never cleared by a later save");
+        // Readable and the one expected: it goes, as before.
+        fs::remove_file(dir.join(aside)).unwrap();
+        let expected = identity(&doc).unwrap();
+        let (temp, mut f) = new_temp(&dir, "letter.text", SAVE_MARK).unwrap();
+        f.write_all(b"newer words").unwrap();
+        drop(f);
+        assert_eq!(replace(&doc, &temp, &dir, "letter.text", &Windows, Some(expected)), Ok(None));
+        assert_eq!(names(&dir), vec!["letter.text"]);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// `write_document`'s tail with a scripted Windows: the temporary file goes only when the new
