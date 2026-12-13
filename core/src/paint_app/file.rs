@@ -118,9 +118,18 @@ pub const WORK_FAILED: &str = "Paint could not finish reading or saving the file
 
 /// File > Set As Wallpaper (Tiled / Centered): background.txt's text with the look's wallpaper
 /// made the picture's file (its whole path, as Display Properties' Browse... keeps a person's own
-/// picture), tiled or centred; the look's pattern and every other look's lines stay.
-pub fn wallpaper_text(text: &str, era: crate::theme::Era, path: &str, tiled: bool) -> String {
+/// picture), tiled or centred; the look's pattern and every other look's lines stay. Under XP's bar
+/// style (`xp`) the XP style's own choice is the one changed, never the 2000 look's that its
+/// programs draw in (an outside review of 2026-12-12, finding 21: XP's desktop did not change and
+/// the 2000 look's wallpaper did).
+pub fn wallpaper_text(text: &str, era: crate::theme::Era, xp: bool, path: &str, tiled: bool) -> String {
     use crate::display::{self, Show};
+    if xp {
+        let mut choice = display::parse_xp(text);
+        choice.wallpaper = Some(path.to_string());
+        choice.show = if tiled { Show::Tile } else { Show::Center };
+        return display::with_xp_choice(text, &choice);
+    }
     let i = match era {
         crate::theme::Era::Win95 => 0,
         crate::theme::Era::Win98 => 1,
@@ -160,13 +169,31 @@ mod tests {
     fn set_as_wallpaper_changes_only_the_looks_wallpaper() {
         use crate::display::{Show, parse};
         use crate::theme::Era;
-        let t = wallpaper_text("", Era::Win98, "C:\\Pictures\\kid.bmp", true);
+        let t = wallpaper_text("", Era::Win98, false, "C:\\Pictures\\kid.bmp", true);
         let c = parse(&t);
         assert_eq!(c[1].wallpaper.as_deref(), Some("C:\\Pictures\\kid.bmp"));
         assert_eq!(c[1].show, Show::Tile);
         assert_eq!(c[0], crate::display::Choice::plain(), "95's lines stay");
-        let again = wallpaper_text(&t, Era::Win98, "C:\\Pictures\\kid.bmp", false);
+        let again = wallpaper_text(&t, Era::Win98, false, "C:\\Pictures\\kid.bmp", false);
         assert_eq!(parse(&again)[1].show, Show::Center);
+    }
+
+    /// An outside review of 2026-12-12, finding 21: under XP's bar style (Paint draws in the 2000
+    /// look) Set As Wallpaper changes the XP style's choice, and the 2000 look's stays; and the other
+    /// way round.
+    #[test]
+    fn set_as_wallpaper_under_xp_changes_xps_choice_only() {
+        use crate::display::{Show, parse, parse_xp, xp_default};
+        use crate::theme::Era;
+        let classic = wallpaper_text("", Era::Win2000, false, "C:\\Pictures\\old.bmp", true);
+        let both = wallpaper_text(&classic, Era::Win2000, true, "C:\\Pictures\\kid.bmp", false);
+        let xp = parse_xp(&both);
+        assert_eq!((xp.wallpaper.as_deref(), xp.show), (Some("C:\\Pictures\\kid.bmp"), Show::Center));
+        assert_eq!(parse(&both)[2], parse(&classic)[2], "the 2000 look's choice stays");
+        assert_eq!(parse(&both)[2].wallpaper.as_deref(), Some("C:\\Pictures\\old.bmp"));
+        let back = wallpaper_text(&both, Era::Win2000, false, "C:\\Pictures\\new.bmp", true);
+        assert_eq!(parse_xp(&back), xp, "XP's choice stays when the 2000 look's changes");
+        assert_eq!(parse_xp(&classic), xp_default(), "a classic look's change leaves XP's default");
     }
 
     #[test]

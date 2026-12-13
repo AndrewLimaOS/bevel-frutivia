@@ -157,10 +157,14 @@ fn monitor_of(r: &RECT) -> RECT {
 /// reads it again and the classic desktop shows it.
 pub fn set_as_wallpaper(tiled: bool) {
     let Some((path, era)) = kit::with::<Paint, _>(|p| p.form.path.clone().map(|path| (path, p.form.era))).flatten() else { return };
+    // Under XP's bar style the XP style's own wallpaper, never the 2000 look's that Paint draws in
+    // (an outside review of 2026-12-12, finding 21).
+    let xp = bevel_winkit::look::bar_style() == bevel_core::theme::BarStyle::Xp;
     let file_path = data_dir().join(bevel_core::display::FILE);
-    match state_file::change(&file_path, "", |text| file::wallpaper_text(text, era, &path, tiled)) {
+    match state_file::change(&file_path, "", |text| file::wallpaper_text(text, era, xp, &path, tiled)) {
         Ok(()) => {
-            log(&format!("Paint: set as the {} wallpaper ({})", era.title(), if tiled { "tiled" } else { "centered" }));
+            let look = if xp { "XP" } else { era.title() };
+            log(&format!("Paint: set as the {look} wallpaper ({})", if tiled { "tiled" } else { "centered" }));
             if !bevel_winkit::on_top::bar_wallpaper() {
                 log("Paint: no bar of this copy runs; the wallpaper shows at its next start");
             }
