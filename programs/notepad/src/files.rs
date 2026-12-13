@@ -264,12 +264,20 @@ fn folder_of(path: &str) -> Option<String> {
 fn open_window() {
     let Some(ask) = ask("Open", "", None) else { return };
     hold(true);
-    let started = off_thread::run("notepad open window", move || file_window::open(&ask), |chosen| match chosen {
-        Some(path) => read(path),
-        None => hold(false),
-    });
+    let started = off_thread::run("notepad open window", move || file_window::open(&ask), chosen_to_open);
     if !started {
         hold(false);
+    }
+}
+
+/// The Open window's answer, with the window still held for it: a file chosen is read under that
+/// same hold (`read_held`), Cancel gives the window back. Before, the chosen file went to `read`,
+/// which returned at once because the window was still held, and nothing ever gave it back: the
+/// window stayed disabled for good (an outside review of 2026-12-12, finding 3).
+fn chosen_to_open(chosen: Option<String>) {
+    match chosen {
+        Some(path) => read_held(path),
+        None => hold(false),
     }
 }
 
@@ -334,6 +342,12 @@ pub fn read(path: String) {
         return;
     }
     hold(true);
+    read_held(path);
+}
+
+/// `read`, by one who already holds the window (the Open window's answer); the hold is given back
+/// when the reading ends, whatever its answer, or at once when it cannot start.
+fn read_held(path: String) {
     kit::update::<Notepad>(|p| p.form.set_reading(true));
     show_title();
     let ansi = pc_ansi();
@@ -589,4 +603,47 @@ pub fn work_failed() {
 pub fn from_command_line() -> Option<String> {
     let arg = std::env::args_os().skip(1).filter_map(|a| a.into_string().ok()).find(|a| !a.starts_with("--") && !a.is_empty())?;
     std::path::absolute(&arg).ok().and_then(|p| p.into_os_string().into_string().ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{DispatchMessageW, GetMessageW, MSG, TranslateMessage};
+
+    fn answers_in() {
+        let mut msg = MSG::default();
+        while off_thread::waiting() {
+            // SAFETY: this thread's own message loop.
+            unsafe {
+                GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0);
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+    }
+
+    /// File > Open's answer comes while the window is held for the Open window: a chosen file is
+    /// read and the window given back after, a file that cannot be read gives it back too, and so
+    /// does Cancel (an outside review of 2026-12-12, finding 3: a chosen file left the window
+    /// disabled for good). No Notepad window here: the hold is the flag alone.
+    #[test]
+    fn the_open_windows_answer_always_gives_the_window_back() {
+        let dir = std::env::temp_dir().join("bevel95-notepad-open-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        // (Not ".txt" names: `install::tests::remove_knows_every_data_file` takes those for data files.)
+        let file = dir.join("a.text");
+        std::fs::write(&file, b"some words\r\n").unwrap();
+        let cases = [("a file chosen", Some(file.to_string_lossy().into_owned())), ("a file gone", Some(dir.join("gone.text").to_string_lossy().into_owned())), ("Cancel", None)];
+        for (what, chosen) in cases {
+            hold(true);
+            let reads = chosen.is_some();
+            chosen_to_open(chosen);
+            if reads {
+                assert!(off_thread::waiting(), "{what}: the file is being read");
+            }
+            answers_in();
+            assert!(!busy(), "{what}: the window is given back");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
