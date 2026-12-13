@@ -5759,6 +5759,13 @@ fn finish_rename(hwnd: HWND, by_keyboard: bool) {
         });
         return;
     };
+    // Another window's rename is asking its question now: this one waits, its box as it is with
+    // the name typed (an outside review of 2026-12-12, finding 29: the second question replaced
+    // the first, whose rename was left asking for ever).
+    if another_rename_asks(hwnd) {
+        log("folders: another window's rename is asking its question; this rename waits");
+        return;
+    }
     // A name that would be a path ("..\x", "C:\x", "a/b") or that Windows refuses: the look's
     // message, and the box opens again (the safety review of 2026-11-18, suspected 3).
     if bevel_core::rename_warning::bad_name(&typed) {
@@ -5820,6 +5827,14 @@ fn end_rename(hwnd: HWND) {
 static PENDING_RENAMED: Mutex<Vec<Renamed>> = Mutex::new(Vec::new());
 /// A finished rename: the window, the tab, the old id, the new id, the name shown.
 type Renamed = (usize, u64, String, String, String);
+
+/// Whether a rename question of another window than `hwnd` (one still open) waits for its answer,
+/// or any extension warning of this program does (a Properties window's).
+fn another_rename_asks(hwnd: HWND) -> bool {
+    let asking = ASKING.with(Cell::get);
+    let other = !asking.is_null() && asking != hwnd && kit::windows::<FolderHost>().contains(&asking);
+    other || confirm::rename_warning_waiting()
+}
 
 /// The extension warning's answer: Yes renames; No opens the box again (the look's rule).
 fn rename_answered(yes: bool) {

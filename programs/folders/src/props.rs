@@ -478,6 +478,12 @@ fn apply(hwnd: HWND, steps: Vec<Step>, close: bool, kept: bool) {
         let old_name = old.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let new_name = file_ops::new_file_name(old, &shown, typed, folder);
         if bevel_core::rename_warning::warns(&old_name, &new_name, folder, file_ops::known_type) {
+            // Another rename's question is open (a folder window's, another Properties window's):
+            // this Apply waits, the window as it is (an outside review of 2026-12-12, finding 29).
+            if confirm::rename_warning_waiting() || WARNING.with(|w| w.borrow().as_ref().is_some_and(|w| w.hwnd != hwnd)) {
+                log("Properties: another rename's question is open; this Apply waits");
+                return;
+            }
             let Some((era, look)) = super::the_look() else { return };
             WARNING.with(|w| *w.borrow_mut() = Some(Waiting { hwnd, steps, close, kept }));
             let keys = kit::with::<PropsHost, _>(|h| h.form.keys).unwrap_or(false);

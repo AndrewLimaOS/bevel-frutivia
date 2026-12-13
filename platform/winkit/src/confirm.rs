@@ -335,10 +335,25 @@ impl Hosted for RenameWarningHost {
     }
 }
 
+/// Whether an extension warning is open and waiting for its answer (a second rename's question
+/// then waits: `ask_rename`).
+pub fn rename_warning_waiting() -> bool {
+    WARNING_ANSWER.with(Cell::get).is_some()
+}
+
 /// Opens the extension warning where USER put a message box on the screen `screen` (the main
 /// screen's whole rectangle), at the size `look.scale`. `by_keyboard`: the name was taken with
 /// Enter. `answered` hears Yes or No (No also when the warning could not open).
 pub fn ask_rename(look: Look, era: Era, kind: Kind, screen: RECT, by_keyboard: bool, answered: fn(bool)) {
+    // One warning at a time (an outside review of 2026-12-12, finding 29): a second rename's
+    // warning replaced the first, whose rename box was left waiting for ever. The second waits: it
+    // is answered No at once (its box opens again with the name typed, nothing renamed), and the
+    // first keeps its question and its answer.
+    if rename_warning_waiting() {
+        log("an extension warning is already open for another rename: this one waits (its box opens again, nothing renamed)");
+        answered(false);
+        return;
+    }
     let scale = look.scale;
     // (An open one would be closed by `open_as`: it must not answer for this one.)
     WARNING_ANSWERED.with(|a| a.set(true));
@@ -561,6 +576,33 @@ pub fn show_message(place: Place, title: &str, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two folder windows' renames each ask the extension warning (an outside review of 2026-12-12,
+    /// finding 29): the second waits (answered No at once: its box opens again, nothing renamed),
+    /// and the first keeps its question; its answer still reaches it. No window is opened here: the
+    /// first warning stands in as its waiting answer.
+    #[test]
+    fn a_second_rename_warning_waits_for_the_first() {
+        thread_local! {
+            static HEARD: RefCell<Vec<(&'static str, bool)>> = const { RefCell::new(Vec::new()) };
+        }
+        fn first(yes: bool) {
+            HEARD.with(|h| h.borrow_mut().push(("first", yes)));
+        }
+        fn second(yes: bool) {
+            HEARD.with(|h| h.borrow_mut().push(("second", yes)));
+        }
+        WARNING_ANSWERED.with(|a| a.set(false));
+        WARNING_ANSWER.with(|a| a.set(Some(first)));
+        assert!(rename_warning_waiting());
+        let look = crate::look::for_look(Era::Win98, bevel_core::colors16::Depth::TrueColor, bevel_core::scale::Scale::ONE);
+        ask_rename(look, Era::Win98, Kind::Tool, RECT { left: 0, top: 0, right: 800, bottom: 600 }, false, second);
+        assert_eq!(HEARD.with(|h| h.borrow().clone()), [("second", false)], "the second waits");
+        assert!(rename_warning_waiting(), "the first still waits for its answer");
+        RenameWarningHost::answer(true);
+        assert_eq!(HEARD.with(|h| h.borrow().clone()), [("second", false), ("first", true)], "the first's answer reaches it");
+        assert!(!rename_warning_waiting());
+    }
 
     /// A Delete question is open and a second question comes (another Delete, Undo Copy's):
     /// opening it closes the first (its `closed`), and the second's Yes must still have its action.
