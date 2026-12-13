@@ -124,13 +124,14 @@ Source: "notepad.exe"; DestDir: "{app}\programs"; Flags: ignoreversion uninsneve
 Source: "mail.exe"; DestDir: "{app}\programs"; Flags: ignoreversion uninsneveruninstall; Check: NotLeftOpen('mail.exe'); BeforeInstall: WaitForFile('programs\mail.exe')
 
 [UninstallDelete]
-; The program files, by name (the [Files] above carry uninsneveruninstall, for the roll-back), the old art
-; files an update kept for a program left open (bevel95.old.<fingerprint>.dat), and the two folders when
-; empty. Never a data file: --prepare-uninstall removed Bevel95's own by name, and kept what the person
-; chose to keep (then the folder stays).
+; The program files, by name (the [Files] above carry uninsneveruninstall, for the roll-back), and the two
+; folders when empty. Never a data file: --prepare-uninstall removed Bevel95's own by name, and kept what
+; the person chose to keep (then the folder stays). The old art files an update kept for a program left
+; open (bevel95.old.<fingerprint>.dat) go before these, by the [Code]'s DeleteOldArtFiles: only the names
+; Bevel95 makes, never a wildcard (an outside review of 2026-12-12, finding 15: a copy the person kept as
+; bevel95.old.before-upgrade.dat went with them).
 Type: files; Name: "{app}\bevel95.exe"
 Type: files; Name: "{app}\bevel95.dat"
-Type: files; Name: "{app}\bevel95.old.*.dat"
 Type: files; Name: "{app}\restore-taskbar.exe"
 Type: files; Name: "{app}\programs\bevel-help.exe"
 Type: files; Name: "{app}\programs\folders.exe"
@@ -1160,10 +1161,68 @@ begin
   end;
 end;
 
+{ Whether Name is an art file an update kept, exactly by Bevel95's own rule
+  (bevel_core::art_file::is_old_file_name): bevel95.old.dat, bevel95.old.<16 hex digits>.dat,
+  bevel95.old.<1 to 10 digits>.dat or bevel95.old.other.dat, case aside. Any other name, such as a
+  copy the person kept, stays (an outside review of 2026-12-12, finding 15). }
+function IsOldArtName(Name: String): Boolean;
+var
+  Lower, Middle: String;
+  I: Integer;
+  Hex, Digits: Boolean;
+begin
+  Lower := Lowercase(Name);
+  Result := Lower = 'bevel95.old.dat';
+  if Result then
+    Exit;
+  if (Length(Lower) < 17) or (Copy(Lower, 1, 12) <> 'bevel95.old.') or (Copy(Lower, Length(Lower) - 3, 4) <> '.dat') then
+    Exit;
+  Middle := Copy(Lower, 13, Length(Lower) - 16);
+  if Middle = 'other' then
+  begin
+    Result := True;
+    Exit;
+  end;
+  Hex := Length(Middle) = 16;
+  Digits := (Length(Middle) >= 1) and (Length(Middle) <= 10);
+  for I := 1 to Length(Middle) do
+    if Pos(Middle[I], '0123456789') = 0 then
+    begin
+      Digits := False;
+      if Pos(Middle[I], 'abcdef') = 0 then
+        Hex := False;
+    end;
+  Result := Hex or Digits;
+end;
+
+{ The old art files an update kept in the folder (IsOldArtName), deleted before [UninstallDelete] runs, so
+  that the folder can go when it is empty. }
+procedure DeleteOldArtFiles;
+var
+  FindRec: TFindRec;
+  Dir: String;
+begin
+  Dir := ExpandConstant('{app}');
+  if FindFirst(Dir + '\bevel95.old.*', FindRec) then
+  try
+    repeat
+      if ((FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) = 0) and IsOldArtName(FindRec.Name) then
+        if not DeleteFile(Dir + '\' + FindRec.Name) then
+          Log('an old art file could not be deleted');
+    until not FindNext(FindRec);
+  finally
+    FindClose(FindRec);
+  end;
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   case CurUninstallStep of
-    usUninstall: PrepareUninstall;
+    usUninstall:
+      begin
+        PrepareUninstall;
+        DeleteOldArtFiles;
+      end;
     usPostUninstall: AfterTheFiles;
     usDone: ShowClosingWords;
   end;

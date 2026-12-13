@@ -4840,13 +4840,20 @@ mod tests {
             assert!(files.contains(&line.as_str()), "{line}");
         }
         assert!(files.iter().all(|l| !l.contains(".txt") && !l.contains('*')), "no data file, no wildcard");
-        // The uninstaller deletes exactly the program files (and the old art files), then the two
-        // folders if empty: never a data file, never a whole folder.
+        // The uninstaller deletes exactly the program files, then the two folders if empty: never a
+        // data file, never a whole folder, never a wildcard. The old art files go before, by name
+        // (`DeleteOldArtFiles`, `IsOldArtName`: the core's `is_old_file_name`; an outside review of
+        // 2026-12-12, finding 15: the wildcard bevel95.old.*.dat took a copy the person kept).
         let deletes: Vec<&str> = iss.split("\n[UninstallDelete]\n").nth(1).unwrap().split("\n[").next().unwrap().lines().filter(|l| !l.starts_with(';') && !l.trim().is_empty()).collect();
+        assert!(deletes.iter().all(|l| !l.contains('*') && !l.contains('?')), "no wildcard");
+        assert!(iss.contains("    usUninstall:\n      begin\n        PrepareUninstall;\n        DeleteOldArtFiles;\n      end;"));
+        for named in ["bevel95.old.dat", "bevel95.old.<16 hex digits>.dat", "bevel95.old.<1 to 10 digits>.dat", "bevel95.old.other.dat"] {
+            assert!(iss.contains(named), "{named}");
+        }
+        assert!(iss.contains("Hex := Length(Middle) = 16;") && iss.contains("Digits := (Length(Middle) >= 1) and (Length(Middle) <= 10);"));
         let mut expected = vec![
             r#"Type: files; Name: "{app}\bevel95.exe""#.to_string(),
             r#"Type: files; Name: "{app}\bevel95.dat""#.to_string(),
-            r#"Type: files; Name: "{app}\bevel95.old.*.dat""#.to_string(),
             r#"Type: files; Name: "{app}\restore-taskbar.exe""#.to_string(),
         ];
         expected.extend(start_menu::companions().map(|(_, file)| format!(r#"Type: files; Name: "{{app}}\programs\{file}""#)));
@@ -4858,7 +4865,7 @@ mod tests {
             assert!(iss.contains(&format!("NoteIfLeft(Result, 'programs\\{file}');")), "{file}");
         }
         assert!(iss.contains("NoteIfLeft(Result, 'restore-taskbar.exe');"));
-        assert!(iss.contains("'--prepare-uninstall \"'") && iss.contains("usUninstall: PrepareUninstall;") && iss.contains("usPostUninstall: AfterTheFiles;"));
+        assert!(iss.contains("'--prepare-uninstall \"'") && iss.contains("        PrepareUninstall;\n") && iss.contains("usPostUninstall: AfterTheFiles;"));
         // The review of 2026-12-06. M1: a missing program, or one that cannot start, leads to the
         // question (No the default; silent: No) after the folder test, never to a dead end. S1: 0 counts
         // only with the answer's "prepared" line; an older program's 2 has its own words. S3: program
