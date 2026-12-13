@@ -5,6 +5,10 @@ use bevel_core::fb::Rect;
 use bevel_core::kit::Form;
 use bevel_core::luna;
 
+/// Kept between paints only while the window is shown: minimized (WM_SIZE SIZE_MINIMIZED)
+/// or hidden (WM_SHOWWINDOW false) it gives every picture back (`Host::release_pictures`),
+/// and the next paint allocates again. A window holding a secret keeps none at all.
+/// Nothing frees them on a timer: an idle window runs nothing.
 #[derive(Default)]
 pub(super) struct Buffers {
     pub(super) logical: Framebuffer,
@@ -14,6 +18,14 @@ pub(super) struct Buffers {
     /// Only a complete, plain form can serve as the base for paint_part.
     pub(super) valid: bool,
     secret: bool,
+}
+
+#[cfg(test)]
+impl Buffers {
+    /// Every picture's reserved pixels together.
+    pub(super) fn held(&self) -> usize {
+        [&self.logical, &self.scaled, &self.expanded, &self.list].iter().map(|fb| fb.pixels.capacity()).sum()
+    }
 }
 
 impl Drop for Buffers {
@@ -57,6 +69,13 @@ fn present_part(
 }
 
 impl<H: Hosted> Host<H> {
+    /// Gives back the window's pictures (1x, enlarged, the expanded window and the list) while
+    /// nothing of it is shown. Parts waiting for the kept picture go too: the next paint is whole.
+    pub(super) fn release_pictures(&mut self) {
+        self.buffers = Buffers::default();
+        self.parts.get_mut().clear();
+    }
+
     /// The painter owns the pictures until the final transfer. No borrow of the window
     /// list or of a retained picture spans a display call.
     pub(super) fn paint(&mut self, exact: bool, clip: RECT, mut show: impl FnMut(&Framebuffer, Rect, i32, i32)) {

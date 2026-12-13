@@ -260,6 +260,40 @@ fn sensitive_paints_keep_no_storage_even_after_a_clip() {
 }
 
 #[test]
+fn minimized_or_hidden_windows_keep_no_pictures_and_paint_the_same_after() {
+    let held = |host: &Host<Folder<false>>| host.buffers.held();
+    for xp in [false, true] {
+        for q in [4, 8] {
+            let s = Scale::from_quarters(q);
+            let mut host = folder::<false>(xp, s, (431, 283));
+            let (w, h) = (s.len(431), s.len(283));
+            let all = Rect::new(0, 0, w, h);
+            let mut before = Framebuffer::new(w, h, 0);
+            draw(&mut host, &mut before, all, false);
+            assert!(held(&host) > 0, "a shown window keeps its picture at {q}/4, xp {xp}");
+            for (msg, wparam, lparam) in [
+                (WM_SIZE, SIZE_MINIMIZED as WPARAM, 0),
+                (WM_SHOWWINDOW, 0, 0),
+            ] {
+                host.message(msg, wparam, lparam);
+                assert_eq!(held(&host), 0, "message {msg:#x} at {q}/4, xp {xp}");
+                assert!(!host.buffers.valid);
+                assert!(host.parts.borrow().is_empty());
+                if msg == WM_SIZE {
+                    host.message(WM_SIZE, SIZE_RESTORED as WPARAM, ((h as LPARAM) << 16) | w as LPARAM);
+                } else {
+                    host.message(WM_SHOWWINDOW, 1, 0);
+                }
+                let mut after = Framebuffer::new(w, h, 0);
+                draw(&mut host, &mut after, all, false);
+                assert!(after == before, "same pixels after message {msg:#x} at {q}/4, xp {xp}");
+                assert!(held(&host) > 0);
+            }
+        }
+    }
+}
+
+#[test]
 #[ignore = "headless kit frame cost"]
 fn frame_cost() {
     use std::hint::black_box;

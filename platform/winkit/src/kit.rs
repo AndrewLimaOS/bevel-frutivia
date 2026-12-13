@@ -52,7 +52,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_ENDSESSION, WM_QUERYENDSESSION, WM_ERASEBKGND, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
     WM_LBUTTONUP, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCLBUTTONDOWN,
     WM_PAINT, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFOCUS, WM_SETICON, WM_SIZE, WM_SYSCHAR,
-    WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_TIMER, WM_APPCOMMAND, WM_XBUTTONUP, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MINIMIZEBOX,
+    WM_SHOWWINDOW, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_TIMER, WM_APPCOMMAND, WM_XBUTTONUP, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MINIMIZEBOX,
     WS_POPUP, WS_SYSMENU, WM_WINDOWPOSCHANGING,
 };
 
@@ -710,6 +710,10 @@ impl<H: Hosted> Host<H> {
             }
             WM_SIZE => {
                 let minimized = wparam as u32 == SIZE_MINIMIZED;
+                if minimized {
+                    // Nothing is shown: the pictures are given back (`paint::Buffers`).
+                    self.release_pictures();
+                }
                 self.hosted.minimized(minimized);
                 if self.resizable && !minimized {
                     let w = i32::from(lparam as u16);
@@ -747,6 +751,11 @@ impl<H: Hosted> Host<H> {
             WM_ENDSESSION if wparam != 0 => {
                 self.hosted.session_ending();
                 return (Some(0), Vec::new());
+            }
+            // Hidden: as minimized, the pictures are given back; Windows' default still runs.
+            WM_SHOWWINDOW if wparam == 0 => {
+                self.release_pictures();
+                return (None, Vec::new());
             }
             WM_CLOSE => {
                 CLOSE_FROM_OUTSIDE.with(|c| c.set(true));
@@ -1837,9 +1846,13 @@ fn message<H: Hosted>(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> O
         let exact = lift::<H, bool>(|host| host.update_is_parts(hwnd)).unwrap_or(false);
         // SAFETY: paired BeginPaint/EndPaint on our own window.
         let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
-        lift::<H, ()>(|host| {
-            host.paint(exact, ps.rcPaint, |fb, src, x, y| crate::util::blit_region(hdc, fb, src, x, y));
-        });
+        // A minimized window shows nothing: it paints nothing, so its pictures stay given back.
+        // SAFETY: a plain query of our own window.
+        if unsafe { IsIconic(hwnd) } == 0 {
+            lift::<H, ()>(|host| {
+                host.paint(exact, ps.rcPaint, |fb, src, x, y| crate::util::blit_region(hdc, fb, src, x, y));
+            });
+        }
         // SAFETY: see above.
         unsafe { EndPaint(hwnd, &ps) };
         return Some(0);
