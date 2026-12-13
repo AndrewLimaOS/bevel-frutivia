@@ -72,6 +72,11 @@ struct Delivery {
     sent: Sent,
     sent_at: u64,
     retry_at: Option<Instant>,
+    /// Sends not taken in a row (0 after one is taken).
+    failures: u32,
+    /// After `RETRY_MOST` failures in a row: the situation (in charge, the icons' change count) in
+    /// which the tries stopped; nothing is sent again until it changes.
+    stopped: Option<(bool, u64)>,
 }
 
 /// What the tick is to send now.
@@ -81,20 +86,25 @@ enum Want {
     Gone,
 }
 
-/// How long a failed send waits before it is tried again (each try may wait 2 s for Program
-/// Manager on the bar's thread).
+/// How long the first failed send waits before it is tried again (each try may wait 2 s for
+/// Program Manager on the bar's thread); each further failure in a row doubles the wait (5, 10, 20,
+/// 40, 80 s), and after `RETRY_MOST` failures in a row the tries stop until something changes (the
+/// icons, or whether the 3.1 notification area is the bar's), and even then come at most every 80 s.
+/// A review of round 2 of the repairs after an outside review of 2026-12-12: a slow Program Manager
+/// was asked every 5 s for ever.
 const RETRY_AFTER: Duration = Duration::from_secs(5);
+const RETRY_MOST: u32 = 5;
 
 impl Delivery {
     const fn new() -> Delivery {
-        Delivery { sent: Sent::Nothing, sent_at: u64::MAX, retry_at: None }
+        Delivery { sent: Sent::Nothing, sent_at: u64::MAX, retry_at: None, failures: 0, stopped: None }
     }
 
     /// What to send now: the group's end when the 3.1 notification area is not the bar's; else the
     /// list when the icons changed since the one taken (or none was); nothing while a failed send
-    /// waits for its retry.
+    /// waits for its retry, nor after the tries stopped while nothing changed.
     fn wants(&self, in_charge_31: bool, changes: u64, now: Instant) -> Option<Want> {
-        if self.retry_at.is_some_and(|at| now < at) {
+        if self.retry_at.is_some_and(|at| now < at) || self.stopped == Some((in_charge_31, changes)) {
             return None;
         }
         if !in_charge_31 {
@@ -106,21 +116,31 @@ impl Delivery {
 
     /// Program Manager took the list `bytes` made at `changes` (or it already had those bytes).
     fn took_list(&mut self, bytes: Vec<u8>, changes: u64) {
-        (self.sent, self.sent_at, self.retry_at) = (Sent::List(bytes), changes, None);
+        (self.sent, self.sent_at, self.retry_at, self.failures, self.stopped) = (Sent::List(bytes), changes, None, 0, None);
     }
 
     /// Program Manager took that the group goes.
     fn took_gone(&mut self) {
-        (self.sent, self.sent_at, self.retry_at) = (Sent::Gone, u64::MAX, None);
+        (self.sent, self.sent_at, self.retry_at, self.failures, self.stopped) = (Sent::Gone, u64::MAX, None, 0, None);
     }
 
-    /// A send was not taken: nothing changes but the time of the next try.
-    fn failed(&mut self, now: Instant) {
-        self.retry_at = Some(now + RETRY_AFTER);
+    /// A send in the situation (`in_charge_31`, `changes`) was not taken: what Program Manager has
+    /// stays as it was; the next try waits longer each time, and after `RETRY_MOST` in a row only a
+    /// change brings one. True when the tries stop now (the caller logs it once).
+    fn failed(&mut self, now: Instant, in_charge_31: bool, changes: u64) -> bool {
+        self.failures = self.failures.saturating_add(1);
+        self.retry_at = Some(now + RETRY_AFTER * 2u32.pow(self.failures.min(RETRY_MOST) - 1));
+        let stops = self.failures >= RETRY_MOST;
+        let first_stop = stops && self.stopped.is_none();
+        self.stopped = stops.then_some((in_charge_31, changes));
+        first_stop
     }
 }
 
 static SENT: Mutex<Delivery> = Mutex::new(Delivery::new());
+
+/// The log's words when the tries stop.
+const STOPPED: &str = "Notification Area group: Program Manager did not take what was sent 5 times in a row; it is sent again only when the icons or the style change";
 
 fn pid_of(w: HWND) -> u32 {
     let mut pid = 0;
@@ -205,8 +225,8 @@ pub fn tick(bar: HWND, in_charge_31: bool) {
             if let Ok(mut d) = SENT.lock() {
                 if took {
                     d.took_gone();
-                } else {
-                    d.failed(now);
+                } else if d.failed(now, in_charge_31, changes) {
+                    log(STOPPED);
                 }
             }
             if took {
@@ -220,8 +240,8 @@ pub fn tick(bar: HWND, in_charge_31: bool) {
             if let Ok(mut d) = SENT.lock() {
                 if took {
                     d.took_list(bytes, changes);
-                } else {
-                    d.failed(now);
+                } else if d.failed(now, in_charge_31, changes) {
+                    log(STOPPED);
                 }
             }
         }
@@ -282,7 +302,7 @@ mod tests {
         d.took_list(b"A".to_vec(), 1);
         assert_eq!(d.wants(true, 1, t0), None, "A is current");
         assert_eq!(d.wants(true, 2, t0), Some(Want::List), "an icon came");
-        d.failed(t0);
+        d.failed(t0, true, 2);
         assert_eq!(d.wants(true, 2, t0 + Duration::from_secs(1)), None, "waits before trying again");
         assert_eq!(d.wants(true, 2, t0 + RETRY_AFTER), Some(Want::List), "still owed: sent again");
         d.took_list(b"AB".to_vec(), 2);
@@ -290,10 +310,45 @@ mod tests {
         // The group goes; the send fails: owed again later, never taken for done.
         let t1 = t0 + RETRY_AFTER;
         assert_eq!(d.wants(false, 2, t1), Some(Want::Gone));
-        d.failed(t1);
+        d.failed(t1, false, 2);
         assert_eq!(d.wants(false, 2, t1 + RETRY_AFTER), Some(Want::Gone), "the removal is owed");
         d.took_gone();
         assert_eq!(d.wants(false, 2, t1 + RETRY_AFTER), None);
         assert_eq!(d.wants(true, 2, t1 + RETRY_AFTER), Some(Want::List), "back in charge: the list again");
+    }
+
+    /// A review of round 2 of the repairs after an outside review of 2026-12-12: a Program Manager
+    /// that never takes the list is tried after growing gaps (5, 10, 20, 40, 80 s), then no more
+    /// until the icons change, and then at most every 80 s; one that takes it starts afresh.
+    #[test]
+    fn a_slow_program_manager_is_tried_less_and_less_then_only_on_a_change() {
+        let s = Duration::from_secs;
+        let t0 = Instant::now();
+        let mut d = Delivery::new();
+        let mut now = t0;
+        let mut gaps = Vec::new();
+        for i in 1..=RETRY_MOST {
+            assert_eq!(d.wants(true, 1, now), Some(Want::List), "try {i}");
+            let stops = d.failed(now, true, 1);
+            assert_eq!(stops, i == RETRY_MOST, "the stop is said once, at the last");
+            let next = d.retry_at.unwrap();
+            assert_eq!(d.wants(true, 1, next - s(1)), None, "waits");
+            gaps.push((next - now).as_secs());
+            now = next;
+        }
+        assert_eq!(gaps, [5, 10, 20, 40, 80]);
+        // Stopped: nothing at any time while nothing changes.
+        assert_eq!(d.wants(true, 1, now + s(3600)), None);
+        // An icon changes: tried again (not before the last gap ran out).
+        assert_eq!(d.wants(true, 2, now - s(1)), None);
+        assert_eq!(d.wants(true, 2, now), Some(Want::List));
+        assert!(!d.failed(now, true, 2), "said once only");
+        assert_eq!((d.retry_at.unwrap() - now).as_secs(), 80, "the gap stays at its most");
+        assert_eq!(d.wants(true, 2, now + s(3600)), None, "stopped again in the new situation");
+        // Taken: back to the first gap on the next failure.
+        d.took_list(b"A".to_vec(), 3);
+        assert_eq!(d.wants(true, 4, now), Some(Want::List));
+        d.failed(now, true, 4);
+        assert_eq!((d.retry_at.unwrap() - now).as_secs(), 5);
     }
 }
