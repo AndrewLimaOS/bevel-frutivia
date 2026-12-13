@@ -540,7 +540,10 @@ fn kind_of(extension: Option<&str>, is_dir: bool) -> String {
     }
 }
 
-/// What was typed into Run (or an address bar), as the log may show it: its kind only.
+/// What was typed into Run (or an address bar), as the log may show it: its kind only. A path is
+/// never shown, not even inside Bevel95's own folder (`path_kind` shows those): what follows a
+/// program's path may be a document's (an outside review of 2026-12-12, finding 17: "<the portable
+/// folder>\programs\notepad.exe D:\Private\notes.txt" reached the log whole after the folder).
 pub fn typed_kind(text: &str) -> String {
     let t = text.trim();
     let lower = t.to_ascii_lowercase();
@@ -549,7 +552,14 @@ pub fn typed_kind(text: &str) -> String {
     } else if lower.starts_with("shell:") || t.starts_with("::") {
         "a Windows place (shell: or ::)".to_string()
     } else if t.contains(['\\', '/']) || t.get(1..2) == Some(":") {
-        format!("a path to {}", path_kind(Path::new(t.trim_matches('"'))))
+        // A quoted program and what follows it; unquoted, the whole text (a path may hold spaces).
+        let (program, more) = match t.strip_prefix('"').and_then(|r| r.split_once('"')) {
+            Some((inside, after)) => (inside, !after.trim().is_empty()),
+            None => (t, false),
+        };
+        let p = Path::new(program);
+        let what = kind_of(p.extension().map(|e| e.to_string_lossy().into_owned()).as_deref(), p.is_dir());
+        format!("a path to {what}{}", if more { " with arguments" } else { "" })
     } else {
         let word = t.split_whitespace().next().unwrap_or("");
         match Path::new(word).extension() {
@@ -954,5 +964,14 @@ mod tests {
             let shown = typed_kind(typed);
             assert!(!shown.contains("someone") && !shown.contains("Secret") && !shown.contains("example"), "{shown}");
         }
+        // An outside review of 2026-12-12, finding 17: a program in Bevel95's own folder with a
+        // document after it, quoted or not, shows no part of either.
+        let own = installed_dir().join("programs").join("notepad.exe");
+        for typed in [format!("{} D:\\Private\\token-7f3a notes.txt", own.display()), format!("\"{}\" D:\\Private\\token-7f3a notes.txt", own.display())] {
+            let shown = typed_kind(&typed);
+            assert!(!shown.contains("Private") && !shown.contains("token-7f3a") && !shown.contains("notepad") && !shown.contains("Bevel95"), "{shown}");
+        }
+        assert_eq!(typed_kind("\"C:\\Apps\\Edit.exe\" D:\\Private\\token-7f3a.txt"), "a path to a .exe file with arguments");
+        assert_eq!(typed_kind("\"C:\\Apps\\Edit.exe\""), "a path to a .exe file");
     }
 }
