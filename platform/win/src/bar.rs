@@ -4590,7 +4590,8 @@ fn place_facts(s: PlaceReadings) -> bevel_core::bar_place::Facts {
 fn status_changed(ticks: u32) -> bool {
     with_app(|app| {
         let network = app.network_reader.read();
-        let look = |n: &bevel_core::status::Network| (n.connected, n.sending, n.receiving, n.cable);
+        // What the style's picture shows (7 and Vista: the signal's bars, never the traffic).
+        let look = |n: &bevel_core::status::Network| bevel_core::style_pictures::network_shown(app.bar_style, n);
         let mut changed = look(&network) != look(&app.network);
         app.network = network;
         if ticks.is_multiple_of(REFRESH_TICKS) {

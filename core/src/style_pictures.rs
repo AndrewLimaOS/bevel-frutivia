@@ -203,6 +203,24 @@ pub fn seven_network(n: &Network, px: i32) -> Icon {
     )
 }
 
+/// What of the connection `n` the network picture of the bar style `style` shows: the bar draws it
+/// again only when this changes (an outside review of 2026-12-12, finding 32: data moving was
+/// compared for every style, so 7's and Vista's pictures, which show the signal's bars and never
+/// the traffic, were drawn again for traffic and missed a weaker signal). The classic looks and XP
+/// light their screens while data moves; XP and 7 tell a cable from Wi-Fi (no adapter: the cable's
+/// red cross); 7 and Vista show the bars.
+pub fn network_shown(style: crate::theme::BarStyle, n: &Network) -> (bool, bool, bool, bool, u8) {
+    use crate::theme::BarStyle;
+    match style {
+        BarStyle::Classic | BarStyle::Win31 => (n.connected, n.sending, n.receiving, false, 0),
+        BarStyle::Xp => (n.connected, n.sending, n.receiving, is_cable(n), 0),
+        BarStyle::Seven | BarStyle::Vista => {
+            let cable = is_cable(n);
+            (n.connected, false, false, cable, if n.connected && !cable { seven_bars(n.signal) } else { 0 })
+        }
+    }
+}
+
 /// How many of the five bars 7's wireless picture shows for the connected network's signal quality
 /// (`WLAN_ASSOCIATION_ATTRIBUTES::wlanSignalQuality`, 0 to 100: Windows' own scale, linear from -100 dBm
 /// to -50 dBm), or all five when it is not known. One bar a fifth of the scale, the first from 1
@@ -289,6 +307,32 @@ mod tests {
 
     fn net(connected: bool, cable: bool) -> Network {
         Network { connected, cable, name: "x".into(), ..Network::default() }
+    }
+
+    /// An outside review of 2026-12-12, finding 32: the picture is drawn again exactly when what the
+    /// style's picture shows changes. Checked against the pictures themselves: two states with the
+    /// same key draw the same pixels, and a changed key another picture.
+    #[test]
+    fn the_network_picture_is_drawn_again_when_what_it_shows_changes() {
+        use crate::theme::BarStyle;
+        let idle = |signal| Network { signal: Some(signal), ..net(true, false) };
+        let busy = |signal| Network { sending: true, receiving: true, ..idle(signal) };
+        // 7 and Vista: traffic changes nothing; a weaker signal does.
+        for style in [BarStyle::Seven, BarStyle::Vista] {
+            assert_eq!(network_shown(style, &idle(90)), network_shown(style, &busy(90)), "{style:?}: traffic is not drawn");
+        }
+        assert_ne!(network_shown(BarStyle::Seven, &idle(90)), network_shown(BarStyle::Seven, &idle(30)), "a weaker signal is");
+        assert_eq!(seven_network(&idle(90), 16).pixels, seven_network(&busy(90), 16).pixels);
+        assert_ne!(seven_network(&idle(90), 16).pixels, seven_network(&idle(30), 16).pixels);
+        // The classic looks and XP: traffic lights the screens; the signal draws nothing.
+        for style in [BarStyle::Classic, BarStyle::Xp] {
+            assert_ne!(network_shown(style, &idle(90)), network_shown(style, &busy(90)), "{style:?}");
+            assert_eq!(network_shown(style, &idle(90)), network_shown(style, &idle(30)), "{style:?}");
+        }
+        // XP: an adapter that went (no name, not connected) shows the cable's cross, not Wi-Fi's.
+        let gone = Network { name: String::new(), ..net(false, false) };
+        assert_ne!(network_shown(BarStyle::Xp, &net(false, false)), network_shown(BarStyle::Xp, &gone));
+        assert_ne!(xp_network(&net(false, false)).pixels, xp_network(&gone).pixels);
     }
 
     #[test]
