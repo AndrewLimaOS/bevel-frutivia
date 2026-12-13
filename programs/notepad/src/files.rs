@@ -454,16 +454,25 @@ pub fn save_as(after: Option<After>) {
     }
     let name = kit::with::<Notepad, _>(|p| p.form.path.as_deref().and_then(|s| Path::new(s).file_name().map(|n| n.to_string_lossy().into_owned()))).flatten();
     let Some(ask) = ask("Save As", &name.unwrap_or_else(|| "*.txt".into()), Some("txt")) else { return };
+    // A read-only file's own file, which Save As never writes over: whether the chosen file may be
+    // that file is asked on the window's thread of its own, not Notepad's.
+    let protected = kit::with::<Notepad, _>(|p| p.form.read_only.and(p.form.path.clone())).flatten();
     hold(true);
-    let started = off_thread::run("notepad save window", move || file_window::save(&ask), move |chosen| {
+    let work = move || {
+        file_window::save(&ask).map(|path| {
+            let same = protected.as_deref().is_some_and(|own| may_be_same_file(own, &path));
+            (path, same)
+        })
+    };
+    let started = off_thread::run("notepad save window", work, move |chosen| {
         hold(false);
-        let Some(path) = chosen else { return };
+        let Some((path, same_as_protected)) = chosen else { return };
         // The window's path exactly as it gave it; a name Windows cannot keep is refused.
         if document::bad_name(&path) {
             return message(&bad_name_message(&path));
         }
-        let Some((format, read_only, own)) = kit::with::<Notepad, _>(|p| (p.form.format, p.form.read_only, p.form.path.clone())) else { return };
-        if read_only.is_some() && own.as_deref().is_some_and(|o| bevel_core::text::same_name(o, &path)) {
+        let Some((format, read_only)) = kit::with::<Notepad, _>(|p| (p.form.format, p.form.read_only)) else { return };
+        if read_only.is_some() && same_as_protected {
             message(&format!("The {path} file was opened read-only, so Notepad does not save over it.\n\nChoose another name."));
             return;
         }
@@ -486,6 +495,23 @@ pub fn save_as(after: Option<After>) {
     });
     if !started {
         hold(false);
+    }
+}
+
+/// Whether `chosen` may be the very file `own` (a read-only file's own file, never written over):
+/// the same name, or the same file on the disk by another spelling (a junction, a short name, a
+/// mapped drive: their volume and file number), or a file whose identity cannot be read to tell
+/// (an outside review of 2026-12-12, finding 12: only the spelling was compared). A chosen file
+/// that does not exist is never the own one.
+fn may_be_same_file(own: &str, chosen: &str) -> bool {
+    if bevel_core::text::same_name(own, chosen) {
+        return true;
+    }
+    match (document::identity(Path::new(own)), document::identity(Path::new(chosen))) {
+        (Some(a), Some(b)) => (a.volume, a.index) == (b.volume, b.index),
+        (_, None) if !Path::new(chosen).exists() => false,
+        (None, Some(_)) if !Path::new(own).exists() => false,
+        _ => true,
     }
 }
 
@@ -652,6 +678,28 @@ mod tests {
             answers_in();
             assert!(!busy(), "{what}: the window is given back");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A read-only file's own file is found by Save As under another spelling too (an outside review
+    /// of 2026-12-12, finding 12: only the spelling was compared): the same file through ".." here,
+    /// as through a junction; a file that does not exist, or another file, is not it.
+    #[test]
+    fn save_as_finds_a_read_only_files_own_file_by_any_spelling() {
+        let dir = std::env::temp_dir().join("bevel95-notepad-same-file-test");
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let own = dir.join("own.text");
+        std::fs::write(&own, b"bytes that would not come back").unwrap();
+        let other = dir.join("other.text");
+        std::fs::write(&other, b"x").unwrap();
+        let s = |p: std::path::PathBuf| p.to_string_lossy().into_owned();
+        let own_s = s(own.clone());
+        let spelled = format!("{}\\sub\\..\\own.text", dir.display());
+        assert!(!bevel_core::text::same_name(&own_s, &spelled), "the names differ");
+        assert!(may_be_same_file(&own_s, &spelled), "the same file by another spelling");
+        assert!(may_be_same_file(&own_s, &own_s));
+        assert!(!may_be_same_file(&own_s, &s(other)), "another file");
+        assert!(!may_be_same_file(&own_s, &s(dir.join("new.text"))), "a new file");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
