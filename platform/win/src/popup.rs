@@ -2742,7 +2742,7 @@ fn seven_scroll_press(hwnd: HWND, x: i32, y: i32) -> bool {
         return false;
     };
     let (x, y) = in_layout(hwnd, x, y);
-    if !s.bar.contains(x, y) {
+    if !on_bar(s.bar, (x, y)) {
         return false;
     }
     let page = s.page;
@@ -2783,11 +2783,21 @@ fn seven_drag(hwnd: HWND, y: i32) -> bool {
 fn in_layout(hwnd: HWND, x: i32, y: i32) -> (i32, i32) {
     with_app(|app| {
         let popup = app.menus.iter().find(|p| p.hwnd == hwnd)?;
-        let s = popup_scale(app, popup.style);
-        Some((s.old(x), s.old(y)))
+        Some(layout_point(popup_scale(app, popup.style), x, y))
     })
     .flatten()
     .unwrap_or((x, y))
+}
+
+/// A point of a menu window enlarged by `s`, in its layout's pixels.
+fn layout_point(s: Scale, x: i32, y: i32) -> (i32, i32) {
+    (s.old(x), s.old(y))
+}
+
+/// Whether a point in the layout's pixels is on 7's All Programs scroll bar `bar` (the press and
+/// the release ask alike).
+fn on_bar(bar: Rect, (x, y): (i32, i32)) -> bool {
+    bar.contains(x, y)
 }
 
 /// The thumb let go. True if it was held.
@@ -3106,7 +3116,10 @@ pub unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
         }
         WM_LBUTTONUP => {
             let (x, y) = point(lparam);
-            if seven_release(hwnd) || seven_scroll_bar(hwnd).is_some_and(|(_, s)| s.bar.contains(x, y)) {
+            // The bar is in the layout's pixels, as the press finds it (an outside review of
+            // 2026-12-12, finding 35: the window's pixels were compared above size 2, and a click
+            // on a program row was taken for the scroll bar).
+            if seven_release(hwnd) || seven_scroll_bar(hwnd).is_some_and(|(_, s)| on_bar(s.bar, in_layout(hwnd, x, y))) {
                 return 0;
             }
             // 7's user picture (no look under the pointer, no tip: Windows 7 on the VM) opens User
@@ -3159,4 +3172,29 @@ pub unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
     }
     // SAFETY: default handling for everything else.
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An outside review of 2026-12-12, finding 35: Windows 7's enlarged Start menu (its layout
+    /// drawn twice its size here), a long All Programs list whose scroll bar stands at x 490 to 507
+    /// of the layout. A release at the window's (500, 64) is on a program row (the layout's
+    /// (250, 32)), never on the bar, though the window's pixels fall inside the bar's layout
+    /// rectangle (the old compare); the real bar, at the window's (996, 200), is the bar. The press
+    /// and the release ask alike (`on_bar` after `layout_point`; read in the source).
+    #[test]
+    fn the_enlarged_seven_menu_tells_its_scroll_bar_in_the_layouts_pixels() {
+        let bar = Rect::new(490, 0, 17, 400);
+        let twice = Scale::whole(2);
+        assert_eq!(layout_point(twice, 500, 64), (250, 32));
+        assert!(!on_bar(bar, layout_point(twice, 500, 64)), "a program row");
+        assert!(bar.contains(500, 64), "the old compare took it for the bar");
+        assert!(on_bar(bar, layout_point(twice, 996, 200)), "the bar itself");
+        let source = include_str!("popup.rs");
+        let release = source.split("WM_LBUTTONUP => {").nth(1).unwrap();
+        let first = release.lines().take(8).collect::<Vec<_>>().join("\n");
+        assert!(first.contains("on_bar(s.bar, in_layout(hwnd, x, y))"), "the release converts as the press does");
+    }
 }
