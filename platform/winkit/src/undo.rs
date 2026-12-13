@@ -679,7 +679,7 @@ pub enum Plan {
     /// checked again first); `left` were changed since they were made and stay (the look's
     /// message says so). The Undo is still being carried out while the question is open
     /// (`asking` holds its mark).
-    AskDelete { take: Vec<Made>, left: Vec<String>, asking: Asking },
+    AskDelete { take: Vec<Made>, left: Vec<bevel_core::drag::Left>, asking: Asking },
     /// It cannot be done: (title, text) of the look's message.
     Failed(Step),
     /// Items that would go back into a temporary folder (moved out of one, or deleted from one)
@@ -1455,7 +1455,7 @@ pub(crate) mod tests {
         let now = proof_of(&path).unwrap();
         let was = made[0].proof;
         assert_eq!((now.items, now.bytes, now.newest), (was.items, was.bytes, was.newest), "count, size and newest time as they were");
-        assert_eq!(bevel_core::drag::undo_copy(&made, proof_of), (vec![], vec![path]), "edited: left");
+        assert_eq!(bevel_core::drag::undo_copy(&made, proof_of), (vec![], vec![bevel_core::drag::Left { path, unproven: false }]), "edited: left");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

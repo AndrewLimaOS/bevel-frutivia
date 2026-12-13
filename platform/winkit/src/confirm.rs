@@ -33,7 +33,7 @@ enum Pending {
     EmptyRecycleBin(Vec<String>, Option<Box<Place>>),
     /// Undo Copy: the copies still as they were made go to the Recycle Bin; then the look's
     /// message names those changed since (left), where the question was.
-    UndoCopy(Vec<bevel_core::drag::Made>, Vec<String>, Option<Box<Place>>, Box<crate::undo::Asking>),
+    UndoCopy(Vec<bevel_core::drag::Made>, Vec<bevel_core::drag::Left>, Option<Box<Place>>, Box<crate::undo::Asking>),
     /// The asker's own action (`ask_then`), carried out on this thread after Yes.
     Then(Box<dyn FnOnce()>),
     /// The asker's two actions (`ask_choice`): the first after Yes, the second after any other

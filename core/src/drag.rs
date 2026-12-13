@@ -392,7 +392,10 @@ impl Moved {
     pub fn still_there(&self, proof_of: impl Fn(&str) -> Option<Proof>, identity_of: impl Fn(&str) -> Option<Identity>) -> bool {
         match self.identity {
             Some(id) => identity_of(&self.now) == Some(id),
-            None => self.proof.is_some() && proof_of(&self.now) == self.proof,
+            // A proof recorded without a digest (an older `undo.txt`, before format 5) is compared
+            // as it was then, without the digest (a review of round 1 of the repairs after an
+            // outside review of 2026-12-12: every older folder move and rename was refused).
+            None => self.proof.is_some_and(|was| proof_of(&self.now).is_some_and(|now| now == was || (was.digest == 0 && Proof { digest: 0, ..now } == was))),
         }
     }
 }
@@ -528,18 +531,26 @@ pub fn recorded(
 /// is in neither. A folder is the same only with the same digest (every item in it one by one: an
 /// outside review of 2026-12-12, finding 13); a folder recorded without one (an older `undo.txt`)
 /// cannot be proven and is left.
-pub fn undo_copy(made: &[Made], now: impl Fn(&str) -> Option<Proof>) -> (Vec<Made>, Vec<String>) {
+pub fn undo_copy(made: &[Made], now: impl Fn(&str) -> Option<Proof>) -> (Vec<Made>, Vec<Left>) {
     let mut take = Vec::new();
     let mut left = Vec::new();
     for m in made {
         let provable = !(m.proof.folder && m.proof.digest == 0);
         match now(&m.path) {
             Some(p) if provable && p == m.proof => take.push(m.clone()),
-            Some(_) => left.push(m.path.clone()),
+            Some(_) => left.push(Left { path: m.path.clone(), unproven: !provable }),
             None => {}
         }
     }
     (take, left)
+}
+
+/// A copy Undo Copy leaves where it is: changed since it was made, or (`unproven`) a folder
+/// recorded by an older Bevel95 without the digest that could prove it unchanged.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Left {
+    pub path: String,
+    pub unproven: bool,
 }
 
 /// Edit's Undo while there is nothing to take back (grayed): "Undo" with "Ctrl+Z" in all three
@@ -836,13 +847,27 @@ pub fn undo_from_temp(era: Era, left: &Step, others_back: bool) -> (String, Stri
 
 /// The message when Undo Copy leaves copies that were changed after they were made: (title,
 /// text), in the pattern of `undo_failed` (Bevel95's own words, PROVISIONAL: the Reference PCs
-/// deleted a changed copy).
-pub fn copies_left(era: Era, left: &[String]) -> (String, String) {
+/// deleted a changed copy). Folders copied by an older Bevel95, which did not record enough to
+/// prove them unchanged, are said to be so (PROVISIONAL words too).
+pub fn copies_left(era: Era, left: &[Left]) -> (String, String) {
     let gap = if era == Era::Win2000 { " " } else { "  " };
     let title = if era == Era::Win2000 { "Error Deleting File or Folder" } else { "Error Deleting File" };
-    let text = match left {
-        [one] => format!("Cannot delete file:{gap}'{}' was changed after it was copied, so Undo left it.", name_of(one)),
-        many => format!("Cannot delete {} files:{gap}they were changed after they were copied, so Undo left them.", many.len()),
+    let unproven = !left.is_empty() && left.iter().all(|l| l.unproven);
+    let text = match (left, unproven) {
+        ([one], false) => format!("Cannot delete file:{gap}'{}' was changed after it was copied, so Undo left it.", name_of(&one.path)),
+        ([one], true) => format!(
+            "Cannot delete file:{gap}'{}' was copied by an earlier version of Bevel95, which did not keep enough to prove it unchanged, so Undo left it.",
+            name_of(&one.path)
+        ),
+        (many, false) if many.iter().any(|l| l.unproven) => format!(
+            "Cannot delete {} files:{gap}they were changed after they were copied, or cannot be proven unchanged, so Undo left them.",
+            many.len()
+        ),
+        (many, false) => format!("Cannot delete {} files:{gap}they were changed after they were copied, so Undo left them.", many.len()),
+        (many, true) => format!(
+            "Cannot delete {} files:{gap}they were copied by an earlier version of Bevel95, which did not keep enough to prove them unchanged, so Undo left them.",
+            many.len()
+        ),
     };
     (title.into(), text)
 }
@@ -1423,14 +1448,35 @@ mod tests {
         };
         let (take, left) = undo_copy(&made, now);
         assert!(take.is_empty());
-        assert_eq!(left, ["D:\\d\\F", "D:\\d\\Old"]);
+        assert_eq!(left, [Left { path: "D:\\d\\F".into(), unproven: false }, Left { path: "D:\\d\\Old".into(), unproven: true }]);
         assert_eq!(undo_copy(&made[..1], |_| Some(proof)).0, made[..1], "unchanged: taken");
         let list = UndoList { steps: vec![Step::Copy(made.clone())] };
         assert_eq!(UndoList::parse(&list.to_text()), list, "the digest is kept in undo.txt");
         let old = "bevel95 undo 4\ncopy\tD:\\d\\F\tfolder\t2\t12\t9000\n";
         let Some(Step::Copy(read)) = UndoList::parse(old).steps.pop() else { panic!("a format-4 copy still loads") };
         assert_eq!(read[0].proof.digest, 0);
-        assert_eq!(undo_copy(&read, |_| Some(proof)), (vec![], vec!["D:\\d\\F".to_string()]), "an older record of a folder: left");
+        let older = vec![Left { path: "D:\\d\\F".into(), unproven: true }];
+        assert_eq!(undo_copy(&read, |_| Some(proof)), (vec![], older.clone()), "an older record of a folder: left");
+        // Its words say why (a review of round 1 of the repairs after an outside review of 2026-12-12).
+        assert!(copies_left(Era::Win98, &older).1.contains("earlier version of Bevel95"));
+    }
+
+    /// A review of round 1 of the repairs after an outside review of 2026-12-12: a folder's move or
+    /// rename recorded before format 5 (no digest) is still taken back when its proof is as it was
+    /// (compared without the digest, as then); a changed one is still refused.
+    #[test]
+    fn an_older_folder_move_is_compared_without_the_digest() {
+        let was = Proof { folder: true, items: 3, bytes: 40, newest: 7, digest: 0 };
+        let m = Moved { now: "D:\\b\\F".into(), was: "D:\\a\\F".into(), proof: Some(was), identity: None };
+        let now = |digest| move |_: &str| Some(Proof { digest, ..was });
+        assert!(m.still_there(now(12345), |_| None), "the same folder, read today with a digest");
+        assert!(!m.still_there(|_| Some(Proof { items: 4, digest: 9, ..was }), |_| None), "another item in it");
+        // A format-5 proof keeps its digest's say.
+        let five = Moved { proof: Some(Proof { digest: 11, ..was }), ..m.clone() };
+        assert!(!five.still_there(now(12345), |_| None));
+        assert!(five.still_there(now(11), |_| None));
+        let list = UndoList::parse("bevel95 undo 4\nmove\tD:\\b\\F\tD:\\a\\F\tfolder\t3\t40\t7\tnone\n");
+        assert_eq!(list.steps, [Step::Move(vec![m])], "a format-4 move loads with digest 0");
     }
 
     #[test]
@@ -1448,7 +1494,7 @@ mod tests {
         };
         let (take, left) = undo_copy(&made, now);
         assert_eq!(take, [made[0].clone()]);
-        assert_eq!(left, ["D:\\d\\G"]);
+        assert_eq!(left, [Left { path: "D:\\d\\G".into(), unproven: false }]);
         let (title, text) = copies_left(Era::Win98, &left);
         assert_eq!(title, "Error Deleting File");
         assert_eq!(text, "Cannot delete file:  'G' was changed after it was copied, so Undo left it.");
