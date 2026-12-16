@@ -5,6 +5,7 @@
 
 pub mod about;
 pub mod alt_tab;
+pub mod applet_screens;
 pub mod appwiz;
 mod art;
 pub mod art_file;

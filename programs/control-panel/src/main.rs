@@ -20,7 +20,8 @@
 
 use std::ptr::null_mut;
 
-use bevel_core::control_panel::{self, Action, Applet, ControlPanelWindow, Look, Part, Real};
+use bevel_core::applet_screens::{self, AppletWindow, RegValue, Screen, Settings};
+use bevel_core::control_panel::{self, Action, Applet, ControlPanelWindow, Look, OwnScreen, Part, Real};
 use bevel_winkit::kit::{self, Hosted, Kind};
 use bevel_winkit::log::log;
 use bevel_winkit::look;
@@ -115,6 +116,19 @@ fn open_selected() {
 }
 
 fn open_applet(applet: Applet) {
+    // Lot 4's own screens open in this program, in the Panel's look.
+    if let Action::Own(screen) = applet.action
+        && let Some(screen) = match screen {
+            OwnScreen::Mouse => Some(Screen::Mouse),
+            OwnScreen::Keyboard => Some(Screen::Keyboard),
+            OwnScreen::Sounds => Some(Screen::Sounds),
+            OwnScreen::Accessibility => Some(Screen::Accessibility),
+            _ => None,
+        }
+    {
+        open_applet_screen(screen);
+        return;
+    }
     match applet.action {
         Action::Own(screen) => {
             // Bevel95's own window, when a sibling program of that name stands beside this
@@ -188,4 +202,271 @@ fn main() {
         return;
     }
     kit::run_until_closed::<Panel>();
+}
+
+// ---- Lot 4: the Mouse, Keyboard, Sounds and Accessibility screens ----
+//
+// The screens and their write plans are the core's (`applet_screens`): per-user values
+// under HKCU\Control Panel only, never HKLM, never a system file. This host reads the
+// person's values, asks before writing anything, writes the plan, and tells Windows the
+// setting changed (SystemParametersInfo) where Windows listens for it.
+
+use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+use windows_sys::Win32::System::Registry::{
+    HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey, RegCreateKeyExW,
+    RegGetValueW, RegSetValueExW, RRF_RT_REG_SZ,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    IDYES, MB_ICONQUESTION, MB_YESNO, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SPI_SETDOUBLECLICKTIME, SPI_SETKEYBOARDDELAY,
+    SPI_SETKEYBOARDSPEED, SPI_SETMOUSE, SPI_SETMOUSESPEED, SPI_SETSNAPTODEFBUTTON, SPI_SETWHEELSCROLLLINES,
+    SystemParametersInfoW,
+};
+
+/// A string value under HKCU, if it is there.
+fn read_sz(key: &str, name: &str) -> Option<String> {
+    let (key_w, name_w) = (wide(key), wide(name));
+    let mut bytes = 512u32;
+    let mut buf = vec![0u16; 256];
+    // SAFETY: terminated strings and a buffer sized as told.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key_w.as_ptr(),
+            if name.is_empty() { std::ptr::null() } else { name_w.as_ptr() },
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            buf.as_mut_ptr().cast(),
+            &mut bytes,
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return None;
+    }
+    let len = (bytes as usize / 2).min(buf.len());
+    let text: Vec<u16> = buf[..len].iter().copied().take_while(|c| *c != 0).collect();
+    Some(String::from_utf16_lossy(&text))
+}
+
+fn read_i32(key: &str, name: &str) -> Option<i32> {
+    read_sz(key, name)?.trim().parse().ok()
+}
+
+/// The person's settings for `screen`, as read (defaults where a value is not there).
+fn read_settings(screen: Screen) -> Settings {
+    let mouse = "Control Panel\\Mouse";
+    let desktop = "Control Panel\\Desktop";
+    let keyboard = "Control Panel\\Keyboard";
+    let settings = Settings::from_read(screen, |id| match id {
+        "swap_buttons" => read_i32(mouse, "SwapMouseButtons"),
+        "double_click_speed" => read_i32(mouse, "DoubleClickSpeed"),
+        "pointer_speed" => read_i32(mouse, "MouseSensitivity"),
+        "enhance_pointer" => read_i32(mouse, "MouseSpeed"),
+        "snap_to" => read_i32(mouse, "SnapToDefaultButton"),
+        "pointer_trails" => read_i32(mouse, "MouseTrails"),
+        "wheel_lines" => read_i32(desktop, "WheelScrollLines"),
+        "repeat_delay" => read_i32(keyboard, "KeyboardDelay"),
+        "repeat_rate" => read_i32(keyboard, "KeyboardSpeed"),
+        "cursor_blink" => read_i32(desktop, "CursorBlinkRate").filter(|v| *v > 0),
+        "scheme" => read_sz("AppEvents\\Schemes", "").map(|name| i32::from(name.eq_ignore_ascii_case(".None"))),
+        "sticky_keys" => flag_on("Control Panel\\Accessibility\\StickyKeys"),
+        "filter_keys" => flag_on("Control Panel\\Accessibility\\FilterKeys"),
+        "toggle_keys" => flag_on("Control Panel\\Accessibility\\ToggleKeys"),
+        "sound_sentry" => flag_on("Control Panel\\Accessibility\\SoundSentry"),
+        "high_contrast" => flag_on("Control Panel\\Accessibility\\HighContrast"),
+        "mouse_keys" => flag_on("Control Panel\\Accessibility\\MouseKeys"),
+        _ => None,
+    });
+    if screen == Screen::Accessibility {
+        let flags = [
+            ("sticky_keys", "Control Panel\\Accessibility\\StickyKeys"),
+            ("filter_keys", "Control Panel\\Accessibility\\FilterKeys"),
+            ("toggle_keys", "Control Panel\\Accessibility\\ToggleKeys"),
+            ("sound_sentry", "Control Panel\\Accessibility\\SoundSentry"),
+            ("high_contrast", "Control Panel\\Accessibility\\HighContrast"),
+            ("mouse_keys", "Control Panel\\Accessibility\\MouseKeys"),
+        ]
+        .iter()
+        .filter_map(|(id, key)| read_sz(key, "Flags").and_then(|v| v.trim().parse::<i64>().ok()).map(|flags| (*id, flags)))
+        .collect();
+        settings.with_flags(flags)
+    } else {
+        settings
+    }
+}
+
+fn flag_on(key: &str) -> Option<i32> {
+    read_sz(key, "Flags")?.trim().parse::<i64>().ok().map(|flags| i32::from(flags & 1 == 1))
+}
+
+/// Writes one planned value under HKCU. False when Windows refused it.
+fn write_value(key: &str, name: &str, value: &RegValue) -> bool {
+    let key_w = wide(key);
+    let mut handle: HKEY = null_mut();
+    // SAFETY: a terminated path and a valid out-pointer.
+    let status = unsafe {
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            key_w.as_ptr(),
+            0,
+            std::ptr::null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE | KEY_READ,
+            std::ptr::null(),
+            &mut handle,
+            null_mut(),
+        )
+    };
+    if status != ERROR_SUCCESS {
+        log(&format!("Control Panel: could not open HKCU\\{key} to write (error {status})"));
+        return false;
+    }
+    let name_w = wide(name);
+    let (kind, bytes): (u32, Vec<u8>) = match value {
+        RegValue::Sz(text) => {
+            let mut wide_text = wide(text);
+            wide_text.push(0);
+            (REG_SZ, wide_text.iter().flat_map(|c| c.to_le_bytes()).collect())
+        }
+        RegValue::Dword(number) => (4, number.to_le_bytes().to_vec()),
+    };
+    // SAFETY: the key just opened; the name (or none, for the default value) and the bytes
+    // live through the call.
+    let status = unsafe {
+        RegSetValueExW(handle, if name.is_empty() { std::ptr::null() } else { name_w.as_ptr() }, 0, kind, bytes.as_ptr(), bytes.len() as u32)
+    };
+    // SAFETY: the key opened above.
+    unsafe { RegCloseKey(handle) };
+    if status != ERROR_SUCCESS {
+        log(&format!("Control Panel: could not write HKCU\\{key} value {name} (error {status})"));
+        return false;
+    }
+    true
+}
+
+/// Tells Windows a setting changed, where it listens for that one.
+fn tell_windows(screen: Screen, settings: &Settings) {
+    let flags = SPIF_UPDATEINIFILE | SPIF_SENDCHANGE;
+    let mut spi = |action: u32, param: u32| {
+        // SAFETY: documented actions with plain numbers.
+        unsafe { SystemParametersInfoW(action, param, null_mut(), flags) };
+    };
+    match screen {
+        Screen::Mouse => {
+            if let Some(speed) = settings.value("pointer_speed") {
+                // SAFETY: SPI_SETMOUSESPEED takes the speed itself as pvParam.
+                unsafe { SystemParametersInfoW(SPI_SETMOUSESPEED, 0, speed as usize as *mut std::ffi::c_void, flags) };
+            }
+            spi(SPI_SETMOUSE, 0);
+            if let Some(ms) = settings.value("double_click_speed") {
+                spi(SPI_SETDOUBLECLICKTIME, ms.max(0) as u32);
+            }
+            if let Some(on) = settings.value("snap_to") {
+                spi(SPI_SETSNAPTODEFBUTTON, on.max(0) as u32);
+            }
+            if let Some(lines) = settings.value("wheel_lines") {
+                spi(SPI_SETWHEELSCROLLLINES, lines.max(0) as u32);
+            }
+        }
+        Screen::Keyboard => {
+            if let Some(delay) = settings.value("repeat_delay") {
+                spi(SPI_SETKEYBOARDDELAY, delay.max(0) as u32);
+            }
+            if let Some(rate) = settings.value("repeat_rate") {
+                spi(SPI_SETKEYBOARDSPEED, rate.max(0) as u32);
+            }
+        }
+        Screen::Sounds | Screen::Accessibility => {}
+    }
+}
+
+/// One applet screen's window.
+struct AppletHost {
+    form: AppletWindow,
+}
+
+impl Hosted for AppletHost {
+    type F = AppletWindow;
+    fn form(&self) -> &AppletWindow {
+        &self.form
+    }
+    fn form_mut(&mut self) -> &mut AppletWindow {
+        &mut self.form
+    }
+    fn activate(part: applet_screens::Part) {
+        match part {
+            applet_screens::Part::Cancel | applet_screens::Part::TitleClose => kit::close::<AppletHost>(),
+            applet_screens::Part::RealSettings => {
+                let screen = kit::with::<AppletHost, _>(|h| h.form.screen());
+                if let Some(screen) = screen
+                    && !open_real(screen.real())
+                {
+                    tell(&format!("{} could not be opened.", screen.real().describe()), MB_ICONERROR);
+                }
+            }
+            applet_screens::Part::Ok => {
+                if apply_applet() {
+                    kit::close::<AppletHost>();
+                }
+            }
+            applet_screens::Part::Apply => {
+                apply_applet();
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Applies what changed, after asking: the confirmation names every change. True when there
+/// was nothing to do or the person said yes and it was written.
+fn apply_applet() -> bool {
+    let Some((screen, changes, plan)) =
+        kit::with::<AppletHost, _>(|h| (h.form.screen(), h.form.settings.change_words(), h.form.settings.write_plan()))
+    else {
+        return true;
+    };
+    if plan.is_empty() {
+        return true;
+    }
+    let owner = kit::hwnd::<AppletHost>().unwrap_or(null_mut());
+    let text = format!(
+        "Apply these changes to your own settings?\n\n{}\n\nThey are written under your user account only (HKCU); no system file is touched.",
+        changes.join("\n")
+    );
+    // SAFETY: our own window and terminated strings.
+    let answer = unsafe {
+        MessageBoxW(owner, wide(&text).as_ptr(), wide(screen.title(Look::Seven)).as_ptr(), MB_YESNO | MB_ICONQUESTION)
+    };
+    if answer != IDYES {
+        return false;
+    }
+    let mut all = true;
+    for write in &plan {
+        all &= write_value(write.key, write.name, &write.value);
+    }
+    if all {
+        kit::update::<AppletHost>(|h| {
+            h.form.settings.applied();
+            tell_windows(screen, &h.form.settings);
+        });
+    } else {
+        tell("Some settings could not be written. Nothing else was changed.", MB_ICONERROR);
+    }
+    all
+}
+
+fn open_applet_screen(screen: Screen) {
+    let (era, paints) = look::load();
+    let look = Look::of(era, look::bar_style());
+    let form = AppletWindow::new(look, read_settings(screen));
+    let owner = kit::hwnd::<Panel>().unwrap_or(null_mut());
+    let work = look::main_screen().0;
+    let centered = move |w: i32, h: i32| on_screen((work.left + (work.right - work.left - w) / 2, work.top + (work.bottom - work.top - h) / 2), w, h);
+    let kind = if owner.is_null() {
+        Kind::Program { small: Some(control_panel::program_icon(16)), big: Some(control_panel::program_icon(32)) }
+    } else {
+        Kind::Dialog { owner }
+    };
+    if kit::open_another(kind, AppletHost { form }, paints, centered).is_none() {
+        log("Control Panel: an applet screen could not be made");
+    }
 }

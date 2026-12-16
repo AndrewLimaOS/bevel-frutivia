@@ -26,10 +26,15 @@ pub mod context;
 pub mod error;
 pub mod favorites;
 pub mod history;
+pub mod history_window;
 pub mod menus;
 pub mod nav;
+pub mod nav_stack;
+pub mod organize;
 pub mod remembered;
 pub mod scroll;
+pub mod tabs;
+pub mod version;
 
 use crate::fb::{Framebuffer, Icon, Rect};
 use crate::folder::address::{EditKey, Field};
@@ -37,9 +42,10 @@ use crate::folder::explorer::{self, Chrome, Tool};
 use crate::kit::{Button, Effect, Form, Key, Mods, Pointer, Press};
 use crate::paint::Menu;
 use crate::text::{Font, Fonts};
-use crate::theme::{Era, Theme};
+use crate::theme::{BarStyle, Era, Theme};
 use crate::window::{self, TitleButton};
 use menus::{Command, MenuState};
+use version::IeVersion;
 use nav::Nav;
 use scroll::{Bar, PageScroll, ScrollPart};
 
@@ -63,6 +69,13 @@ pub enum Part {
     Links,
     /// A part of the page's classic scroll bars (`scroll`).
     Bar(ScrollPart),
+    /// A tab of IE 7/8's strip, its close box, the new-tab button, the favorites star (`tabs`).
+    Tab(usize),
+    TabClose(usize),
+    NewTab,
+    FavoritesStar,
+    /// A menu command from the keyboard (Ctrl+H, Ctrl+D, Ctrl+T, Ctrl+W).
+    Command(Command),
 }
 
 /// A scroll bar's arrow or track held down: it repeats while held.
@@ -81,14 +94,24 @@ const PART_H: i32 = 18;
 
 /// The status bar's fixed parts after the text (98: progress, three icon parts, the zone; 2000:
 /// two icon parts and the zone).
-fn fixed_parts(era: Era) -> &'static [i32] {
-    if era == Era::Win2000 { &[22, 22, 151] } else { &[148, 22, 22, 22, 290] }
+fn fixed_parts(version: IeVersion) -> &'static [i32] {
+    version.status_parts()
 }
 
 /// The window.
 #[derive(Clone, Debug)]
 pub struct BrowserWindow {
     pub era: Era,
+    /// Which Internet Explorer this look wears (`version`): IE 6 under XP, IE 7/8 with tabs
+    /// and the Aero frame under Vista/7.
+    pub version: IeVersion,
+    /// IE 7/8's tabs (one tab, unused, in the earlier versions).
+    pub tabs: tabs::Tabs,
+    /// The pages this window has been to, for Back's and Forward's lists (`nav_stack`).
+    pub stack: nav_stack::NavStack,
+    /// The addresses typed and sent, for the address box's list.
+    pub typed: nav_stack::TypedAddresses,
+    hot_tab: Option<usize>,
     size: (i32, i32),
     maximized: bool,
     active: bool,
@@ -136,6 +159,11 @@ impl BrowserWindow {
         let era = Self::era_for(era);
         let mut w = BrowserWindow {
             era,
+            version: IeVersion::of(era, BarStyle::Classic),
+            tabs: tabs::Tabs::default(),
+            stack: nav_stack::NavStack::default(),
+            typed: nav_stack::TypedAddresses::default(),
+            hot_tab: None,
             size,
             maximized: false,
             active: true,
@@ -174,6 +202,13 @@ impl BrowserWindow {
         window::sizable_border(self.maximized)
     }
 
+    /// The look changed, bar style and all: IE 6 under XP, IE 7 under Vista, IE 8 under 7,
+    /// with their menus, tabs and frame (`version`).
+    pub fn set_look(&mut self, era: Era, style: BarStyle) {
+        self.version = IeVersion::of(era, style);
+        self.set_era(era);
+    }
+
     /// The look changed: the new look's frame, pictures and menus.
     pub fn set_era(&mut self, era: Era) {
         self.era = Self::era_for(era);
@@ -195,14 +230,22 @@ impl BrowserWindow {
 
     fn fit(&mut self) {
         if let Some(font) = &self.font {
-            self.chrome = explorer::browser_layout(self.era, self.size.0, self.frame(), font, menus::titles(self.era));
+            self.chrome = explorer::browser_layout(self.era, self.size.0, self.frame(), font, menus::titles_version(self.version));
         }
+    }
+
+    /// IE 7/8's tab strip, between the address band and the page.
+    pub fn strip_rect(&self) -> Option<Rect> {
+        self.version.has_tabs().then(|| {
+            let f = self.frame();
+            Rect::new(f, self.chrome.list_top(), self.size.0 - 2 * f, tabs::STRIP_H)
+        })
     }
 
     /// The page's pane with its 2-pixel sunken edge.
     pub fn page(&self) -> Rect {
         let f = self.frame();
-        let top = self.chrome.list_top();
+        let top = self.chrome.list_top() + if self.version.has_tabs() { tabs::STRIP_H } else { 0 };
         let bottom = self.size.1 - f - if self.status_bar { STATUS_ROWS } else { 0 };
         Rect::new(f, top, self.size.0 - 2 * f, (bottom - top).max(0))
     }
@@ -335,6 +378,8 @@ impl BrowserWindow {
     /// The title, the address and the buttons follow the page.
     fn followed(&mut self) {
         self.title = self.nav.window_title();
+        self.tabs.follow(&self.nav.title, &self.nav.source);
+        self.stack.visited(&self.nav.source, &self.nav.title);
         let address = self.nav.address();
         if self.field.place_text != address || self.field.text.is_empty() && !address.is_empty() {
             self.field.place_known(&address);
@@ -385,6 +430,8 @@ impl BrowserWindow {
     /// The typed address was sent (Enter, Go): the address bar lets go of the keyboard (the page
     /// takes it) and shows the page's address from now on, as the page arrives.
     pub fn address_sent(&mut self) {
+        let typed = self.typed_address();
+        self.typed.sent(&typed);
         self.field.blur();
         self.field.edited = false;
     }
@@ -418,7 +465,7 @@ impl BrowserWindow {
     }
 
     pub fn menu(&self, title: usize) -> (Era, Menu) {
-        let mut m = menus::menu(self.era, title, self.menu_state(), &self.favorites);
+        let mut m = menus::menu_version(self.version, title, self.menu_state(), &self.favorites);
         m.show_keys = self.era != Era::Win2000 || self.by_keyboard;
         m.dotted_disabled_keys = false;
         (self.era, m)
@@ -445,7 +492,26 @@ impl BrowserWindow {
     }
 
     pub fn command_at(&self, title: usize, row: usize) -> Option<Command> {
-        menus::command_at(self.era, title, row, &self.favorites)
+        menus::command_at_version(self.version, title, row, &self.favorites)
+    }
+
+    /// Opens a tab (IE 7/8) and brings it to the front; its place, or `None` where there are
+    /// no tabs or no room. The host goes to the start page in it.
+    pub fn open_tab(&mut self) -> Option<usize> {
+        if !self.version.has_tabs() {
+            return None;
+        }
+        self.tabs.open()
+    }
+
+    /// Brings tab `i` to the front; the address to go to in it, if it changed.
+    pub fn select_tab(&mut self, i: usize) -> Option<String> {
+        self.tabs.select(i).then(|| self.tabs.active_tab().url.clone())
+    }
+
+    /// Closes tab `i` (`tabs::Close::Last`: the window closes, as IE's did).
+    pub fn close_tab(&mut self, i: usize) -> tabs::Close {
+        self.tabs.close(i)
     }
 
     /// Whether a toolbar button can be used now.
@@ -476,7 +542,7 @@ impl BrowserWindow {
         let f = self.frame();
         let (w, h) = self.size;
         let y = h - f - (STATUS_ROWS - 2);
-        let fixed = fixed_parts(self.era);
+        let fixed = fixed_parts(self.version);
         let total: i32 = fixed.iter().sum::<i32>() + 2 * fixed.len() as i32;
         let text_w = (w - 2 * f - total).max(0);
         let mut parts = vec![Rect::new(f, y, text_w, PART_H)];
@@ -521,12 +587,12 @@ impl BrowserWindow {
                     cell.fill(Rect::new(x, 1, chunk, inner.h - 2), c.menu_highlight);
                     x += chunk + 2;
                 }
-            } else if k == last {
-                let (picture, words) = match (self.nav.local(), self.era) {
-                    (true, _) => ("z_mycomputer", "My Computer"),
-                    (false, Era::Win2000) => ("z_internet", "Internet"),
-                    (false, _) => ("z_internet", "Internet zone"),
-                };
+            } else if k == last && self.version.has_tabs() {
+                // IE 7/8's zoom part, after the zone.
+                font.draw(&mut cell, 6, 1, "100%", c.text);
+            } else if k == if self.version.has_tabs() { last - 1 } else { last } {
+                let picture = if self.nav.local() { "z_mycomputer" } else { "z_internet" };
+                let words = self.version.zone_words(self.nav.local());
                 // 2000's Internet zone picture was never captured (no network): its words alone.
                 if let Some(p) = art::picture(self.era, picture) {
                     crate::colors16::draw_picture(&mut cell, theme, &p, ix, 0);
@@ -584,13 +650,29 @@ impl Form for BrowserWindow {
             bar.pressed_tool = Some(t);
         }
         bar.pressed_go = self.pressed == Some(Part::Go);
-        explorer::paint(fb, theme, fonts, self.era, &self.chrome, menus::titles(self.era), &bar);
+        explorer::paint(fb, theme, fonts, self.era, &self.chrome, menus::titles_version(self.version), &bar);
         // The logo turning: its frame over the resting picture, 8 into the black box.
         if self.logo != 0
             && let Some(p) = art::logo_frame(self.era, self.logo)
         {
             let t = self.chrome.throbber;
             crate::colors16::draw_picture(fb, theme, &p, t.x + art::LOGO_X, t.y);
+        }
+        if self.version.aero() {
+            // The Aero frame by code: glass over the caption (the buttons keep their places,
+            // redrawn by the frame painter's own rects being left alone at the right end) and
+            // down the window's sides. PROVISIONAL colours (`tabs::glass`).
+            let f = self.frame();
+            let caption = Rect::new(f, f, self.size.0 - 2 * f, window::CAPTION_H);
+            let buttons_x = window::sizable_button_rect(self.size.0, self.maximized, TitleButton::Minimize).x;
+            tabs::paint_glass(fb, Rect::new(caption.x, caption.y, (buttons_x - caption.x - 2).max(0), caption.h));
+            fb.draw_icon(&self.icon, f + 2, f + 1);
+            fonts.bold.draw(fb, f + 22, f + 3, &self.title, tabs::glass::TITLE_TEXT);
+            tabs::paint_glass(fb, Rect::new(0, 0, f, self.size.1));
+            tabs::paint_glass(fb, Rect::new(self.size.0 - f, 0, f, self.size.1));
+        }
+        if let Some(strip) = self.strip_rect() {
+            tabs::paint(fb, fonts.regular, &self.tabs, strip, self.hot_tab, self.pressed == Some(Part::NewTab));
         }
         let f = &self.field;
         let page_icon = art::picture(self.era, "s_page");
@@ -670,6 +752,16 @@ impl Form for BrowserWindow {
         if ch.links.is_some_and(|l| l.contains(x, y)) {
             return Some(Part::Links);
         }
+        if let Some(strip) = self.strip_rect()
+            && let Some(hit) = self.tabs.hit(strip, x, y)
+        {
+            return Some(match hit {
+                tabs::Hit::Tab(i) => Part::Tab(i),
+                tabs::Hit::Close(i) => Part::TabClose(i),
+                tabs::Hit::New => Part::NewTab,
+                tabs::Hit::Star => Part::FavoritesStar,
+            });
+        }
         self.bar_part_at(x, y).map(Part::Bar)
     }
 
@@ -688,12 +780,20 @@ impl Form for BrowserWindow {
             Part::Go => ch.go,
             Part::Links => ch.links,
             Part::Bar(p) => self.bar_of(p).map(|(b, ..)| b.rect),
+            Part::Tab(i) => self.strip_rect().and_then(|strip| self.tabs.tab_rect(strip, i)),
+            Part::TabClose(i) => self.strip_rect().and_then(|strip| self.tabs.close_rect(strip, i)),
+            Part::NewTab => self.strip_rect().map(|strip| self.tabs.new_rect(strip)),
+            Part::FavoritesStar => self.strip_rect().map(|strip| self.tabs.star_rect(strip)),
+            Part::Command(_) => None,
         }
     }
 
     fn enabled(&self, part: Part) -> bool {
         match part {
             Part::Tool(t) => self.tool_enabled(t),
+            Part::Arrow(Tool::Back) => self.stack.can_back(),
+            Part::Arrow(Tool::Forward) => self.stack.can_forward(),
+            Part::AddressList => !self.typed.list().is_empty(),
             _ => true,
         }
     }
@@ -736,7 +836,7 @@ impl Form for BrowserWindow {
 
     fn key(&mut self, key: Key, mods: Mods) -> Option<Vec<Effect<Part>>> {
         if let (Some(i), false) = (self.chosen, self.menu_open) {
-            let n = menus::titles(self.era).len();
+            let n = menus::titles_version(self.version).len();
             match key {
                 Key::Left => self.chosen = Some((i + n - 1) % n),
                 Key::Right => self.chosen = Some((i + 1) % n),
@@ -747,6 +847,25 @@ impl Form for BrowserWindow {
             return Some(Vec::new());
         }
         const VK_F5: u16 = 0x74;
+        if mods.ctrl {
+            // IE's own: Ctrl+H History, Ctrl+D Add to Favorites, and IE 7/8's tab keys.
+            let command = match key {
+                Key::Other(0x48) => Some(Command::History),
+                Key::Other(0x44) if self.menu_state().can_add_favorite => Some(Command::AddFavorite),
+                Key::Other(0x54) if self.version.has_tabs() => Some(Command::NewTab),
+                Key::Other(0x57) if self.version.has_tabs() => Some(Command::CloseTab),
+                Key::Tab if self.version.has_tabs() => {
+                    if self.tabs.cycle(mods.shift) {
+                        return Some(vec![Effect::Activate(Part::Tab(self.tabs.active()))]);
+                    }
+                    return Some(Vec::new());
+                }
+                _ => None,
+            };
+            if let Some(command) = command {
+                return Some(vec![Effect::Activate(Part::Command(command))]);
+            }
+        }
         if key == Key::Other(VK_F5) {
             return Some(vec![Effect::Activate(Part::Tool(Tool::Refresh))]);
         }
@@ -816,7 +935,7 @@ impl Form for BrowserWindow {
             self.field.focus();
             return vec![Effect::Activate(Part::Address)];
         }
-        let found = menus::titles(self.era).iter().position(|t| {
+        let found = menus::titles_version(self.version).iter().position(|t| {
             let mut it = t.chars();
             while let Some(c) = it.next() {
                 if c == '&' {
@@ -842,6 +961,8 @@ impl Form for BrowserWindow {
         match part {
             Some(p @ (Part::Minimize | Part::Maximize | Part::Close)) => Press::Hold(p),
             Some(p @ (Part::Icon | Part::Menu(_))) => Press::Act(p),
+            Some(p @ (Part::Tab(_) | Part::TabClose(_) | Part::NewTab | Part::FavoritesStar)) => Press::Act(p),
+            Some(p @ (Part::Arrow(_) | Part::AddressList)) => Press::Act(p),
             Some(Part::Tool(t)) if self.tool_enabled(t) => Press::Hold(Part::Tool(t)),
             Some(Part::Go) => Press::Hold(Part::Go),
             Some(Part::Bar(p @ (ScrollPart::ThumbV | ScrollPart::ThumbH))) => {
@@ -930,7 +1051,11 @@ impl Form for BrowserWindow {
     }
 
     fn hover(&mut self, x: i32, y: i32) -> bool {
-        let before = (self.bar.hot_title, self.bar.hot_tool, self.bar.hot_go);
+        let before = (self.bar.hot_title, self.bar.hot_tool, self.bar.hot_go, self.hot_tab);
+        self.hot_tab = match self.hit(x, y) {
+            Some(Part::Tab(i) | Part::TabClose(i)) => Some(i),
+            _ => None,
+        };
         let part = self.hit(x, y);
         self.bar.hot_title = match part {
             Some(Part::Menu(i)) => Some(i),
@@ -942,11 +1067,12 @@ impl Form for BrowserWindow {
             _ => None,
         };
         self.bar.hot_go = part == Some(Part::Go);
-        before != (self.bar.hot_title, self.bar.hot_tool, self.bar.hot_go)
+        before != (self.bar.hot_title, self.bar.hot_tool, self.bar.hot_go, self.hot_tab)
     }
 
     fn pointer_left(&mut self) -> bool {
-        let changed = self.bar.hot_title.is_some() || self.bar.hot_tool.is_some() || self.bar.hot_go;
+        let changed = self.bar.hot_title.is_some() || self.bar.hot_tool.is_some() || self.bar.hot_go || self.hot_tab.is_some();
+        self.hot_tab = None;
         self.bar.hot_title = None;
         self.bar.hot_tool = None;
         self.bar.hot_go = false;
@@ -1300,5 +1426,36 @@ mod tests {
         assert_eq!(w.browse(Browse::Forward), Some(vec![]));
         w.chosen = Some(0);
         assert_eq!(w.browse(Browse::Back), Some(vec![]), "a menu is open");
+    }
+
+    #[test]
+    fn xp_wears_ie6_and_vista_and_7_wear_tabs() {
+        let mut w = window(Era::Win2000, (600, 411));
+        w.set_look(Era::Win2000, BarStyle::Xp);
+        assert_eq!(w.version, IeVersion::Ie6);
+        assert!(w.strip_rect().is_none(), "IE 6 has no tabs");
+        assert_eq!(w.command_at(3, 1), Some(Command::OrganizeFavorites));
+        w.set_look(Era::Win2000, BarStyle::Vista);
+        assert_eq!(w.version, IeVersion::Ie7);
+        let strip = w.strip_rect().unwrap();
+        assert_eq!(w.page().y, strip.bottom(), "the page begins under the strip");
+        assert_eq!(w.command_at(0, 0), Some(Command::NewTab));
+        assert_eq!(w.open_tab(), Some(1));
+        assert_eq!(w.tabs.len(), 2);
+        let tab = w.rect(Part::Tab(0)).unwrap();
+        assert_eq!(w.hit(tab.x + 8, tab.y + 5), Some(Part::Tab(0)));
+        // Ctrl+W closes the front tab through the command part.
+        assert_eq!(
+            w.key(Key::Other(0x57), Mods { shift: false, ctrl: true }),
+            Some(vec![Effect::Activate(Part::Command(Command::CloseTab))])
+        );
+        assert_eq!(w.close_tab(1), tabs::Close::Closed);
+        w.set_look(Era::Win2000, BarStyle::Seven);
+        assert_eq!(w.version, IeVersion::Ie8);
+        // Back's list follows the pages visited.
+        w.with_nav(|n| n.source_changed("https://a.example/"));
+        w.with_nav(|n| n.source_changed("https://b.example/"));
+        assert!(w.enabled(Part::Arrow(Tool::Back)));
+        assert_eq!(w.stack.back_list().len(), 1);
     }
 }

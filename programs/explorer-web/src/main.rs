@@ -35,6 +35,9 @@ use bevel_core::web::error;
 use bevel_core::web::nav::{Open, to_open};
 use bevel_core::web::remembered::{self, Remembered};
 use bevel_core::web::scroll::{self, PageScroll};
+use bevel_core::web::history_window::{self, HistoryWindow};
+use bevel_core::web::organize::{self, OrganizeWindow};
+use bevel_core::web::tabs::Close as TabClose;
 use bevel_core::web::{BrowserWindow, Part};
 use bevel_winkit::state_file;
 use bevel_winkit::kit::{self, Hosted, Kind, Look};
@@ -242,6 +245,11 @@ fn browser_look() -> (Era, Look) {
     let (era, paints) = look::load();
     let shown = BrowserWindow::era_for(era);
     if shown == era { (era, paints) } else { (shown, look::for_look(shown, look::colors(), paints.scale)) }
+}
+
+/// The bar style as the browser's version reads it (IE 6 under XP, IE 7/8 under Vista/7).
+fn browser_style() -> bevel_core::theme::BarStyle {
+    look::bar_style()
 }
 
 impl Browser {
@@ -514,8 +522,14 @@ impl Hosted for Browser {
             }
             // The Links band, collapsed in the frame, opens its folder's pages as a list.
             Part::Links => links_menu(),
-            // Not in this pass: the lists beside Back and Forward and below the address.
-            Part::Arrow(_) | Part::AddressList => {}
+            // The lists beside Back and Forward and below the address (lot 4).
+            Part::Arrow(t) => nav_list(t),
+            Part::AddressList => address_list(),
+            Part::Tab(i) => select_tab(i),
+            Part::TabClose(i) => close_tab(i),
+            Part::NewTab => run(Command::NewTab),
+            Part::FavoritesStar => favorites_menu(),
+            Part::Command(command) => run(command),
             // The scroll bars act on the press and the drag (`input_changed`).
             Part::Bar(_) => {}
         }
@@ -569,7 +583,7 @@ impl Hosted for Browser {
         for hwnd in kit::windows::<Browser>() {
             kit::scope::<Browser, _>(hwnd, || {
                 kit::with::<Browser, _>(|b| {
-                    b.form.set_era(era);
+                    b.form.set_look(era, browser_style());
                     b.scale = look.scale;
                     b.theme = look.theme;
                     // The inner bars' style in the new look's colors.
@@ -651,6 +665,20 @@ fn run(command: Command) {
                 save_favorites();
                 refresh_favorites();
             }
+        }
+        Command::OrganizeFavorites => open_organize(),
+        Command::History => open_history(),
+        Command::NewTab => {
+            kit::update::<Browser>(|b| {
+                if b.form.open_tab().is_some() {
+                    b.go_home();
+                    b.place_page();
+                }
+            });
+        }
+        Command::CloseTab => {
+            let active = kit::with::<Browser, _>(|b| b.form.tabs.active()).unwrap_or(0);
+            close_tab(active);
         }
         // A favorite in the menu: there, and the page takes the keyboard, as with Go.
         Command::Favorite(place) => {
@@ -788,7 +816,7 @@ fn menu_bar(first: usize) {
     // The menu shows the favorites as they are now (another window may have added one).
     refresh_favorites();
     let bar = menu::MenuBar {
-        count: bevel_core::web::menus::titles(kit::with::<Browser, _>(|b| b.form.era).unwrap_or(Era::Win98)).len(),
+        count: bevel_core::web::menus::titles_version(kit::with::<Browser, _>(|b| b.form.version).unwrap_or_default()).len(),
         title_rect: BrowserWindow::title_rect,
         menu: BrowserWindow::menu,
         show_menu: BrowserWindow::show_menu,
@@ -845,6 +873,7 @@ fn open_window(first: Option<NewWindowRequest>) -> bool {
     let r = REMEMBERED.with(std::cell::Cell::get);
     let only = kit::windows::<Browser>().is_empty();
     let mut form = BrowserWindow::new(era, r.size.unwrap_or(OPEN_SIZE));
+    form.set_look(era, browser_style());
     form.status_bar = r.status_bar;
     form.classic = r.classic;
     form.favorites = FAVORITES.with(|f| f.borrow().clone());
@@ -1030,5 +1059,245 @@ mod tests {
         let folder = data_dir().join(webview::DATA_FOLDER);
         assert_eq!(folder.parent(), Some(data_dir().as_path()));
         assert_ne!(webview::DATA_FOLDER, "");
+    }
+}
+
+// ---- Lot 4: tabs, the Back/Forward and address lists, Organize Favorites, History ----
+
+/// Brings tab `i` to the front: its page is gone to again (one engine view serves the
+/// window; a tab remembers its address, `web::tabs`).
+fn select_tab(i: usize) {
+    kit::update::<Browser>(|b| {
+        if let Some(url) = b.form.select_tab(i) {
+            if url.is_empty() {
+                b.go_home();
+            } else {
+                b.go(Open::Url(url));
+            }
+            b.place_page();
+        }
+    });
+}
+
+/// Closes tab `i`; the last one closes the window, as IE 7/8's did.
+fn close_tab(i: usize) {
+    let outcome = kit::with::<Browser, _>(|b| b.form.close_tab(i));
+    match outcome {
+        Some(TabClose::Last) => kit::close::<Browser>(),
+        Some(TabClose::Closed) => {
+            kit::update::<Browser>(|b| {
+                let url = b.form.tabs.active_tab().url.clone();
+                if url.is_empty() {
+                    b.go_home();
+                } else {
+                    b.go(Open::Url(url));
+                }
+                b.place_page();
+            });
+        }
+        _ => {}
+    }
+}
+
+/// A popup menu under a part of the browser window; the chosen entry's place, if any.
+fn popup_under(part: Part, menu: bevel_core::paint::Menu) -> Option<usize> {
+    let hwnd = kit::hwnd::<Browser>()?;
+    let look = kit::look_of::<Browser>()?;
+    let (rect, scale) = kit::with::<Browser, _>(|b| (b.form.rect(part), b.scale))?;
+    let rect = rect?;
+    let mut wr = RECT::default();
+    // SAFETY: a plain query about our own window.
+    unsafe { GetWindowRect(hwnd, &mut wr) };
+    let (ox, oy) = kit::origin_of::<Browser>();
+    let request = menu::Request {
+        owner: hwnd,
+        menu,
+        style: bevel_core::paint::MenuStyle::Popup,
+        at: (wr.left + scale.at(rect.x + ox), wr.top + scale.at(rect.bottom() + oy)),
+        above: Some(wr.top + scale.at(rect.y + oy)),
+        titles: &[],
+    };
+    let ended = menu::track(&look, request);
+    if let Some(msg) = ended.pending {
+        menu::dispatch(&msg);
+    }
+    match ended.outcome {
+        menu::Outcome::Chosen(place) => Some(place),
+        _ => None,
+    }
+}
+
+/// Back's or Forward's little arrow: the pages that way, nearest first.
+fn nav_list(tool: Tool) {
+    let list: Vec<(usize, String)> = kit::with::<Browser, _>(|b| {
+        let entries = if tool == Tool::Back { b.form.stack.back_list() } else { b.form.stack.forward_list() };
+        entries.iter().map(|(place, entry)| (*place, entry.label().to_string())).collect()
+    })
+    .unwrap_or_default();
+    if list.is_empty() {
+        return;
+    }
+    let labels: Vec<&str> = list.iter().map(|(_, label)| label.as_str()).collect();
+    if let Some(chosen) = popup_under(Part::Arrow(tool), menus::stack_menu(&labels))
+        && let Some((place, _)) = list.get(chosen).copied()
+    {
+        kit::update::<Browser>(|b| {
+            if let Some(url) = b.form.stack.jump(place) {
+                b.go(Open::Url(url));
+                webview::focus(&b.page);
+            }
+        });
+    }
+}
+
+/// The address box's list: the addresses typed and sent, newest first.
+fn address_list() {
+    let addresses: Vec<String> = kit::with::<Browser, _>(|b| b.form.typed.list().to_vec()).unwrap_or_default();
+    if addresses.is_empty() {
+        return;
+    }
+    if let Some(chosen) = popup_under(Part::AddressList, menus::address_menu(&addresses))
+        && let Some(address) = addresses.get(chosen).cloned()
+    {
+        kit::update::<Browser>(|b| {
+            let to = to_open(&address);
+            b.go(to);
+            webview::focus(&b.page);
+        });
+    }
+}
+
+/// The favorites star (IE 7/8): the Favorites menu as a popup.
+fn favorites_menu() {
+    refresh_favorites();
+    let (version, favorites) = kit::with::<Browser, _>(|b| (b.form.version, b.form.favorites.clone())).unwrap_or_default();
+    let title = if version == bevel_core::web::version::IeVersion::Ie4 { 4 } else { 3 };
+    let state = menus::MenuState { status_bar: true, classic_scroll_bars: true, can_back: false, can_forward: false, can_add_favorite: true };
+    let menu = menus::menu_version(version, title, state, &favorites);
+    if let Some(row) = popup_under(Part::FavoritesStar, menu)
+        && let Some(command) = menus::command_at_version(version, title, row, &favorites)
+    {
+        run(command);
+    }
+}
+
+/// The Organize Favorites window, over the browser window that opened it.
+struct Organize {
+    form: OrganizeWindow,
+}
+
+impl Hosted for Organize {
+    type F = OrganizeWindow;
+    fn form(&self) -> &OrganizeWindow {
+        &self.form
+    }
+    fn form_mut(&mut self) -> &mut OrganizeWindow {
+        &mut self.form
+    }
+    fn activate(part: organize::Part) {
+        if matches!(part, organize::Part::Close | organize::Part::TitleClose) {
+            kit::close::<Organize>();
+        }
+    }
+    fn closing(&mut self, _hwnd: HWND) {
+        if self.form.take_changed() {
+            FAVORITES.with(|f| *f.borrow_mut() = self.form.favorites.clone());
+            save_favorites();
+            refresh_favorites();
+        }
+    }
+}
+
+fn open_organize() {
+    let Some(owner) = kit::hwnd::<Browser>() else { return };
+    let Some(look) = kit::look_of::<Browser>() else { return };
+    let era = kit::with::<Browser, _>(|b| b.form.era).unwrap_or(Era::Win2000);
+    let favorites = FAVORITES.with(|f| f.borrow().clone());
+    let form = OrganizeWindow::new(era, favorites);
+    let work = look::main_screen().0;
+    let centered = move |w: i32, h: i32| (work.left + (work.right - work.left - w) / 2, work.top + (work.bottom - work.top - h) / 2);
+    if kit::open_another(Kind::Dialog { owner }, Organize { form }, look, centered).is_none() {
+        log("explorer-web: the Organize Favorites window could not be made");
+    }
+}
+
+/// The History window, over the browser window that opened it.
+struct HistoryHost {
+    form: HistoryWindow,
+}
+
+thread_local! {
+    /// The browser window the History window answers to (its Open goes there).
+    static HISTORY_OWNER: std::cell::Cell<HWND> = const { std::cell::Cell::new(null_mut()) };
+}
+
+impl Hosted for HistoryHost {
+    type F = HistoryWindow;
+    fn form(&self) -> &HistoryWindow {
+        &self.form
+    }
+    fn form_mut(&mut self) -> &mut HistoryWindow {
+        &mut self.form
+    }
+    fn activate(part: history_window::Part) {
+        match part {
+            history_window::Part::Close | history_window::Part::TitleClose => kit::close::<HistoryHost>(),
+            history_window::Part::Open => {
+                let url = kit::with::<HistoryHost, _>(|h| h.form.selected_url()).flatten();
+                let owner = HISTORY_OWNER.with(|c| c.get());
+                if let Some(url) = url
+                    && kit::windows::<Browser>().contains(&owner)
+                {
+                    kit::scope::<Browser, _>(owner, || {
+                        kit::update::<Browser>(|b| {
+                            b.go(Open::Url(url));
+                            webview::focus(&b.page);
+                        })
+                    });
+                    kit::close::<HistoryHost>();
+                }
+            }
+            history_window::Part::Clear => {
+                // Forgetting everything asks first, as IE's did.
+                use windows_sys::Win32::UI::WindowsAndMessaging::{IDYES, MB_ICONQUESTION, MB_YESNO, MessageBoxW};
+                let owner = kit::hwnd::<HistoryHost>().unwrap_or(null_mut());
+                let text = wide("Clear the whole history? Every visit Bevel95 kept will be forgotten.");
+                let title = wide(history_window::TITLE);
+                // SAFETY: our own window and terminated strings.
+                let answer = unsafe { MessageBoxW(owner, text.as_ptr(), title.as_ptr(), MB_YESNO | MB_ICONQUESTION) };
+                if answer == IDYES {
+                    kit::update::<HistoryHost>(|h| h.form.clear());
+                }
+            }
+            _ => {}
+        }
+    }
+    fn closing(&mut self, _hwnd: HWND) {
+        if self.form.take_changed() {
+            HISTORY.with(|h| *h.borrow_mut() = self.form.history.clone());
+            save_history();
+        }
+    }
+}
+
+fn open_history() {
+    let Some(owner) = kit::hwnd::<Browser>() else { return };
+    let Some(look) = kit::look_of::<Browser>() else { return };
+    let era = kit::with::<Browser, _>(|b| b.form.era).unwrap_or(Era::Win2000);
+    let history = HISTORY.with(|h| h.borrow().clone());
+    // The person's offset from UTC, from Windows (Bias is minutes west of UTC).
+    let offset = {
+        use windows_sys::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
+        let mut zone = TIME_ZONE_INFORMATION::default();
+        // SAFETY: a valid out-pointer.
+        unsafe { GetTimeZoneInformation(&mut zone) };
+        i64::from(-zone.Bias) * 60
+    };
+    let form = HistoryWindow::new(era, history, now_seconds(), offset);
+    HISTORY_OWNER.with(|c| c.set(owner));
+    let work = look::main_screen().0;
+    let centered = move |w: i32, h: i32| (work.left + (work.right - work.left - w) / 2, work.top + (work.bottom - work.top - h) / 2);
+    if kit::open_another(Kind::Dialog { owner }, HistoryHost { form }, look, centered).is_none() {
+        log("explorer-web: the History window could not be made");
     }
 }

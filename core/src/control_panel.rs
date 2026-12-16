@@ -189,6 +189,14 @@ pub enum OwnScreen {
     DateTime,
     /// Taskbar and Start Menu Properties (`crate::properties`).
     TaskbarSettings,
+    /// Mouse Properties (`crate::applet_screens`, lot 4).
+    Mouse,
+    /// Keyboard Properties (`crate::applet_screens`, lot 4).
+    Keyboard,
+    /// Sounds (`crate::applet_screens`, lot 4).
+    Sounds,
+    /// Accessibility Options / Ease of Access (`crate::applet_screens`, lot 4).
+    Accessibility,
 }
 
 impl OwnScreen {
@@ -198,6 +206,10 @@ impl OwnScreen {
             OwnScreen::AddRemovePrograms => "Add/Remove Programs",
             OwnScreen::DateTime => "Date/Time Properties",
             OwnScreen::TaskbarSettings => "Taskbar and Start Menu Properties",
+            OwnScreen::Mouse => "Mouse Properties",
+            OwnScreen::Keyboard => "Keyboard Properties",
+            OwnScreen::Sounds => "Sounds",
+            OwnScreen::Accessibility => "Accessibility Options",
         }
     }
 
@@ -210,6 +222,12 @@ impl OwnScreen {
             OwnScreen::AddRemovePrograms => "add-remove-programs.exe",
             OwnScreen::DateTime => "date-time-properties.exe",
             OwnScreen::TaskbarSettings => "taskbar-properties.exe",
+            // The Control Panel host paints these itself (lot 4); the names are the route a
+            // split would take, and `fallback` is today's real applet.
+            OwnScreen::Mouse => "mouse-properties.exe",
+            OwnScreen::Keyboard => "keyboard-properties.exe",
+            OwnScreen::Sounds => "sounds-properties.exe",
+            OwnScreen::Accessibility => "accessibility-options.exe",
         }
     }
 
@@ -220,6 +238,10 @@ impl OwnScreen {
             OwnScreen::AddRemovePrograms => Real::ControlArgs("appwiz.cpl"),
             OwnScreen::DateTime => Real::ControlArgs("timedate.cpl"),
             OwnScreen::TaskbarSettings => Real::ControlName("Microsoft.TaskbarandStartMenu"),
+            OwnScreen::Mouse => Real::ControlName("Microsoft.Mouse"),
+            OwnScreen::Keyboard => Real::ControlName("Microsoft.Keyboard"),
+            OwnScreen::Sounds => Real::ControlName("Microsoft.Sound"),
+            OwnScreen::Accessibility => Real::ControlName("Microsoft.EaseOfAccessCenter"),
         }
     }
 }
@@ -396,10 +418,10 @@ pub static APPLETS: &[Applet] = &[
     a("printers", "Printers and Faxes", C::PrintersHardware, WXP, I::Printer, cpl("printers"), "Printers and fax devices"),
     a("printers", "Printers", C::PrintersHardware, WVISTA, I::Printer, ms("Microsoft.Printers"), "Printers installed on this computer"),
     a("printers", "Devices and Printers", C::PrintersHardware, W7, I::Printer, ms("Microsoft.DevicesAndPrinters"), "Devices and printers connected to this computer"),
-    a("mouse", "Mouse", C::PrintersHardware, W31 | CLASSIC | WXP, I::Mouse, cpl("main.cpl"), "Buttons, pointers, wheel and speed"),
-    a("mouse", "Mouse", C::PrintersHardware, AERO, I::Mouse, ms("Microsoft.Mouse"), "Buttons, pointers, wheel and speed"),
-    a("keyboard", "Keyboard", C::PrintersHardware, W31 | CLASSIC | WXP, I::Keyboard, cpl("main.cpl,,1"), "Repeat rate, cursor blink and hardware"),
-    a("keyboard", "Keyboard", C::PrintersHardware, AERO, I::Keyboard, ms("Microsoft.Keyboard"), "Repeat rate, cursor blink and hardware"),
+    a("mouse", "Mouse", C::PrintersHardware, W31 | CLASSIC | WXP, I::Mouse, own(OwnScreen::Mouse), "Buttons, pointers, wheel and speed"),
+    a("mouse", "Mouse", C::PrintersHardware, AERO, I::Mouse, own(OwnScreen::Mouse), "Buttons, pointers, wheel and speed"),
+    a("keyboard", "Keyboard", C::PrintersHardware, W31 | CLASSIC | WXP, I::Keyboard, own(OwnScreen::Keyboard), "Repeat rate, cursor blink and hardware"),
+    a("keyboard", "Keyboard", C::PrintersHardware, AERO, I::Keyboard, own(OwnScreen::Keyboard), "Repeat rate, cursor blink and hardware"),
     a("game-controllers", "Game Controllers", C::PrintersHardware, FROM95 & !AERO, I::Controller, cpl("joy.cpl"), "Joysticks and game pads, tested and calibrated"),
     a("game-controllers", "Game Controllers", C::PrintersHardware, AERO, I::Controller, ms("Microsoft.GameControllers"), "Joysticks and game pads, tested and calibrated"),
     a("scanners-cameras", "Scanners and Cameras", C::PrintersHardware, W98 | W2000 | WXP, I::Camera, cpl("sticpl.cpl"), "Scanners and digital cameras"),
@@ -463,18 +485,18 @@ pub static APPLETS: &[Applet] = &[
     a("regional", "Regional and Language Options", C::DateTimeLanguage, W2000 | WXP, I::Globe, cpl("intl.cpl"), "Formats, location, languages and keyboards"),
     a("regional", "Region and Language", C::DateTimeLanguage, AERO, I::Globe, ms("Microsoft.RegionAndLanguage"), "Formats, location, languages and keyboards"),
     // Sounds, Speech, and Audio Devices
-    a("sounds", "Sound", C::SoundsSpeech, W31, I::Speaker, cpl("mmsys.cpl"), "Sounds for system events"),
-    a("sounds", "Sounds", C::SoundsSpeech, CLASSIC, I::Speaker, cpl("mmsys.cpl"), "Sound scheme and audio devices"),
-    a("sounds", "Sounds and Audio Devices", C::SoundsSpeech, WXP, I::Speaker, cpl("mmsys.cpl"), "Volume, sound scheme and audio devices"),
-    a("sounds", "Sound", C::SoundsSpeech, AERO, I::Speaker, ms("Microsoft.Sound"), "Playback, recording and sound scheme"),
+    a("sounds", "Sound", C::SoundsSpeech, W31, I::Speaker, own(OwnScreen::Sounds), "Sounds for system events"),
+    a("sounds", "Sounds", C::SoundsSpeech, CLASSIC, I::Speaker, own(OwnScreen::Sounds), "Sound scheme and audio devices"),
+    a("sounds", "Sounds and Audio Devices", C::SoundsSpeech, WXP, I::Speaker, own(OwnScreen::Sounds), "Volume, sound scheme and audio devices"),
+    a("sounds", "Sound", C::SoundsSpeech, AERO, I::Speaker, own(OwnScreen::Sounds), "Playback, recording and sound scheme"),
     a("multimedia", "Multimedia", C::SoundsSpeech, W95 | W98, I::Speaker, cpl("mmsys.cpl"), "Audio, video, MIDI and CD music"),
     a("midi-mapper", "MIDI Mapper", C::SoundsSpeech, W31, I::Speaker, gone("The MIDI Mapper is gone from today's Windows"), "Which instrument plays each MIDI channel"),
     a("speech", "Speech", C::SoundsSpeech, WXP, I::Speech, cpl("sapi.cpl"), "Speech recognition and text-to-speech"),
     a("speech", "Speech Recognition", C::SoundsSpeech, AERO, I::Speech, ms("Microsoft.SpeechRecognition"), "Control the computer by voice"),
     a("text-to-speech", "Text to Speech", C::SoundsSpeech, AERO, I::Speech, ms("Microsoft.TextToSpeech"), "The voice that reads text aloud"),
     // Accessibility Options
-    a("accessibility", "Accessibility Options", C::Accessibility, CLASSIC | WXP, I::Accessibility, cpl("access.cpl"), "StickyKeys, display, mouse and sound aids"),
-    a("accessibility", "Ease of Access Center", C::Accessibility, AERO, I::Accessibility, ms("Microsoft.EaseOfAccessCenter"), "Magnifier, Narrator, keyboard and mouse aids"),
+    a("accessibility", "Accessibility Options", C::Accessibility, CLASSIC | WXP, I::Accessibility, own(OwnScreen::Accessibility), "StickyKeys, display, mouse and sound aids"),
+    a("accessibility", "Ease of Access Center", C::Accessibility, AERO, I::Accessibility, own(OwnScreen::Accessibility), "Magnifier, Narrator, keyboard and mouse aids"),
     // Security Center
     a("security-center", "Security Center", C::Security, WXP, I::Shield, mss("windowsdefender"), "Firewall, updates and virus protection"),
     a("security-center", "Security Center", C::Security, WVISTA, I::Shield, cpl("wscui.cpl"), "Firewall, updates and malware protection"),
@@ -2009,7 +2031,7 @@ mod tests {
         assert!(window.status_text().contains("Display Properties"), "{}", window.status_text());
         let at = catalog(Look::Win98).iter().position(|a| a.id == "mouse").unwrap();
         window.select(at);
-        assert!(window.status_text().contains("control main.cpl"), "{}", window.status_text());
+        assert!(window.status_text().contains("Mouse Properties"), "{}", window.status_text());
         let at = catalog(Look::Win98).iter().position(|a| a.id == "infrared").unwrap();
         window.select(at);
         assert!(window.status_text().contains("unavailable"), "{}", window.status_text());

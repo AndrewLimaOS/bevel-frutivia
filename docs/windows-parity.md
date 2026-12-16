@@ -69,11 +69,20 @@ already routed 38 applets to the host's real pages
 `programs/control-panel` with the catalog and window in
 `core/src/control_panel.rs` — classic icon grid, XP categories,
 Vista/7 list — every applet of every era either opening our own
-screen where one exists or the host's real settings page, never
-writing system files. Remaining applet screens to paint faithfully,
-in value order: Mouse, Keyboard, Sounds, Accessibility (apply via
-documented per-user APIs), System and Fonts (read-only first),
-Add/Remove under XP/7 over the existing `appwiz`. User Accounts,
+screen where one exists or the host's **Lot 4 (2026-12-16)** paints the next four faithfully:
+`core/src/applet_screens.rs` — Mouse (Buttons, Pointer Options,
+Wheel), Keyboard (Speed), Sounds (scheme) and Accessibility
+Options / Ease of Access (StickyKeys, FilterKeys, ToggleKeys,
+SoundSentry, High Contrast, MouseKeys) — each in its era's dress
+and title, applying only per-user values under `HKCU\Control
+Panel\...` through a pure, testable write plan, written by the
+host only after a confirmation naming every change, with
+SystemParametersInfo telling Windows where it listens.
+Accessibility flags keep their other bits. What a screen cannot
+apply honestly (pointer schemes, hardware, sound devices and
+event sounds, Magnifier/Narrator) stays a "Windows settings..."
+link to today's real page. Remaining applet screens: System and
+Fonts (read-only first), Add/Remove under XP/7 over `appwiz`. User Accounts,
 Printers and friends stay as links to the host, like BitLocker and
 elevation already are: passwords never pass through this program.
 
@@ -89,10 +98,24 @@ scroll bars, IE5-style error pages, own start page.
 add/organize model, working default links), History (grouped by
 day, searchable) and the Links band list — all in our own data
 files, logic in `core/src/web/{favorites,history}.rs`, testable
-headless. Still missing: IE 3 (95, M), IE 6 skin (XP, M), tabs and
-the Aero frame for IE 7/8 (Vista/7, L), dropdown lists beside
-Back/Forward and the address box, Find/Print/Save via engine
-commands (S/M each), Explorer Bars, fullscreen.
+headless. **Lot 4 (2026-12-16)** adds the version each look wears
+(`core/src/web/version.rs`: IE 6 under XP with its own menus and
+status parts over the Luna frame, IE 7 under Vista and IE 8 under
+7), IE 7/8's tab strip and Aero glass frame drawn by code
+(`core/src/web/tabs.rs`: Ctrl+T/W/Tab, close boxes, new-tab
+button, favorites star; one engine view serves the window, a tab
+remembering its address and going there again when brought to the
+front — a view per tab is the remaining step), Organize Favorites'
+window (`organize.rs`: create folder, rename, delete, move) and
+the History window (`history_window.rs`: day headings, search,
+open, delete, clear after asking), and the dropdown lists beside
+Back/Forward and below the address box (`nav_stack.rs`, in memory
+for the window's life). Still missing: IE 3 (95, M), IE 6's
+toolbar pictures of its own (it wears the 2000 sheet under Luna
+for now), Find/Print/Save via engine commands (S/M each),
+Explorer Bars (History is a window, not a bar yet), fullscreen.
+IE 6-8 metrics and glass colours are PROVISIONAL until measured
+against the media / a real Windows.
 
 ## Games
 
@@ -273,12 +296,11 @@ until the media return and are measured.
 Release rule (2026-12-16): public GitHub release and Internet
 Archive item only when Bevel Frutivia is complete; branch pushes
 continue meanwhile. This file is the checklist of what remains:
-IE 6 skin + tabs and Organize Favorites/history UI, applet screens
-(Mouse/Keyboard/Sounds/Accessibility), Character Map, Spider
-Solitaire, Chess Titans, Purble Place, Internet games vs local AI,
-Flip 3D decision, Vista/7 pack measurement once ISOs return,
-real-Windows proof of every host, login screens and portable
-Linux build/packages (queued lots).
+IE 3, IE 6's own toolbar pictures, a web view per tab, Explorer
+Bars, Find/Print/Save, applet screens System/Fonts and Add/Remove
+under XP/7, Character Map, Spider Solitaire, Chess Titans, Purble
+Place, Internet games vs local AI, Flip 3D decision, Vista/7 pack
+measurement once ISOs return, real-Windows proof of every host.
 
 Amplification after lot 3 (2026-12-16): the extractor now reads
 the real containers — LZX in pure Python (XP, 98), MSZIP/stored/
@@ -302,3 +324,14 @@ and inspected, .rpm/PKGBUILD syntax-only; distro/environment
 matrix in platform/linux/README.md. Core tests: 1675 passed;
 Windows GNU cross-check clean. Still no release/tag/Archive
 until complete, per the rule above.
+
+Lot 4 (2026-12-16): IE 6 skin (menus, status parts, Luna frame),
+IE 7/8 tabs and Aero frame drawn by code, Organize Favorites and
+History windows, Back/Forward and address dropdown lists, and the
+Mouse, Keyboard, Sounds and Accessibility applet screens applying
+per-user HKCU values only after confirmation (sections above).
+Proof pending on real Windows: tab strip and Aero frame over the
+engine view, Organize/History windows and their saves, the
+dropdown lists, applet screens reading and writing the person's
+values with the confirmation, and IE 6-8 metrics against the real
+browsers. Still no release/tag/Archive until complete.
