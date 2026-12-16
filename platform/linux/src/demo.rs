@@ -83,6 +83,13 @@ fn base_bar(look: Look) -> Bar {
     let net = Network { connected: true, cable: false, name: "Wi-Fi".into(), ..Network::default() };
     let power = Power { battery: true, on_ac: Some(false), percent: Some(87), ..Power::default() };
     let mut bar = Bar { clock, clock_widest: "12:00 AM".into(), date, ..Bar::default() };
+    if look.frutivia {
+        // The flavor's own demo tray, drawn by code (src/frutivia.rs);
+        // real StatusNotifier items replace it as on every look.
+        bar.tray = crate::frutivia::demo_tray();
+        bar.tray_all_shown = true;
+        return bar;
+    }
     match look.style {
         BarStyle::Classic => {
             bar.tray = vec![
@@ -120,6 +127,26 @@ fn base_bar(look: Look) -> Bar {
 /// The demo bar for the offscreen pictures (no window manager to ask there).
 pub fn bar(look: Look) -> Bar {
     let mut bar = base_bar(look);
+    if look.frutivia {
+        use crate::frutivia::{glyph_icon, Glyph};
+        bar.tasks = vec![
+            task("Files", glyph_icon(Glyph::Folder, 16), TaskState::Normal),
+            task("Notes", glyph_icon(Glyph::Documents, 16), TaskState::Active),
+            task("Music", glyph_icon(Glyph::Music, 16), TaskState::Normal),
+        ];
+        bar.big_icons = vec![
+            Some(glyph_icon(Glyph::Folder, 32)),
+            Some(glyph_icon(Glyph::Documents, 32)),
+            Some(glyph_icon(Glyph::Music, 32)),
+        ];
+        bar.task_windows = vec![1, 2, 1];
+        bar.pinned = vec![
+            Pinned { icon: Some(glyph_icon(Glyph::Folder, 32)), task: Some(0) },
+            Pinned { icon: Some(glyph_icon(Glyph::Documents, 32)), task: Some(1) },
+            Pinned { icon: Some(glyph_icon(Glyph::Music, 32)), task: Some(2) },
+        ];
+        return bar;
+    }
     match look.style {
         BarStyle::Classic => {
             bar.tasks = vec![

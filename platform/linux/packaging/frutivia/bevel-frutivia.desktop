@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Bevel Frutivia
+Name[pt]=Bevel Frutivia
+GenericName=Classic Desktop
+GenericName[pt]=Área de Trabalho Clássica
+Comment=Frutivia's glass taskbar and two-column Start menu (Bevel Frutivia, by Andrew Lima)
+Comment[pt]=Barra de tarefas de vidro e menu Iniciar em duas colunas do Frutivia (Bevel Frutivia, por Andrew Lima)
+Exec=bevel-linux --backend auto --flavor frutivia --scale 2
+Icon=bevel-frutivia
+Terminal=false
+Categories=Utility;DesktopSettings;
+Keywords=taskbar;start menu;classic desktop;frutivia;
+StartupNotify=false

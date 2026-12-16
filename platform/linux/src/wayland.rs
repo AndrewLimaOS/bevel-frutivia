@@ -625,11 +625,13 @@ impl Shell {
 
     fn rebuild_bar(&mut self) {
         let smooth = self.look.style != BarStyle::Classic;
-        let generic16 = match self.look.style {
+        let generic16 = if self.look.frutivia {
+            crate::frutivia::generic_icon(16)
+        } else { match self.look.style {
             BarStyle::Classic => bevel_core::icons::tree_group(self.look.era),
             BarStyle::Xp => sp::xp_window(ClassicWindow::Folder, 16),
             _ => sp::seven_window(ClassicWindow::Folder, 16),
-        };
+        } };
         let windows = self.visible_windows();
         let tasks: Vec<Task> = windows
             .iter()
@@ -647,7 +649,7 @@ impl Shell {
             .map(|w| {
                 Some(
                     icons::program_icon(icon_name_for_window(&self.apps, &w.app_id).as_deref(), 32, true)
-                        .unwrap_or_else(|| sp::seven_window(ClassicWindow::Folder, 32)),
+                        .unwrap_or_else(|| if self.look.frutivia { crate::frutivia::generic_icon(32) } else { sp::seven_window(ClassicWindow::Folder, 32) }),
                 )
             })
             .collect();
@@ -660,7 +662,7 @@ impl Shell {
             .take(3)
             .map(|app| Pinned {
                 icon: icons::program_icon(app.icon.as_deref(), 32, true)
-                    .or_else(|| Some(sp::seven_window(ClassicWindow::Folder, 32))),
+                    .or_else(|| Some(if self.look.frutivia { crate::frutivia::generic_icon(32) } else { sp::seven_window(ClassicWindow::Folder, 32) })),
                 task: windows
                     .iter()
                     .position(|w| app_for_window(&self.apps, &w.app_id).is_some_and(|found| found.id == app.id)),
@@ -1683,6 +1685,7 @@ fn open_menu(client: &mut Client, shell: &mut Shell) -> Result<(), String> {
     shell.bar.start_pressed = true;
     client.paint_bar(shell)?;
     println!("Start menu opened ({}, {} real programs)", shell.look.title(), shell.apps.len());
+    if shell.look.frutivia { crate::frutivia::play_click(); }
     Ok(())
 }
 

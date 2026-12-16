@@ -56,6 +56,9 @@ fn program_icon(look: Look, app: &DesktopApp, size: i32) -> Option<Icon> {
     if let Some(icon) = crate::icons::program_icon(app.icon.as_deref(), size, look.style != BarStyle::Classic) {
         return Some(icon);
     }
+    if look.frutivia {
+        return Some(crate::frutivia::generic_icon(size));
+    }
     Some(match look.style {
         BarStyle::Classic => {
             if size > 16 {

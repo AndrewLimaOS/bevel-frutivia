@@ -8,13 +8,16 @@ only shows the pixels and feeds the bar its data:
 - `platform/win/` — the generic **Windows** flavor: faithful to each era.
 - `platform/linux/` — the generic **Linux** flavor: the same faithful looks
   (Windows 95 / 98 / 2000 / XP / Vista / 7) on a Linux desktop.
-- The **Frutivia** flavor is different on purpose: Frutivia OS's own identity
-  (glass orb, original icons, Ocean sounds, sound accessibility) as a theme/art
-  pack over this same Linux platform layer, replacing the experimental win4wine
-  installer in Frutivia OS. It is not in the prototype yet, and its art pack stays
-  separate from the generic one, so the Frutivia ISO never carries Microsoft art.
+- The **Frutivia** flavor (`--flavor frutivia`) is different on purpose:
+  Frutivia OS's own identity over this same Linux platform layer — aqua
+  Glass/Liquid Glass bar, the saturated orb (orb D) as Start, a true
+  two-column menu, original code-drawn icons, optional Ocean-soft sound —
+  replacing the experimental win4wine installer in Frutivia OS. It never
+  installs the generic art pack, so the Frutivia ISO never carries
+  Microsoft art. See `docs/frutivia-integration.md`.
 
-This is prototype v5: a resident panel with real task buttons on both backends. On X11 it reserves its strip
+This is prototype v6: the Frutivia flavor over the resident panel with real
+task buttons on both backends. On X11 it reserves its strip
 with the EWMH strut (`_NET_WM_STRUT_PARTIAL` plus the legacy
 `_NET_WM_STRUT`, dock type, all desktops, skip-taskbar/pager, sticky)
 on the monitor `--monitor` names, so maximized windows stop above it;
@@ -53,8 +56,13 @@ Needs Rust (stable) and, for the X11 window, libX11 at build and run time
 (already in the workspace lockfile); the X11 window talks to libX11 directly.
 
 ```sh
-# Paint every look offscreen, bar and open Start menu, one PNG each:
+# Paint every generic look offscreen, bar and open Start menu, one PNG each:
 cargo run -p bevel-linux -- --png /tmp/bevel-linux --era all --width 1280 --scale 2
+
+# The Frutivia flavor offscreen (bar, two-column menu, cascade), English
+# by default, Portuguese with --lang pt:
+cargo run -p bevel-linux -- --png /tmp/bevel-linux --flavor frutivia --width 1280 --scale 2
+cargo run -p bevel-linux -- --png /tmp/bevel-linux --era frutivia --lang pt --width 1280 --scale 2
 
 # One look, pixel-exact at 1x:
 cargo run -p bevel-linux -- --png /tmp/bevel-linux --era win95 --width 1280 --scale 1
@@ -66,6 +74,9 @@ cargo run -p bevel-linux -- --png /tmp/bevel-linux --era win95 --width 1280 --sc
 cargo run -p bevel-linux -- --backend auto --era win95 --scale 2
 cargo run -p bevel-linux -- --x11 --era 7 --monitor DP-1
 cargo run -p bevel-linux -- --wayland --era xp
+# The Frutivia flavor as the resident panel (sound off unless --sound):
+cargo run -p bevel-linux -- --backend auto --flavor frutivia --scale 2
+cargo run -p bevel-linux -- --backend auto --flavor frutivia --lang pt --sound
 
 # Headless X11 (as in CI), with a screenshot read back from the root window:
 xvfb-run -a -s "-screen 0 1280x720x24" \
@@ -110,8 +121,20 @@ owns it refuses the grab (counted X error, no crash) and Start still opens by
 click. `--selftest` loads libXtst at run time (dlopen), so the bar itself
 never links it.
 
-`--era` takes `win95`, `win98`, `win2000`, `xp`, `vista`, `7` or `all`
-(Windows 3.1 has no taskbar). `--width` is the PNG's width; the bar is painted
+`--era` takes `win95`, `win98`, `win2000`, `xp`, `vista`, `7`, `frutivia`
+or `all` (the six generic looks; Windows 3.1 has no taskbar), and
+`--flavor generic|frutivia` picks the flavor directly. The Frutivia
+flavor speaks English first; `--lang pt` (or a Portuguese `$LANG`) is
+complete Portuguese, and `--lang panromana|pangermanika|pansinika` are
+wired with labels falling back to English until Athrio coins their words
+(the signature "La vida nova es bona." shows in every language). Its
+menu search box is decorative for now, places/Settings/About/power
+entries log instead of acting, and its optional Ocean click (`--sound`,
+off by default, `--no-sound` always wins) is a short, quiet, synthesized
+droplet played through `pw-play`/`paplay`/`aplay` when one exists —
+sound accessibility is a requirement, so the bar is silent unless asked.
+`packaging/frutivia/bevel-frutivia.desktop` launches it as "Bevel
+Frutivia — Classic Desktop". `--width` is the PNG's width; the bar is painted
 at 1x by the core and enlarged by the whole-number `--scale` with nearest
 pixels, exactly as the Windows flavor enlarges its 1x painting, so whole sizes
 stay pixel-exact.
@@ -186,7 +209,12 @@ same ones the Windows flavor opens with (`start::menu`, `xp_start::menu_in`,
 placed by `start::place_cascade`; `src/startmenu.rs` feeds them the real
 programs and maps every entry back to an action through the core's own
 `item_at`/`entry_at`, so the mapping cannot drift from the painting.
-`src/apps.rs` parses `.desktop` files by hand (XDG precedence, localized
+The Frutivia flavor is `src/frutivia.rs`: its own painting (glass
+gradient, saturated orb, two-column menu, cascade, original glyph icons)
+into the same `Bar`/`MenuRender` shapes, so input routing, real data,
+tray, strut and layer-shell are shared unchanged and the core is
+untouched; a Frutivia-only run never calls `art_file::install`, which
+the log states. `src/apps.rs` parses `.desktop` files by hand (XDG precedence, localized
 names, `NoDisplay`/`Hidden`/`TryExec` honored) and launches with the spec's
 field-code expansion; no crate was added. The window list is read from the
 root's EWMH properties and refreshed on `PropertyNotify` plus a 500 ms poll
@@ -224,11 +252,14 @@ to also play watcher) the selftest proves it against.
    search box and in-place All Programs list (the cascade popup stands in
    for it now), access keys, grouping several windows of one program into
    one task, and pinning as a real setting.
-4. **The Frutivia flavor**: its own theme/art pack over this layer (orb,
-   Glass/Liquid Glass, original skeuomorphic icons, Ocean sounds, the
-   three shared languages, sound accessibility), packaged for Frutivia OS
-   in place of win4wine; Wine/Winetricks stay for Windows apps and WinBoat
-   stays optional for a real Windows VM.
+4. **The Frutivia flavor, deeper**: it stands (v6: glass bar, orb,
+   two-column menu, code-drawn icons, Ocean click, en/pt). Next are its
+   own words in Panromana/Pangermanika/Pansinika as Athrio coins them,
+   search that filters, places/Settings/power that act, pinning as a
+   setting, a Selawik/system-font text path (today the core's stored
+   letters), and packaging into Frutivia OS in place of win4wine
+   (`docs/frutivia-integration.md`); Wine/Winetricks stay for Windows
+   apps and WinBoat stays optional for a real Windows VM.
 5. **Fidelity work on the generic flavors**: Vista/7 Aero glass behind the
    bar (`Bar::seven_glass` needs a blurred backdrop from the compositor),
    native-DPI painting for the 7 style instead of enlargement, animations.
