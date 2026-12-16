@@ -14,7 +14,7 @@ only shows the pixels and feeds the bar its data:
   installer in Frutivia OS. It is not in the prototype yet, and its art pack stays
   separate from the generic one, so the Frutivia ISO never carries Microsoft art.
 
-This is prototype v4: a resident panel. On X11 it reserves its strip
+This is prototype v5: a resident panel with real task buttons on both backends. On X11 it reserves its strip
 with the EWMH strut (`_NET_WM_STRUT_PARTIAL` plus the legacy
 `_NET_WM_STRUT`, dock type, all desktops, skip-taskbar/pager, sticky)
 on the monitor `--monitor` names, so maximized windows stop above it;
@@ -161,12 +161,18 @@ compositor socket, like `src/dbus.rs` speaks D-Bus: registry, shm
 buffers painted from the core's framebuffer, seat pointer/keyboard
 (objects created only as capabilities appear), outputs, and the
 layer shell — bar anchored bottom/left/right with its height as
-exclusive zone, menu and cascade as overlay surfaces with exclusive
-keyboard while open. No crate and no libwayland link, so the binary
-runs the same with no Wayland libraries installed. What Wayland does
-not give it yet is the window list (`wlr-foreign-toplevel-management`
-is a later step), so task buttons wait there while pinned programs,
-tray, clock and menu are real; and a click on another program does
+exclusive zone and no keyboard interactivity of its own (a panel that
+takes keyboard focus on click deactivates the window its task button
+just activated, which the sway proof caught), menu and cascade as
+overlay surfaces with exclusive keyboard while open. The window list
+is foreign-toplevel over the same socket: the wlr manager when
+offered, else the ext list read-only, else none, logged; title, app
+id, state and outputs accumulate pending and stand at each handle's
+`done`, as the protocols ask, and the seat's pointer/keyboard objects
+are released and recreated as capabilities come and go (a wl_pointer
+whose device left never speaks again). No crate and no libwayland
+link, so the binary runs the same with no Wayland libraries
+installed. A click on another program does
 not reach a layer surface, so the menu closes on keyboard-focus loss,
 Esc, Super when the compositor passes it, or Start/the bar. While
 the menu is open the pointer and keyboard are grabbed, as real menus do, so
@@ -203,7 +209,9 @@ to also play watcher) the selftest proves it against.
 1. **Residence, deeper**: bar on any edge (`bevel_core::bar_place`
    already lays that out), one bar per monitor, following monitor
    hotplug and output changes live, fractional scale on Wayland, and
-   the window list there (`wlr-foreign-toplevel-management`).
+   proving the ext foreign-toplevel list against a compositor that
+   offers it (the sway here offers only the wlr manager; no KWin was
+   available in the test environment).
 2. **The tray, deeper**: the legacy XEmbed tray on X11, the item's own
    D-Bus menu (`com.canonical.dbusmenu`) behind `ContextMenu`, tooltips on
    hover, network/battery/volume from the system (NetworkManager/UPower/

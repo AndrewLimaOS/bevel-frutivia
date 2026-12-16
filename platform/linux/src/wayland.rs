@@ -13,12 +13,16 @@
 //! pointer/keyboard, `wl_output`, and the layer shell itself. The Start
 //! menu and its cascade are overlay layer surfaces above the bar.
 //!
-//! What Wayland does not give a panel here yet: the window list (that is
-//! `wlr-foreign-toplevel-management`, a later step), so task buttons wait
-//! and the pinned programs, tray, clock and menu are the real data. A
-//! click on another program does not reach the bar (there is no grab in
-//! layer-shell), so the menu closes on keyboard-focus loss, Esc, Super
-//! when the compositor passes it, or a click on Start/the bar.
+//! The window list comes from foreign-toplevel: the wlr protocol
+//! (`zwlr_foreign_toplevel_manager_v1`, wlroots and KWin) when the
+//! compositor offers it, with real titles, app ids, state, and
+//! activate/minimize/close requests; else the newer ext list
+//! (`ext_foreign_toplevel_list_v1`), which is read-only — titles and
+//! app ids, no state and no activation — feeding the same buttons.
+//! With neither, the bar stands without task buttons and the log says
+//! why. A click on another program does not reach the bar (there is no
+//! grab in layer-shell), so the menu closes on keyboard-focus loss,
+//! Esc, Super when the compositor passes it, or a click on Start/the bar.
 
 use std::collections::VecDeque;
 use std::io::Write;
@@ -29,7 +33,7 @@ use std::time::{Duration, Instant};
 
 use bevel_core::fb::{Framebuffer, Rect};
 use bevel_core::layout::BarLayout;
-use bevel_core::paint::{Bar, Pinned};
+use bevel_core::paint::{Bar, Pinned, Task, TaskState};
 use bevel_core::style_pictures as sp;
 use bevel_core::theme::BarStyle;
 use bevel_core::window_icons::ClassicWindow;
@@ -367,8 +371,8 @@ const ANCHOR_LEFT: u32 = 4;
 const ANCHOR_RIGHT: u32 = 8;
 const LAYER_TOP: u32 = 2;
 const LAYER_OVERLAY: u32 = 3;
+const KEYBOARD_NONE: u32 = 0;
 const KEYBOARD_EXCLUSIVE: u32 = 1;
-const KEYBOARD_ON_DEMAND: u32 = 2;
 // wl_shm format: ARGB8888 is 0, the core's 0xAARRGGBB in memory order.
 const FORMAT_ARGB8888: u32 = 0;
 
@@ -386,6 +390,186 @@ struct OutputInfo {
     width: i32,
     height: i32,
 }
+
+/// Which foreign-toplevel protocol feeds the task buttons. The wlr
+/// one carries state and the activate/minimize/close requests; the
+/// ext list is titles and app ids only. The wlr one wins when a
+/// compositor offers both, so windows are never listed twice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TaskProtocol {
+    Wlr,
+    Ext,
+    None,
+}
+
+fn pick_task_protocol(has_wlr: bool, has_ext: bool) -> TaskProtocol {
+    if has_wlr {
+        TaskProtocol::Wlr
+    } else if has_ext {
+        TaskProtocol::Ext
+    } else {
+        TaskProtocol::None
+    }
+}
+
+/// A toplevel's state as the wlr protocol numbers it in its array:
+/// 0 maximized, 1 minimized, 2 activated, 3 fullscreen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct TopState {
+    maximized: bool,
+    minimized: bool,
+    activated: bool,
+    fullscreen: bool,
+}
+
+impl TopState {
+    fn from_array(bytes: &[u8]) -> TopState {
+        let mut state = TopState::default();
+        for chunk in bytes.chunks_exact(4) {
+            match u32::from_ne_bytes(chunk.try_into().unwrap()) {
+                0 => state.maximized = true,
+                1 => state.minimized = true,
+                2 => state.activated = true,
+                3 => state.fullscreen = true,
+                _ => {}
+            }
+        }
+        state
+    }
+
+    /// The core's task-button state, as the X11 host maps EWMH: the
+    /// foreground window sunken and bold, the rest plain (a minimized
+    /// window's button is plain too, as the originals drew it).
+    fn task_state(self) -> TaskState {
+        if self.activated && !self.minimized {
+            TaskState::Active
+        } else {
+            TaskState::Normal
+        }
+    }
+}
+
+/// One window the compositor lists. Title, app id, state and outputs
+/// accumulate as pending values and only stand at the handle's `done`
+/// event, as both protocols ask; a window joins the bar at its first
+/// `done` and leaves on `closed`.
+#[derive(Clone, Debug)]
+struct Toplevel {
+    handle: u32,
+    title: String,
+    app_id: String,
+    identifier: String,
+    state: TopState,
+    outputs: Vec<u32>,
+    committed: bool,
+    next_title: Option<String>,
+    next_app_id: Option<String>,
+    next_identifier: Option<String>,
+    next_state: Option<TopState>,
+    next_outputs: Option<Vec<u32>>,
+}
+
+impl Toplevel {
+    fn new(handle: u32) -> Toplevel {
+        Toplevel {
+            handle,
+            title: String::new(),
+            app_id: String::new(),
+            identifier: String::new(),
+            state: TopState::default(),
+            outputs: Vec::new(),
+            committed: false,
+            next_title: None,
+            next_app_id: None,
+            next_identifier: None,
+            next_state: None,
+            next_outputs: None,
+        }
+    }
+
+    fn output_enter(&mut self, output: u32) {
+        let outputs = self.next_outputs.get_or_insert_with(|| self.outputs.clone());
+        if !outputs.contains(&output) {
+            outputs.push(output);
+        }
+    }
+
+    fn output_leave(&mut self, output: u32) {
+        let outputs = self.next_outputs.get_or_insert_with(|| self.outputs.clone());
+        outputs.retain(|o| *o != output);
+    }
+
+    /// Applies everything pending. Returns whether anything the bar
+    /// shows actually changed (so repaints stay honest).
+    fn apply_done(&mut self) -> bool {
+        let mut changed = !self.committed;
+        self.committed = true;
+        if let Some(title) = self.next_title.take() {
+            changed |= title != self.title;
+            self.title = title;
+        }
+        if let Some(app_id) = self.next_app_id.take() {
+            changed |= app_id != self.app_id;
+            self.app_id = app_id;
+        }
+        if let Some(identifier) = self.next_identifier.take() {
+            self.identifier = identifier;
+        }
+        if let Some(state) = self.next_state.take() {
+            changed |= state != self.state;
+            self.state = state;
+        }
+        if let Some(outputs) = self.next_outputs.take() {
+            changed |= outputs != self.outputs;
+            self.outputs = outputs;
+        }
+        changed
+    }
+
+    fn display_title(&self) -> &str {
+        if !self.title.is_empty() {
+            &self.title
+        } else if !self.app_id.is_empty() {
+            &self.app_id
+        } else {
+            "(untitled)"
+        }
+    }
+}
+
+/// The installed program a window's app id names: the `.desktop` file
+/// whose id is the app id (with or without the suffix), case folded,
+/// else a program whose name matches. `None` for a window whose
+/// program has no desktop file here.
+fn app_for_window<'a>(apps: &'a [DesktopApp], app_id: &str) -> Option<&'a DesktopApp> {
+    if app_id.is_empty() {
+        return None;
+    }
+    apps.iter()
+        .find(|app| {
+            let stem = app.id.strip_suffix(".desktop").unwrap_or(&app.id);
+            stem.eq_ignore_ascii_case(app_id) || app.id.eq_ignore_ascii_case(app_id)
+        })
+        .or_else(|| apps.iter().find(|app| app.name.eq_ignore_ascii_case(app_id)))
+}
+
+/// The icon-theme name for a window: its program's `Icon=` when the
+/// program is known, else the app id itself (the usual theme name),
+/// else nothing and the core's generic picture stands.
+fn icon_name_for_window(apps: &[DesktopApp], app_id: &str) -> Option<String> {
+    match app_for_window(apps, app_id) {
+        Some(app) => app.icon.clone().or_else(|| (!app_id.is_empty()).then(|| app_id.to_string())),
+        None => (!app_id.is_empty()).then(|| app_id.to_string()),
+    }
+}
+
+// zwlr_foreign_toplevel_handle_v1 requests.
+const TOP_SET_MINIMIZED: u16 = 2;
+const TOP_ACTIVATE: u16 = 4;
+const TOP_CLOSE: u16 = 5;
+const TOP_DESTROY: u16 = 7;
+// ext_foreign_toplevel_handle_v1 requests.
+const EXT_TOP_DESTROY: u16 = 0;
 
 /// One layer surface on screen (the bar, the menu, the cascade).
 struct LayerWindow {
@@ -407,6 +591,9 @@ struct Shell {
     bar_w: i32,
     bar_h: i32,
     apps: Vec<DesktopApp>,
+    windows: Vec<Toplevel>,
+    task_protocol: TaskProtocol,
+    tasks_dirty: bool,
     tray: Tray,
     tray_visible: Vec<usize>,
     attention_phase: bool,
@@ -430,9 +617,43 @@ struct MenuWindow {
 }
 
 impl Shell {
+    /// The windows standing on the bar, in the compositor's order:
+    /// committed handles only (a window joins at its first `done`).
+    fn visible_windows(&self) -> Vec<&Toplevel> {
+        self.windows.iter().filter(|w| w.committed).collect()
+    }
+
     fn rebuild_bar(&mut self) {
-        // No window list on Wayland yet (foreign-toplevel is a later
-        // step): tasks wait, pinned programs are the first real ones.
+        let smooth = self.look.style != BarStyle::Classic;
+        let generic16 = match self.look.style {
+            BarStyle::Classic => bevel_core::icons::tree_group(self.look.era),
+            BarStyle::Xp => sp::xp_window(ClassicWindow::Folder, 16),
+            _ => sp::seven_window(ClassicWindow::Folder, 16),
+        };
+        let windows = self.visible_windows();
+        let tasks: Vec<Task> = windows
+            .iter()
+            .map(|w| Task {
+                title: w.display_title().to_string(),
+                icon: Some(
+                    icons::program_icon(icon_name_for_window(&self.apps, &w.app_id).as_deref(), 16, smooth)
+                        .unwrap_or_else(|| generic16.clone()),
+                ),
+                state: w.state.task_state(),
+            })
+            .collect();
+        let big_icons: Vec<Option<bevel_core::fb::Icon>> = windows
+            .iter()
+            .map(|w| {
+                Some(
+                    icons::program_icon(icon_name_for_window(&self.apps, &w.app_id).as_deref(), 32, true)
+                        .unwrap_or_else(|| sp::seven_window(ClassicWindow::Folder, 32)),
+                )
+            })
+            .collect();
+        // The 7 style's pinned slots: the first real programs, until
+        // pinning is a setting; a pinned program with a window open
+        // wears that window's task, as the original did.
         let pinned: Vec<Pinned> = self
             .apps
             .iter()
@@ -440,12 +661,14 @@ impl Shell {
             .map(|app| Pinned {
                 icon: icons::program_icon(app.icon.as_deref(), 32, true)
                     .or_else(|| Some(sp::seven_window(ClassicWindow::Folder, 32))),
-                task: None,
+                task: windows
+                    .iter()
+                    .position(|w| app_for_window(&self.apps, &w.app_id).is_some_and(|found| found.id == app.id)),
             })
             .collect();
         let (start_pressed, pointer, pointer_down, tray_box_open) =
             (self.bar.start_pressed, self.bar.pointer, self.bar.pointer_down, self.bar.tray_box_open);
-        self.bar = demo::bar_with_tasks(self.look, Vec::new(), Vec::new(), pinned);
+        self.bar = demo::bar_with_tasks(self.look, tasks, big_icons, pinned);
         self.bar.start_pressed = start_pressed;
         self.bar.pointer = pointer;
         self.bar.pointer_down = pointer_down;
@@ -471,6 +694,8 @@ struct Client {
     compositor: u32,
     shm: u32,
     layer_shell: u32,
+    toplevel_manager: u32,
+    ext_toplevel_list: u32,
     seat: u32,
     seat_caps: u32,
     pointer: u32,
@@ -674,6 +899,8 @@ pub fn run(
         compositor: 0,
         shm: 0,
         layer_shell: 0,
+        toplevel_manager: 0,
+        ext_toplevel_list: 0,
         seat: 0,
         seat_caps: 0,
         pointer: 0,
@@ -695,6 +922,9 @@ pub fn run(
         bar_w: 1280,
         bar_h: look.theme().bar.height * scale,
         apps,
+        windows: Vec::new(),
+        task_protocol: TaskProtocol::None,
+        tasks_dirty: false,
         tray: Tray::new(),
         tray_visible: Vec::new(),
         attention_phase: false,
@@ -733,6 +963,36 @@ pub fn run(
     client.compositor = client.bind(&compositor_global, 4)?;
     client.shm = client.bind(&shm_global, 1)?;
     client.layer_shell = client.bind(&layer_global, 4)?;
+    // The window list: wlr foreign-toplevel when offered (state plus
+    // activate/minimize/close), else the ext list (read-only), else
+    // no task buttons and the log says why. Binding before the second
+    // roundtrip means the windows already open arrive with it.
+    let wlr_global = find("zwlr_foreign_toplevel_manager_v1");
+    let ext_global = find("ext_foreign_toplevel_list_v1");
+    shell.task_protocol = pick_task_protocol(wlr_global.is_some(), ext_global.is_some());
+    match shell.task_protocol {
+        TaskProtocol::Wlr => {
+            let global = wlr_global.unwrap();
+            println!(
+                "wayland tasks: zwlr_foreign_toplevel_manager_v1 v{} (titles, app ids, state, activate/minimize/close)",
+                global.version.min(3)
+            );
+            client.toplevel_manager = client.bind(&global, 3)?;
+        }
+        TaskProtocol::Ext => {
+            let global = ext_global.unwrap();
+            println!(
+                "wayland tasks: ext_foreign_toplevel_list_v1 v{} (read-only list: titles and app ids, no state, no activation)",
+                global.version.min(1)
+            );
+            client.ext_toplevel_list = client.bind(&global, 1)?;
+        }
+        TaskProtocol::None => {
+            println!(
+                "wayland tasks: this compositor offers neither zwlr_foreign_toplevel_manager_v1 nor ext_foreign_toplevel_list_v1, so the bar stands without task buttons (pinned programs, tray, clock and menu are real)"
+            );
+        }
+    }
     if let Some(seat_global) = find("wl_seat") {
         // Pointer/keyboard objects are only created when the seat
         // advertises the capability (asking earlier is a protocol
@@ -796,6 +1056,10 @@ pub fn run(
 
     // The bar surface: anchored bottom/left/right, exclusive zone its
     // height (or 0 with --no-strut, floating over maximized windows).
+    // No keyboard interactivity: a panel that takes keyboard focus on
+    // click deactivates the very window its task button just activated
+    // (the sway proof caught exactly that); the menu surfaces ask for
+    // exclusive keyboard while they stand instead.
     let exclusive = if no_strut { 0 } else { shell.bar_h };
     let window = client.layer_window(
         output_object,
@@ -804,7 +1068,7 @@ pub fn run(
         (0, 0, 0, 0),
         (0, shell.bar_h),
         exclusive,
-        KEYBOARD_ON_DEMAND,
+        KEYBOARD_NONE,
         "bevel-frutivia",
     )?;
     client.bar_window = Some(window);
@@ -816,7 +1080,9 @@ pub fn run(
         if no_strut { "--no-strut" } else { "maximized windows stop above it" },
         shell.apps.len()
     );
-    println!("wayland: no window list yet (foreign-toplevel is a later step); pinned programs, tray, clock and menu are real");
+    if shell.task_protocol != TaskProtocol::None {
+        println!("wayland: {} window(s) on the bar", shell.visible_windows().len());
+    }
 
     let deadline = (seconds > 0).then(|| Instant::now() + Duration::from_secs(seconds));
     let mut last_blink = Instant::now();
@@ -827,6 +1093,11 @@ pub fn run(
         if client.closed {
             println!("wayland: the compositor closed the bar surface; exiting");
             break;
+        }
+        if shell.tasks_dirty {
+            shell.tasks_dirty = false;
+            shell.rebuild_bar();
+            client.paint_bar(&mut shell)?;
         }
         if shell.keyboard_left_menu {
             shell.keyboard_left_menu = false;
@@ -978,8 +1249,95 @@ fn dispatch(
         }
         return Ok(());
     }
+    // Foreign-toplevel managers: a new handle per window, and the
+    // finished word when the compositor takes the protocol away.
+    if object == client.toplevel_manager && client.toplevel_manager != 0 {
+        match opcode {
+            0 => {
+                let handle = r.u32();
+                shell.windows.push(Toplevel::new(handle));
+            }
+            1 => println!("wayland tasks: the compositor finished zwlr_foreign_toplevel_manager_v1; task buttons stop updating"),
+            _ => {}
+        }
+        return Ok(());
+    }
+    if object == client.ext_toplevel_list && client.ext_toplevel_list != 0 {
+        match opcode {
+            0 => {
+                let handle = r.u32();
+                shell.windows.push(Toplevel::new(handle));
+            }
+            1 => println!("wayland tasks: the compositor finished ext_foreign_toplevel_list_v1; task buttons stop updating"),
+            _ => {}
+        }
+        return Ok(());
+    }
+    // One window's handle. The two protocols number their events
+    // differently; both accumulate pending values until `done`.
+    if let Some(at) = shell.windows.iter().position(|w| w.handle == object) {
+        let mut closed = false;
+        match shell.task_protocol {
+            TaskProtocol::Wlr => match opcode {
+                0 => shell.windows[at].next_title = Some(r.string()),
+                1 => shell.windows[at].next_app_id = Some(r.string()),
+                2 => {
+                    let output = r.u32();
+                    shell.windows[at].output_enter(output);
+                }
+                3 => {
+                    let output = r.u32();
+                    shell.windows[at].output_leave(output);
+                }
+                4 => shell.windows[at].next_state = Some(TopState::from_array(&r.array())),
+                5 => {
+                    if shell.windows[at].apply_done() {
+                        let w = &shell.windows[at];
+                        println!(
+                            "wayland task: {:?} (app_id {:?}, activated {}, minimized {})",
+                            w.display_title(),
+                            w.app_id,
+                            w.state.activated,
+                            w.state.minimized
+                        );
+                        shell.tasks_dirty = true;
+                    }
+                }
+                6 => closed = true,
+                _ => {} // parent and anything newer: not the bar's business
+            },
+            TaskProtocol::Ext => match opcode {
+                0 => closed = true,
+                1 => {
+                    if shell.windows[at].apply_done() {
+                        let w = &shell.windows[at];
+                        println!("wayland task: {:?} (app_id {:?}, read-only list)", w.display_title(), w.app_id);
+                        shell.tasks_dirty = true;
+                    }
+                }
+                2 => shell.windows[at].next_title = Some(r.string()),
+                3 => shell.windows[at].next_app_id = Some(r.string()),
+                4 => shell.windows[at].next_identifier = Some(r.string()),
+                _ => {}
+            },
+            TaskProtocol::None => {}
+        }
+        if closed {
+            let gone = shell.windows.remove(at);
+            println!("wayland task closed: {:?}", gone.display_title());
+            shell.tasks_dirty = true;
+            // The handle is destroyed by the client after `closed`,
+            // as both protocols ask.
+            let destroy = if shell.task_protocol == TaskProtocol::Ext { EXT_TOP_DESTROY } else { TOP_DESTROY };
+            client.conn.send(object, destroy, &[])?;
+        }
+        return Ok(());
+    }
     // Seat capabilities: create the pointer/keyboard objects as the
-    // capabilities appear (and only then).
+    // capabilities appear (and only then), and release them when a
+    // capability leaves — a wl_pointer whose device went away never
+    // speaks again, so the next device needs a fresh object (the sway
+    // proof's second synthetic click caught exactly that).
     if object == client.seat && client.seat != 0 && opcode == 0 {
         let caps = r.u32();
         client.seat_caps = caps;
@@ -987,11 +1345,23 @@ fn dispatch(
             client.pointer = client.conn.new_id();
             client.conn.send(client.seat, SEAT_GET_POINTER, &[Arg::NewId(client.pointer)])?;
             println!("wayland: seat gained a pointer");
+        } else if caps & 1 == 0 && client.pointer != 0 {
+            // wl_pointer.release (seat version 5 is bound above).
+            client.conn.send(client.pointer, 1, &[])?;
+            client.pointer = 0;
+            shell.pointer_surface = 0;
+            println!("wayland: seat lost its pointer");
         }
         if caps & 2 != 0 && client.keyboard == 0 {
             client.keyboard = client.conn.new_id();
             client.conn.send(client.seat, SEAT_GET_KEYBOARD, &[Arg::NewId(client.keyboard)])?;
             println!("wayland: seat gained a keyboard");
+        } else if caps & 2 == 0 && client.keyboard != 0 {
+            // wl_keyboard.release.
+            client.conn.send(client.keyboard, 0, &[])?;
+            client.keyboard = 0;
+            shell.keyboard_surface = 0;
+            println!("wayland: seat lost its keyboard");
         }
         return Ok(());
     }
@@ -1162,13 +1532,49 @@ fn pointer_press(client: &mut Client, shell: &mut Shell, button: u32) -> Result<
 /// A button press on the bar at bar-local screen pixels, as in x11.rs.
 fn bar_press(client: &mut Client, shell: &mut Shell, x: i32, y: i32, button: u32) -> Result<(), String> {
     let hit = hit_bar(&shell.layout, x / shell.scale, y / shell.scale);
-    if button != 1 && !matches!(hit, BarHit::Tray(_)) {
-        println!("bar button {button} on {hit:?} (only the tray answers it yet)");
+    if button != 1 && !matches!(hit, BarHit::Tray(_) | BarHit::Task(_)) {
+        println!("bar button {button} on {hit:?} (only the tray and task buttons answer it yet)");
         return Ok(());
     }
     match hit {
         BarHit::Start => open_menu(client, shell),
-        BarHit::Task(_) => Ok(()), // no window list on Wayland yet
+        BarHit::Task(i) => {
+            // The i-th button is the i-th committed window, the order
+            // rebuild_bar painted them in.
+            let Some(window) = shell.visible_windows().get(i).map(|w| (*w).clone()) else {
+                return Ok(());
+            };
+            match shell.task_protocol {
+                TaskProtocol::Wlr if button == 2 => {
+                    println!("task {:?} close requested (middle click)", window.display_title());
+                    client.conn.send(window.handle, TOP_CLOSE, &[])
+                }
+                TaskProtocol::Wlr if button == 1 && window.state.activated && !window.state.minimized => {
+                    println!("task {:?} minimized (it was active)", window.display_title());
+                    client.conn.send(window.handle, TOP_SET_MINIMIZED, &[])
+                }
+                TaskProtocol::Wlr if button == 1 => {
+                    if client.seat == 0 {
+                        println!("task {:?} cannot activate: the compositor gave no seat", window.display_title());
+                        return Ok(());
+                    }
+                    println!("task {:?} activated", window.display_title());
+                    client.conn.send(window.handle, TOP_ACTIVATE, &[Arg::Obj(client.seat)])
+                }
+                TaskProtocol::Wlr => {
+                    println!("task {:?} button {button} (right-click menus are a later step, logged only)", window.display_title());
+                    Ok(())
+                }
+                TaskProtocol::Ext => {
+                    println!(
+                        "task {:?} clicked (ext_foreign_toplevel_list_v1 is read-only: no activation to ask for)",
+                        window.display_title()
+                    );
+                    Ok(())
+                }
+                TaskProtocol::None => Ok(()),
+            }
+        }
         BarHit::Pinned(i) => {
             if let Some(app) = shell.apps.get(i).cloned() {
                 println!("pinned program {:?} clicked; launching", app.name);
@@ -1416,5 +1822,105 @@ mod tests {
         let mut r = Reader::new(&bytes[8..]);
         assert_eq!(r.string(), "");
         assert_eq!(r.array(), Vec::<u8>::new());
+    }
+
+    #[test]
+    fn toplevel_state_array_reads_the_protocol_numbers() {
+        // maximized + activated, as the compositor sends the array.
+        let mut bytes = Vec::new();
+        for value in [0u32, 2] {
+            bytes.extend_from_slice(&value.to_ne_bytes());
+        }
+        let state = TopState::from_array(&bytes);
+        assert!(state.maximized && state.activated && !state.minimized && !state.fullscreen);
+        assert_eq!(state.task_state(), TaskState::Active);
+        // Minimized wins over a stale activated, as the X11 host maps it.
+        let mut bytes = Vec::new();
+        for value in [1u32, 2, 3, 99] {
+            bytes.extend_from_slice(&value.to_ne_bytes());
+        }
+        let state = TopState::from_array(&bytes);
+        assert!(state.minimized && state.fullscreen);
+        assert_eq!(state.task_state(), TaskState::Normal);
+        assert_eq!(TopState::from_array(&[]).task_state(), TaskState::Normal);
+        // A torn final word is ignored, not read past.
+        assert_eq!(TopState::from_array(&[2, 0, 0]).task_state(), TaskState::Normal);
+    }
+
+    #[test]
+    fn toplevel_changes_stand_only_at_done() {
+        let mut window = Toplevel::new(42);
+        window.next_title = Some("Notes".into());
+        window.next_app_id = Some("org.example.Notes".into());
+        window.output_enter(7);
+        // Nothing stands before done: the bar does not show it yet.
+        assert!(!window.committed);
+        assert_eq!(window.display_title(), "(untitled)");
+        assert!(window.apply_done());
+        assert!(window.committed);
+        assert_eq!(window.display_title(), "Notes");
+        assert_eq!(window.outputs, vec![7]);
+        // A done with nothing new is not a change (no repaint).
+        assert!(!window.apply_done());
+        // A title change alone is.
+        window.next_title = Some("Notes — edited".into());
+        assert!(window.apply_done());
+        assert_eq!(window.title, "Notes — edited");
+        // Output leave accumulates against the standing list.
+        window.output_leave(7);
+        window.output_enter(9);
+        assert!(window.apply_done());
+        assert_eq!(window.outputs, vec![9]);
+    }
+
+    #[test]
+    fn app_id_finds_its_program_and_icon() {
+        let app = |id: &str, name: &str, icon: Option<&str>| DesktopApp {
+            id: id.into(),
+            name: name.into(),
+            exec: "true".into(),
+            icon: icon.map(str::to_string),
+            terminal: false,
+            categories: Vec::new(),
+            path: std::path::PathBuf::from("/usr/share/applications").join(id),
+        };
+        let apps = vec![
+            app("org.libreoffice.LibreOffice.writer.desktop", "LibreOffice Writer", Some("libreoffice-writer")),
+            app("foot.desktop", "Foot", None),
+        ];
+        // The desktop-file id, with and without the suffix, any case.
+        assert_eq!(app_for_window(&apps, "org.libreoffice.LibreOffice.writer").unwrap().name, "LibreOffice Writer");
+        assert_eq!(app_for_window(&apps, "FOOT").unwrap().name, "Foot");
+        assert_eq!(icon_name_for_window(&apps, "org.libreoffice.LibreOffice.writer").as_deref(), Some("libreoffice-writer"));
+        // No Icon= on the program: the app id is the theme name.
+        assert_eq!(icon_name_for_window(&apps, "foot").as_deref(), Some("foot"));
+        // An unknown program still offers its app id as the icon name.
+        assert!(app_for_window(&apps, "org.example.Unknown").is_none());
+        assert_eq!(icon_name_for_window(&apps, "org.example.Unknown").as_deref(), Some("org.example.Unknown"));
+        assert!(icon_name_for_window(&apps, "").is_none());
+    }
+
+    #[test]
+    fn wlr_wins_over_ext_and_neither_is_honest() {
+        assert_eq!(pick_task_protocol(true, true), TaskProtocol::Wlr);
+        assert_eq!(pick_task_protocol(true, false), TaskProtocol::Wlr);
+        assert_eq!(pick_task_protocol(false, true), TaskProtocol::Ext);
+        assert_eq!(pick_task_protocol(false, false), TaskProtocol::None);
+    }
+
+    #[test]
+    fn toplevel_requests_encode_their_opcodes() {
+        // activate carries the seat object; minimize/close/destroy bare.
+        let (bytes, _) = encode(42, TOP_ACTIVATE, &[Arg::Obj(9)]);
+        let word = u32::from_ne_bytes(bytes[4..8].try_into().unwrap());
+        assert_eq!(word & 0xFFFF, 4);
+        let mut r = Reader::new(&bytes[8..]);
+        assert_eq!(r.u32(), 9);
+        for (opcode, want) in [(TOP_SET_MINIMIZED, 2), (TOP_CLOSE, 5), (TOP_DESTROY, 7), (EXT_TOP_DESTROY, 0)] {
+            let (bytes, _) = encode(42, opcode, &[]);
+            assert_eq!(bytes.len(), 8);
+            let word = u32::from_ne_bytes(bytes[4..8].try_into().unwrap());
+            assert_eq!(word & 0xFFFF, want);
+        }
     }
 }
