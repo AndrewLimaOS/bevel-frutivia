@@ -236,7 +236,10 @@ fn scrub(fb: &mut Framebuffer) {
 }
 
 /// Whether XP's frame goes around `form` painted with `look`, and the frame it paints: a dry
-/// painting at 1x, recorded (`luna::record`).
+/// painting at 1x, recorded (`luna::record`). Only the XP style gets a frame of
+/// its own here: under Vista/7 our own windows keep the classic (2000) frame
+/// for now -- their ISOs are temporarily missing from the owner's media
+/// (2026-12-16), so no Aero frame is measured or invented until they return.
 fn luna_of<F: Form>(form: &F, look: &Look, secret: bool) -> Option<bevel_core::luna::Record> {
     if look.theme.bar_style != bevel_core::theme::BarStyle::Xp {
         return None;
@@ -513,7 +516,8 @@ impl<H: Hosted> Host<H> {
                         && windows_sys::Win32::Graphics::Gdi::ScreenToClient(self.hwnd, &mut p) != 0
                 };
                 let (x, y) = on_form(p.x, p.y);
-                if ok && crate::pointer::show_at(form.pointer(x, y), s.quarters()) {
+                let era = bevel_core::era_assets::PackEra::of(self.look.theme.era, self.look.theme.bar_style);
+                if ok && crate::pointer::show_at_era(form.pointer(x, y), s.quarters(), Some(era)) {
                     return (Some(1), Vec::new());
                 }
                 return (None, Vec::new());

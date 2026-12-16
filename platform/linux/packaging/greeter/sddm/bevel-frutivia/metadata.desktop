@@ -1,0 +1,16 @@
+[SddmGreeterTheme]
+Name=Bevel Frutivia
+Description=The Windows XP / Vista / 7 logon dresses for SDDM, drawn by code (no Microsoft assets). Era chosen in theme.conf: era=xp, vista or 7. Authentication is SDDM's own (PAM), as with every SDDM theme.
+Author=Andrew Lima (Bevel Frutivia)
+Copyright=GPL-3.0-or-later
+License=GPL-3.0-or-later
+Type=sddm-theme
+Version=0.1
+Website=https://frutivia.pages.dev
+Screenshot=
+MainScript=Main.qml
+ConfigFile=theme.conf
+TranslationsDirectory=translations
+Theme-Id=bevel-frutivia
+Theme-API=2.0
+QtVersion=6

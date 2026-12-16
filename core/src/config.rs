@@ -41,6 +41,12 @@ pub struct Config {
     /// the look's own classic switcher, or the host Windows' (`alt_tab::Look`; Windows
     /// 3.1 keeps its Task List either way).
     pub alt_tab: AltTab,
+    /// The logon/welcome/lock screens (`logon` in settings.txt; lot 4): the look's
+    /// own screens where no password is needed (welcome after the system's logon,
+    /// our lock curtain from the bar/menu, the user list handing over to the
+    /// system's sign-in), or always the host system's own (`logon::Look`).
+    /// Bevel95 never collects a password either way.
+    pub logon: LogonScreens,
     /// A program's windows share one task button (Bevel95 Settings, Taskbar page: Windows XP's
     /// "Group similar taskbar buttons"); off, one button per window, as in 95, 98 and 2000.
     pub group: bool,
@@ -283,6 +289,37 @@ impl AltTab {
     }
 }
 
+/// The logon screens (`logon` in settings.txt, lot 4): `own`, the default — the
+/// look's welcome screen after the system's own logon/unlock, our lock curtain
+/// when locking from the bar or menu (a click lifts it; its labelled button hands
+/// over to the system's real lock, which asks the password), and the user list
+/// whose other accounts hand over to the system's sign-in — or `windows`, the
+/// host system's screens only, untouched. Replacing the real sign-in screen would
+/// take a credential provider registered with the system, a system modification
+/// Bevel95 does not make; no password ever passes through this program.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LogonScreens {
+    #[default]
+    Own,
+    Windows,
+}
+
+impl LogonScreens {
+    pub const ALL: [LogonScreens; 2] = [LogonScreens::Own, LogonScreens::Windows];
+
+    /// The name in settings.txt.
+    pub fn setting(self) -> &'static str {
+        match self {
+            LogonScreens::Own => "own",
+            LogonScreens::Windows => "windows",
+        }
+    }
+
+    pub fn from_setting(value: &str) -> Option<LogonScreens> {
+        LogonScreens::ALL.into_iter().find(|a| a.setting().eq_ignore_ascii_case(value.trim()))
+    }
+}
+
 impl WinE {
     pub const ALL: [WinE; 2] = [WinE::Classic, WinE::Windows];
 
@@ -358,6 +395,7 @@ impl Default for Config {
             windows_key: WindowsKey::Find,
             win_e: WinE::Classic,
             alt_tab: AltTab::Classic,
+            logon: LogonScreens::Own,
             group: true,
             quick_search: QuickSearch::Programs,
             battery_percent: false,
@@ -489,6 +527,13 @@ win_e = classic
 # chooses) or windows (the host Windows' own switcher, untouched). Windows 3.1 keeps
 # its Task List either way, and Win+Tab is always Windows' own.
 alt_tab = classic
+
+# The logon, welcome and lock screens: own (the look's welcome screen after Windows'
+# own logon, our lock curtain when you lock from the bar or menu - a click lifts it,
+# and its labelled button hands over to Windows' real lock, which asks the password -
+# and the user list, whose other accounts hand over to Windows' sign-in) or windows
+# (Windows' screens only). Bevel95 never asks or takes a password.
+logon = own
 
 # Task buttons: yes gives a program's windows one button (as Windows XP's \"Group similar
 # taskbar buttons\"), no gives every window a button of its own (as Windows 95, 98 and 2000).
@@ -654,6 +699,10 @@ pub fn parse(text: &str) -> (Config, Vec<String>) {
             "alt_tab" => match AltTab::from_setting(&value) {
                 Some(a) => config.alt_tab = a,
                 None => warn("alt_tab must be classic or windows"),
+            },
+            "logon" => match LogonScreens::from_setting(&value) {
+                Some(a) => config.logon = a,
+                None => warn("logon must be own or windows"),
             },
             "quick_search" => match QuickSearch::from_setting(&value) {
                 Some(q) => config.quick_search = q,
@@ -889,6 +938,20 @@ mod tests {
         assert_eq!(parse(DEFAULT_FILE).0.alt_tab, AltTab::Classic);
         for a in AltTab::ALL {
             assert_eq!(parse(&with_setting(DEFAULT_FILE, "alt_tab", a.setting())).0.alt_tab, a);
+        }
+    }
+
+    /// `logon` (lot 4): own by default (also in a file from before it), either
+    /// word in any case, a wrong word warned of and the default kept.
+    #[test]
+    fn reads_the_logon_screens_setting() {
+        assert_eq!(parse("era = win98\n").0.logon, LogonScreens::Own);
+        assert_eq!(parse("logon = Windows\n").0.logon, LogonScreens::Windows);
+        let (c, w) = parse("logon = credential-provider\n");
+        assert_eq!((c.logon, w.len()), (LogonScreens::Own, 1));
+        assert_eq!(parse(DEFAULT_FILE).0.logon, LogonScreens::Own);
+        for a in LogonScreens::ALL {
+            assert_eq!(parse(&with_setting(DEFAULT_FILE, "logon", a.setting())).0.logon, a);
         }
     }
 

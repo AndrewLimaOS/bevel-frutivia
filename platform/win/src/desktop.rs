@@ -207,38 +207,26 @@ pub fn later_view() -> Option<bevel_core::desktop::LaterView> {
     LATER_VIEW.lock().ok().and_then(|v| *v)
 }
 
-/// The era asset pack's wallpaper for `style`, decoded in memory (the file itself
-/// is never rewritten): `wallpaper/default` in the person's own pack, its
-/// SHA-256 verified against the manifest before use, as Athrio ordered
-/// (2026-12-16). None while the pack has none -- the neutral aurora drawn by
-/// code stands then. Read once per style; a pack extracted while the bar runs is
-/// met at the next start.
-fn pack_wallpaper(style: bevel_core::theme::BarStyle) -> Option<std::sync::Arc<bevel_core::display::Picture>> {
-    use bevel_core::era_assets::{self as pack, PackEra};
-    static READ: Mutex<Option<(bevel_core::theme::BarStyle, Option<std::sync::Arc<bevel_core::display::Picture>>)>> = Mutex::new(None);
-    if let Some((read_style, picture)) = READ.lock().ok().and_then(|r| r.clone())
-        && read_style == style
+/// The era asset pack's default wallpaper for `era`, decoded in memory (the
+/// file itself is never rewritten): `wallpaper/default` in the person's own
+/// pack, its SHA-256 verified against the manifest before use, as Athrio
+/// ordered (2026-12-16) -- Bliss's JPEG on XP, Clouds' BMP on 95/98, Vista/7's
+/// JPEG when their media return. None while the pack has none: the neutral or
+/// measured fallback stands then. Read once per era; a pack extracted while
+/// the bar runs is met at the next start.
+fn pack_wallpaper(era: bevel_core::era_assets::PackEra) -> Option<std::sync::Arc<bevel_core::display::Picture>> {
+    static READ: Mutex<Option<(bevel_core::era_assets::PackEra, Option<std::sync::Arc<bevel_core::display::Picture>>)>> = Mutex::new(None);
+    if let Some((read_era, picture)) = READ.lock().ok().and_then(|r| r.clone())
+        && read_era == era
     {
         return picture;
     }
-    let era = PackEra::of(Era::Win2000, style);
-    let dir = crate::log::data_dir().join("assets").join(era.dir());
-    let picture = (|| {
-        let text = std::fs::read_to_string(dir.join("manifest.txt")).ok()?;
-        let (manifest, _warnings) = pack::parse_manifest(&text);
-        let file = manifest.file("wallpaper/default")?;
-        let want = manifest.sha256("wallpaper/default")?;
-        let bytes = std::fs::read(dir.join(file)).ok()?;
-        if bevel_core::package::sha256(&bytes) != want {
-            log("desktop: the era pack's wallpaper does not match its manifest fingerprint; not used");
-            return None;
-        }
-        let picture = bevel_core::jpeg::decode(&bytes)?;
+    let picture = crate::era_assets::wallpaper(era);
+    if picture.is_some() {
         log("desktop: the era pack's wallpaper (the owner's own medium, fingerprint verified)");
-        Some(std::sync::Arc::new(picture))
-    })();
+    }
     if let Ok(mut read) = READ.lock() {
-        *read = Some((style, picture.clone()));
+        *read = Some((era, picture.clone()));
     }
     picture
 }
@@ -1676,7 +1664,7 @@ fn rebuild(hwnd: HWND, force: bool) {
                     crate::pictures::needed_again(got.reading);
                 }
                 let own = look.background.own().and(look.picture.as_ref().and_then(|g| g.picture.as_deref()));
-                let pack = own.is_none().then(|| pack_wallpaper(style)).flatten();
+                let pack = own.is_none().then(|| pack_wallpaper(bevel_core::era_assets::PackEra::of(Era::Win2000, style))).flatten();
                 let (choice, read) = match (own, pack.as_deref()) {
                     (Some(p), _) => (look.background.clone(), Some(p)),
                     (None, Some(p)) => (
@@ -1702,7 +1690,26 @@ fn rebuild(hwnd: HWND, force: bool) {
                     crate::pictures::needed_again(got.reading);
                 }
                 let read = look.picture.as_ref().and_then(|g| g.picture.as_deref());
-                let ground = bevel_core::xp_desktop::ground_for(rect_w(&screen), rect_h(&screen), &rects, look.xp_upscaled, &look.background, read);
+                // Bliss centred or tiled comes from the era pack when it holds
+                // it (the owner's own bliss.jpg, fingerprint verified); stretched
+                // Bliss keeps the ground's own rule (the larger master above
+                // 800x600, else the same file the pack carries).
+                let pack = (look.background.wallpaper.as_deref() == Some(bevel_core::display::BLISS)
+                    && look.background.show != bevel_core::display::Show::Stretch)
+                    .then(|| pack_wallpaper(bevel_core::era_assets::PackEra::Xp))
+                    .flatten();
+                let (choice, read) = match pack.as_deref() {
+                    Some(p) => (
+                        bevel_core::display::Choice {
+                            wallpaper: Some("C:\\era-pack".to_string()),
+                            show: look.background.show,
+                            pattern: None,
+                        },
+                        Some(p),
+                    ),
+                    None => (look.background.clone(), read),
+                };
+                let ground = bevel_core::xp_desktop::ground_for(rect_w(&screen), rect_h(&screen), &rects, look.xp_upscaled, &choice, read);
                 log(&format!("desktop: Bliss stretched over {}x{} ({} screens) in {} ms", ground.width, ground.height, rects.len().max(1), started.elapsed().as_millis()));
                 Some(XpPixels { out: ground.clone(), ground })
             }
@@ -1718,7 +1725,28 @@ fn rebuild(hwnd: HWND, force: bool) {
                 crate::pictures::needed_again(got.reading);
             }
             let read = look.picture.as_ref().and_then(|g| g.picture.as_deref());
-            let background = bevel_core::display::background_on(look.theme, &look.background, read, &screens, size.0, size.1);
+            // 98's Clouds from the era pack when it holds it (the owner's own
+            // clouds.bmp, fingerprint verified, decoded in memory): the same
+            // picture the measured art carries, from their medium. Other
+            // classic choices keep their measured pictures; a person's own
+            // picture is never replaced.
+            let pack = (look.era == Era::Win98
+                && look.background.wallpaper.as_deref() == Some("Clouds")
+                && look.background.own().is_none())
+                .then(|| pack_wallpaper(bevel_core::era_assets::PackEra::Win98))
+                .flatten();
+            let (choice, read) = match pack.as_deref() {
+                Some(p) => (
+                    bevel_core::display::Choice {
+                        wallpaper: Some("C:\\era-pack".to_string()),
+                        show: look.background.show,
+                        pattern: look.background.pattern.clone(),
+                    },
+                    Some(p),
+                ),
+                None => (look.background.clone(), read),
+            };
+            let background = bevel_core::display::background_on(look.theme, &choice, read, &screens, size.0, size.1);
             if background.is_some() {
                 log(&format!(
                     "desktop: its wallpaper and pattern drawn over {}x{} ({} screens) in {} ms",
@@ -2003,11 +2031,20 @@ pub unsafe extern "system" fn keys_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
 pub fn open_item(id: String) {
     // My Computer, folders, (98, 2000) My Documents and the Recycle Bin open in Bevel95's own
     // folder windows (folders.exe); files open as Windows' own.
-    let (era, xp, later) = LOOK
+    let (era, xp, later, pack_era) = LOOK
         .lock()
         .ok()
-        .and_then(|l| l.as_ref().map(|l| (Some(l.era), l.xp, later_style(l))))
-        .unwrap_or((None, false, None));
+        .and_then(|l| {
+            l.as_ref().map(|l| {
+                (
+                    Some(l.era),
+                    l.xp,
+                    later_style(l),
+                    Some(bevel_core::era_assets::PackEra::of(l.era, l.theme.bar_style)),
+                )
+            })
+        })
+        .unwrap_or((None, false, None, None));
     // XP folder windows: under the XP style the 2000 look's folder program draws XP's window,
     // unless `xp_folders = windows`. The Vista/7 desktop opens in today's Windows
     // (era None: ShellExecute on the shell: places), as its bar style's folders do.
@@ -2018,12 +2055,11 @@ pub fn open_item(id: String) {
     } else {
         era
     };
-    // Vista/7's navigation click, from the era pack when it holds one; silence else.
-    if let Some(style) = later {
-        crate::era_assets::play(
-            bevel_core::era_assets::PackEra::of(bevel_core::theme::Era::Win2000, style),
-            "sounds/navigate",
-        );
+    // The navigation click, from the era pack when it holds one (98's and
+    // XP's start sound, Vista/7's navigation start; 95 and 3.1 shipped no
+    // such file, so those packs are silent here, as their Windows were).
+    if let Some(pack_era) = pack_era {
+        crate::era_assets::play(pack_era, bevel_core::era_assets::SOUND_NAVIGATE);
     }
     // The Vista/7 Control Panel icon: Bevel95's own Control Panel, as Personalize.
     if id == "::control-panel" {

@@ -1,0 +1,33 @@
+# Maintainer: Andrew Lima
+# Bevel Frutivia — pacote binário para Arch (AUR: bevel-frutivia-bin).
+# Consome o tarball portátil (glibc >= 2.31, ver ../build-portable.sh e
+# ../package.sh); não compila. Antes de publicar no AUR: subir o tarball
+# na release do GitHub, trocar o sha256sums SKIP pelo hash real (está no
+# SHA256SUMS gerado pelo package.sh) e rodar makepkg numa máquina Arch —
+# nesta VM não há makepkg, só a sintaxe foi conferida (bash -n).
+pkgname=bevel-frutivia-bin
+pkgver=0.2.0
+pkgrel=1
+pkgdesc="Bevel Frutivia classic taskbar for Linux (binary, glibc >= 2.31)"
+arch=('x86_64')
+url="https://github.com/AndrewLimaOS/bevel-frutivia"
+license=('GPL-3.0-or-later')
+depends=('glibc>=2.31' 'libx11')
+provides=('bevel-frutivia')
+conflicts=('bevel-frutivia')
+source=("bevel-frutivia-$pkgver-x86_64-linux.tar.gz::$url/releases/download/v$pkgver/bevel-frutivia-$pkgver-x86_64-linux.tar.gz")
+sha256sums=('SKIP')
+
+package() {
+    cd "$srcdir/bevel-frutivia-$pkgver-x86_64-linux"
+    install -Dm755 usr/bin/bevel-linux "$pkgdir/usr/bin/bevel-linux"
+    install -Dm644 usr/share/applications/bevel-frutivia.desktop \
+        "$pkgdir/usr/share/applications/bevel-frutivia.desktop"
+    mkdir -p "$pkgdir/usr/share/cinnamon/applets"
+    cp -r usr/share/cinnamon/applets/bevel-frutivia@andrewlima \
+        "$pkgdir/usr/share/cinnamon/applets/"
+    install -Dm644 usr/share/doc/bevel-frutivia/LICENSE \
+        "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    install -Dm644 usr/share/doc/bevel-frutivia/README-linux.md \
+        "$pkgdir/usr/share/doc/$pkgname/README-linux.md"
+}

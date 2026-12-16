@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use bevel_core::bar_menu::{self, BarCommand};
-use bevel_core::config::{self, AltTab, Config, QuickSearch, StartOptions, TaskbarOptions, WinE, WindowsKey};
+use bevel_core::config::{self, AltTab, Config, LogonScreens, QuickSearch, StartOptions, TaskbarOptions, WinE, WindowsKey};
 use bevel_core::datetime::Moment;
 use bevel_core::desktop::DesktopCommand;
 use bevel_core::dialog::DialogKind;
@@ -545,6 +545,8 @@ pub struct App {
     pub win_e: WinE,
     /// What Alt+Tab opens (`alt_tab` in settings.txt; lot 3).
     pub alt_tab: AltTab,
+    /// The logon/welcome/lock screens (`logon` in settings.txt; lot 4).
+    pub logon: LogonScreens,
     /// A program's windows share one task button (Bevel95 Settings, Taskbar page); the task
     /// list carries it out (`TaskList::group`).
     pub group: bool,
@@ -1267,6 +1269,7 @@ pub fn run() -> u32 {
             windows_key: settings.windows_key,
             win_e: settings.win_e,
             alt_tab: settings.alt_tab,
+            logon: settings.logon,
             group: settings.group,
             quick_search: settings.quick_search,
             battery_percent: settings.battery_percent,
@@ -4509,6 +4512,12 @@ fn tick(bar: HWND) {
         crate::gadgets::sync(if showing { gadget_era } else { None });
     }
     crate::alt_tab::tick();
+    // The logon screens (lot 4): ours while the bar shows and settings say own;
+    // the first tick also considers the welcome after this session's logon.
+    if let Some(on) = with_app(|app| app.logon == LogonScreens::Own && app.ours) {
+        crate::logon::set_enabled(on);
+    }
+    crate::logon::tick();
     // Under the XP style: an icon went inactive, or the opened notification area closes (GitHub
     // issue 13). The paint works out what holds now.
     if with_app(|app| app.xp_tray_wake.is_some_and(|w| Instant::now() >= w) && std::mem::take(&mut app.xp_tray_wake).is_some()).unwrap_or(false) {
@@ -6210,6 +6219,7 @@ fn on_destroy(bar: HWND) {
     quick_launch::stop();
     tip::destroy();
     crate::alt_tab::close();
+    crate::logon::close();
     crate::gadgets::end();
     keys::uninstall();
     // SAFETY: our own window, timers, hotkey and shell hook.
@@ -7199,6 +7209,12 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
                     )
                 {
                     crate::pointers::windows_reloaded(&format!("WM_WTSSESSION_CHANGE {wparam}"));
+                    // Windows' own unlock just happened (the password was
+                    // Windows' to ask): the look's welcome screen, briefly
+                    // (lot 4; `logon = windows` turns it off).
+                    if wparam as u32 == windows_sys::Win32::UI::WindowsAndMessaging::WTS_SESSION_UNLOCK {
+                        crate::logon::show_welcome();
+                    }
                 }
                 idle::heard(bar, msg, wparam, lparam)
             } =>

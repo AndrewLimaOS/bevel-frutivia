@@ -59,6 +59,7 @@ pub mod idle_tick;
 pub mod icons;
 pub mod kit;
 pub mod layout;
+pub mod logon;
 pub mod mail;
 pub mod mahjong;
 pub mod maximized;

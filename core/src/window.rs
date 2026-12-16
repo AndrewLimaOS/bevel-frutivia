@@ -410,4 +410,23 @@ mod tests {
         assert_eq!(rects[0], Rect::new(3, 22, 40, 18));
         assert_eq!(rects[1].x, 43);
     }
+    /// The classic geometry is one geometry in every era (95/98/2000 measured
+    /// the same on the reference PCs; only colours and gradients differ): a
+    /// 3-pixel frame, an 18-row caption, 16x14 title buttons at the measured
+    /// places, an 18-row menu bar under the caption.
+    #[test]
+    fn classic_geometry_is_the_same_in_every_era() {
+        assert_eq!(FRAME, 3);
+        assert_eq!(CAPTION_H, 18);
+        assert_eq!(TITLE_BUTTON, (16, 14));
+        assert_eq!(MENU_BAR_Y, 22);
+        assert_eq!(MENU_BAR_H, 18);
+        assert_eq!(CLIENT_Y, 22);
+        assert_eq!(CLIENT_Y_WITH_MENU, 41);
+        assert_eq!(title_button_rect(400, TitleButton::Close), Rect::new(379, 5, 16, 14));
+        assert_eq!(title_button_rect(400, TitleButton::Maximize), Rect::new(361, 5, 16, 14));
+        assert_eq!(title_button_rect(400, TitleButton::Minimize), Rect::new(345, 5, 16, 14));
+        assert_eq!(title_button_rect(400, TitleButton::Help), Rect::new(361, 5, 16, 14));
+    }
+
 }

@@ -54,6 +54,7 @@ mod key_dialog;
 mod keys;
 mod kit;
 mod layered;
+mod logon;
 mod window_anim;
 mod monitor_lines;
 mod notify_group;

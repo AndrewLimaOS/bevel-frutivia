@@ -148,6 +148,69 @@ cargo check -p bevel-linux -p bevel-core
 cargo test -p bevel-core --lib
 ```
 
+## Portable build, packages, and compatibility
+
+A plain `cargo build --release` links against the build machine's glibc
+(2.39 in the current build VM), and that binary does not even load on
+Debian 12 (glibc 2.36) or Ubuntu 22.04 (2.35). The portable build links
+with `zig cc -target x86_64-linux-gnu.2.31` instead — zig carries
+versioned glibc stubs — plus a generated stub for libX11 (the only
+direct link, `#[link(name = "X11")]` in `src/x11.rs`; libXtst/libXrandr
+are dlopen and Wayland is hand-rolled wire, so nothing else links). The
+script fails if the resulting symbol ceiling passes the target:
+
+```sh
+ZIG=/path/to/zig sh platform/linux/packaging/build-portable.sh
+# -> target/portable/bevel-linux-<version>-x86_64-glibc2.31
+sh platform/linux/packaging/package.sh
+# -> target/portable/dist/: .deb, generic tarball (with install.sh), SHA256SUMS
+```
+
+Measured on the 0.2.0 portable binary: highest referenced symbol
+`GLIBC_2.30` (target 2.31), `DT_NEEDED` only `libX11.so.6`, `libm.so.6`,
+`libpthread.so.0`, `libc.so.6`, `libdl.so.2`; `--help` and `--png` run
+in the build VM. `packaging/rpm/bevel-frutivia.spec` (Fedora/openSUSE)
+and `packaging/arch/PKGBUILD` (Arch/AUR, `-bin`) repackage the same
+tarball; neither `rpmbuild` nor `makepkg` exists in the build VM, so
+both are syntax-checked only and must be built once on their distro
+before anyone promises them. No release is published from these scripts
+yet — they only produce files.
+
+Compatibility is two separate questions: the **distro** (does the binary
+load: glibc version + `libX11.so.6`) and the **desktop environment**
+(how the bar resides). "Expected" below means the documented
+requirement is met but the binary has not run on that distro yet;
+nothing is promised beyond that.
+
+| Distro | glibc | Portable build (needs ≥ 2.31) | Native build from this VM (needs 2.39) | Package |
+|---|---|---|---|---|
+| Debian 12 | 2.36 | expected | does not load | `.deb` |
+| Debian 13 | 2.41 | expected | expected | `.deb` |
+| Ubuntu 22.04 | 2.35 | expected | does not load | `.deb` |
+| Ubuntu 24.04 | 2.39 | expected | expected | `.deb` |
+| Linux Mint 21.x (Ubuntu 22.04 base) | 2.35 | expected | does not load | `.deb` |
+| Linux Mint 22.x (Ubuntu 24.04 base) | 2.39 | expected | expected | `.deb` |
+| Arch (rolling) | current | expected | expected | `PKGBUILD` (unbuilt) |
+| Fedora (current) | current | expected | expected | `.spec` (unbuilt) |
+| openSUSE Leap 15.5+ / Tumbleweed | ≥ 2.31 / current | expected | Leap: does not load; Tumbleweed: expected | `.spec` (unbuilt) |
+| Frutivia OS (Debian 13 base) | 2.41 | expected; not yet proven inside the ISO | expected | `.deb` / ISO integration |
+
+Not supported by this binary: glibc older than 2.31, musl distros
+(Alpine), and non-x86_64 (no arm64/i386 portable build yet; the
+Frutivia Legacy 32-bit edition still needs its own i386 build).
+
+| Environment | Residence | Status |
+|---|---|---|
+| Plasma (KWin) Wayland | layer-shell, exclusive zone | expected — no KWin in the test environment yet |
+| Plasma X11 | EWMH strut | expected |
+| GNOME (Mutter) Wayland | no layer-shell: XWayland fallback, logged | fallback by design |
+| GNOME X11 | EWMH strut | expected |
+| Cinnamon (Muffin) X11 | EWMH strut + control applet | proven (Muffin strut proof, applet in `packaging/cinnamon/`) |
+| Cinnamon Wayland (experimental) | no layer-shell: XWayland fallback, logged | fallback by design |
+| Xfce (Xfwm4) X11 | EWMH strut | expected, untested |
+| wlroots (sway) Wayland | layer-shell, exclusive zone | proven on sway; other wlroots compositors expected |
+| Wayland with neither layer-shell nor XWayland | — | not supported |
+
 ## How it works
 
 The minimal API the Windows bar uses, and this prototype reuses unchanged:

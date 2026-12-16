@@ -35,6 +35,8 @@ windows-sys = { version = "=0.61.2", features = [
     "Win32_Media",
     "Win32_Media_Audio",
     "Win32_NetworkManagement_IpHelper",
+    # NetUserEnum: the logon screens' real local accounts (lot 4; logon.rs).
+    "Win32_NetworkManagement_NetManagement",
     "Win32_NetworkManagement_Ndis",
     # The WLAN API: the connected Wi-Fi network's signal quality for the 7 style's bars (2026-12-04,
     # `status::wifi_signal`; WlanOpenHandle, WlanEnumInterfaces, WlanQueryInterface).

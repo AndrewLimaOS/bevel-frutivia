@@ -40,7 +40,7 @@ thread_local! {
     /// at the disk per asset, not one per opening. A pack extracted while the bar
     /// runs is met at the next start (or `forget`).
     static MANIFESTS: RefCell<HashMap<PackEra, Option<Manifest>>> = RefCell::new(HashMap::new());
-    static PICTURES: RefCell<HashMap<(PackEra, String), Option<Icon>>> = RefCell::new(HashMap::new());
+    static PICTURES: RefCell<HashMap<(PackEra, String, i32), Option<Icon>>> = RefCell::new(HashMap::new());
 }
 
 /// The pack's root: `assets` beside settings.txt in the data folder.
@@ -78,7 +78,7 @@ fn manifest(era: PackEra) -> Option<Manifest> {
 /// file is read whole, and the fingerprint must match before anything is done with
 /// it. No manifest, no pin, no match, too large: `None`, and the caller falls back.
 /// The file is only ever read, never written.
-fn verified(era: PackEra, name: &str, max_bytes: u64) -> Option<Vec<u8>> {
+pub fn verified_bytes(era: PackEra, name: &str, max_bytes: u64) -> Option<Vec<u8>> {
     let manifest = manifest(era)?;
     let (file, want) = (manifest.file(name)?, manifest.sha256(name)?);
     let path = pack_root().join(era.dir()).join(file);
@@ -95,24 +95,59 @@ fn verified(era: PackEra, name: &str, max_bytes: u64) -> Option<Vec<u8>> {
 }
 
 /// A picture asset as an icon (the era's default application picture, say), or `None`
-/// where the pack has none — the caller draws its neutral fallback then. Decoded by
-/// Windows itself (`picture_file`, GDI+), at most 256 a side.
+/// where the pack has none — the caller draws its neutral fallback then. The pack's
+/// ICO/CUR/BMP forms are decoded by the core in memory, the rest by Windows itself
+/// (`picture_file`, GDI+), at most 256 a side.
 pub fn picture(era: PackEra, name: &str) -> Option<Icon> {
+    picture_sized(era, name, 256, MAX_ICON_BYTES)
+}
+
+/// A picture asset at a larger size (the logon screens' background, lot 4):
+/// decoded in memory at most `max_side` a side, from a file of at most 32 MiB,
+/// verified the same way. Cached apart from the icon-sized reading.
+pub fn picture_large(era: PackEra, name: &str, max_side: i32) -> Option<Icon> {
+    picture_sized(era, name, max_side, 32 * 1024 * 1024)
+}
+
+fn picture_sized(era: PackEra, name: &str, max_side: i32, max_bytes: u64) -> Option<Icon> {
     if !pack::valid_name(name) {
         return None;
     }
-    let key = (era, name.to_string());
+    let key = (era, name.to_string(), max_side);
     if let Some(read) = PICTURES.with(|p| p.borrow().get(&key).cloned()) {
         return read;
     }
-    let read = verified(era, name, MAX_ICON_BYTES).and_then(|bytes| {
+    let read = verified_bytes(era, name, max_bytes).and_then(|bytes| {
         // Decoded in memory only; the file stays byte for byte as extracted.
-        let picture = crate::picture_file::read_owned_within(std::borrow::Cow::Owned(bytes), 256).ok()?;
+        // The pack's own forms (ICO/CUR icons and cursors, BMP wallpapers) are
+        // decoded by the core; JPEG/PNG/GIF by Windows itself (GDI+), which
+        // also takes a PNG-compressed icon entry the core leaves to it.
+        let picture = pack::decode_ico(&bytes, max_side)
+            .or_else(|| pack::decode_bmp(&bytes))
+            .or_else(|| {
+                crate::picture_file::read_owned_within(std::borrow::Cow::Owned(bytes), max_side)
+                    .ok()
+                    .map(|p| bevel_core::display::Picture { width: p.width, height: p.height, pixels: p.pixels })
+            })?;
         (picture.width > 0 && picture.height > 0 && picture.pixels.len() == (picture.width * picture.height) as usize)
             .then_some(Icon { width: picture.width, height: picture.height, pixels: picture.pixels })
     });
     PICTURES.with(|p| p.borrow_mut().insert(key, read.clone()));
     read
+}
+
+/// The era's default wallpaper from the pack, decoded in memory at its own
+/// size (XP's Bliss JPEG, the classic Clouds BMP, Vista/7's JPEG when their
+/// media return): verified against the manifest first, the file itself never
+/// rewritten. `None` while the pack has none — the caller's neutral or
+/// measured fallback stands then.
+pub fn wallpaper(era: PackEra) -> Option<std::sync::Arc<bevel_core::display::Picture>> {
+    let bytes = verified_bytes(era, pack::WALLPAPER_DEFAULT, 32 * 1024 * 1024)?;
+    let picture = bevel_core::jpeg::decode(&bytes)
+        .or_else(|| pack::decode_bmp(&bytes))
+        .or_else(|| pack::decode_ico(&bytes, 256))?;
+    (picture.width > 0 && picture.height > 0 && picture.pixels.len() == (picture.width * picture.height) as usize)
+        .then(|| std::sync::Arc::new(picture))
 }
 
 /// The largest sound file taken (a startup sound, not a song).
@@ -131,7 +166,7 @@ pub fn play(era: PackEra, name: &str) {
     if !pack::valid_name(name) {
         return;
     }
-    let Some(bytes) = verified(era, name, MAX_SOUND_BYTES) else {
+    let Some(bytes) = verified_bytes(era, name, MAX_SOUND_BYTES) else {
         return;
     };
     PLAYING.with(|playing| {

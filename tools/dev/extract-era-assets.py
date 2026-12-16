@@ -11,16 +11,29 @@ Integrity, as ordered: the ISO is opened read-only and never written; its SHA-25
 is taken before and after extraction and must be identical (and match
 --hashes when given, e.g. isos-sha256.txt beside the media). Each asset is written
 byte for byte as the original file on the medium: where the medium stores it
-compressed (XP's cabinet `.JP_` / `.WA_`, 3.1's SZDD `.BM_` / `.WA_`), the stored
-form is decompressed to the original bytes -- the cabinet/SZDD container is not
-the asset -- and never recompressed, transcoded, resized or resampled. Any
-conversion happens in memory at runtime only. The pack's manifest.txt records the
-source ISO's name and SHA-256 and every file's SHA-256; the loader verifies a
-file's fingerprint before using it.
+compressed (XP's and 98's LZX cabinets, 95's Quantum cabinets, 3.1's KWAJ files),
+the stored form is decompressed to the original bytes -- the container is not the
+asset -- and never recompressed, transcoded, resized or resampled. Icons and the
+XP link cursor live only as resources inside shell32/user32/explorer: the .ico /
+.cur written is the resource group's own header with each image's bytes copied
+untouched (the container Windows itself assembles when it loads them); nothing is
+redrawn. Any other conversion happens in memory at runtime only. The pack's
+manifest.txt records the source ISO's name and SHA-256 and every file's SHA-256;
+the loader verifies a file's fingerprint before using it.
+
+Containers, honestly: LZX (XP, 98), MSZIP, stored cabinets, SZDD and plain files
+are decompressed here, in this script (the LZX reader below was measured against
+the owner's XP SP3 and 98 SE media, 2026-12-16: Bliss and the XP sounds decode to
+their exact RIFF/JPEG sizes, 98's Clouds to its exact BMP size). Quantum (95) and
+KWAJ (3.1) go through a tool the machine has -- expand.exe on Windows itself, or
+cabextract/7-Zip for Quantum elsewhere -- detected before use, with a clear
+message naming what is missing when there is none; a file that cannot be
+decompressed is skipped and reported, never guessed. (GNU coreutils' `expand` is
+a different program and is never used: expand.exe is only taken on Windows.)
 
 Usage:
   extract-era-assets.py --era winxp --iso <xp.iso> --out <data folder>/assets
-  extract-era-assets.py --era winxp --iso <xp.iso> --list
+  extract-era-assets.py --era win98 --iso <98.iso> --list
   extract-era-assets.py --era win7  --iso <7.iso>  --out <data folder>/assets
 
 Vista/7 keep their files in sources/install.wim; reading a WIM needs 7-Zip
@@ -38,33 +51,131 @@ import subprocess
 import sys
 import tempfile
 import zlib
+from array import array
 
 # --- The expected files, per era -------------------------------------------------
 # name -> (source inside the medium, file inside the pack). Names are the pack's
-# well-known ones (core/src/era_assets.rs); the desktop front owns wallpaper/* and
-# sounds/*. Sources for vista/win7 are paths inside sources/install.wim.
+# well-known ones (core/src/era_assets.rs `expected_names` mirrors this list).
+# A source is a path on the medium, `cabinet!member` for a cabinet member, or
+# `pe:<path or cabinet!member>#icon-index:<n>` / `#icon-id:<n>` /
+# `#cursor-id:<n>` for a resource inside a program file. Sources for vista/win7
+# are paths inside sources/install.wim.
+#
+# Measured on the owner's media, 2026-12-16: XP's file names are TXTSETUP.SIF's
+# own (XPLogon = "Windows XP Logon Sound.wav" and kin); 95's and 98's cabinet
+# members were listed on their ISOs; the shell icon indices (folder 3, drive 8,
+# network 17, recycle bin 31/32, My Computer Explorer.exe 0, control panel
+# resource 137, printers 138) are the DefaultIcon values in XP's HIVECLS.INF and
+# 98's shell.inf, read on those ISOs. The default application icon and XP's link
+# hand were measured in the files themselves (2026-12-16): XP's user32.dll holds
+# icon groups 100-105 (100 is the generic window, IDI_APPLICATION; 105 is byte
+# identical) and cursor group 116 is the colour hand (hotspot 10,10) -- the
+# documented system ids 32512/32649 are LoadIcon/LoadCursor names, not resource
+# ids in the file. 98's user32.dll is a stub with no icon/cursor resources at
+# all, so its generic window is shell32's icon index 2 (a window with a blue
+# title bar, decoded and checked); 95, whose Quantum cabinets need an external
+# tool, is listed the same way and must be confirmed on a machine that has one.
 
 def _sounds(pairs):
     return {f"sounds/{name}": (src, f"sounds/{name}.wav") for name, src in pairs}
 
+def _wallpapers(pairs):
+    return {f"wallpaper/{name}": (src, f"wallpaper/{pack}") for name, src, pack in pairs}
+
+def _cursors(pairs):
+    return {f"cursors/{name}": (src, f"cursors/{pack}") for name, src, pack in pairs}
+
+def _icons(shell, explorer, alt_tab):
+    """The desktop's icons, from the era's own shell files (see the note above)."""
+    return {
+        "alt-tab/icon-default": (alt_tab, "alt-tab/icon-default.ico"),
+        "icons/my-computer": (f"pe:{explorer}#icon-index:0", "icons/my-computer.ico"),
+        "icons/folder": (f"pe:{shell}#icon-index:3", "icons/folder.ico"),
+        "icons/drive": (f"pe:{shell}#icon-index:8", "icons/drive.ico"),
+        "icons/network": (f"pe:{shell}#icon-index:17", "icons/network.ico"),
+        "icons/recycle-bin-empty": (f"pe:{shell}#icon-index:31", "icons/recycle-bin-empty.ico"),
+        "icons/recycle-bin-full": (f"pe:{shell}#icon-index:32", "icons/recycle-bin-full.ico"),
+        "icons/control-panel": (f"pe:{shell}#icon-id:137", "icons/control-panel.ico"),
+        "icons/printers": (f"pe:{shell}#icon-id:138", "icons/printers.ico"),
+    }
+
 XP = {
-    "wallpaper/default": ("I386/BLISS.JP_", "wallpaper/bliss.jpg"),
-    # The XP* names are TXTSETUP.SIF's own (XPLogon = "Windows XP Logon Sound.wav"
-    # and kin), read on the owner's XP SP3 ISO, 2026-12-16.
+    **_wallpapers([
+        ("default", "I386/BLISS.JP_", "bliss.jpg"),
+        ("ascent", "I386/ASCENT.JP_", "ascent.jpg"),
+        ("autumn", "I386/AUTUMN.JP_", "autumn.jpg"),
+        ("azul", "I386/AZUL.JP_", "azul.jpg"),
+        ("crystal", "I386/CRYSTAL.JP_", "crystal.jpg"),
+        ("follow", "I386/FOLLOW.JP_", "follow.jpg"),
+        ("friend", "I386/FRIEND.JP_", "friend.jpg"),
+        ("home", "I386/HOME.JP_", "home.jpg"),
+        ("moon-flower", "I386/MOON.JP_", "moon-flower.jpg"),
+        ("paris", "I386/PARIS.JP_", "paris.jpg"),
+        ("peace", "I386/PEACE.JP_", "peace.jpg"),
+        ("power", "I386/POWER.JP_", "power.jpg"),
+        ("purple-flower", "I386/PURPLEF.JP_", "purple-flower.jpg"),
+        ("radiance", "I386/RADIANCE.JP_", "radiance.jpg"),
+        ("red-moon-desert", "I386/REDMOON.JP_", "red-moon-desert.jpg"),
+        ("ripple", "I386/RIPPLE.JP_", "ripple.jpg"),
+        ("stonehenge", "I386/STONEH.JP_", "stonehenge.jpg"),
+        ("sunset", "I386/SUNSET.JP_", "sunset.jpg"),
+        ("tulips", "I386/TULIPS.JP_", "tulips.jpg"),
+        ("verona", "I386/VERONA.JP_", "verona.jpg"),
+        ("vortec-space", "I386/VORTEC.JP_", "vortec-space.jpg"),
+        ("water-lilies", "I386/WATERLIL.JP_", "water-lilies.jpg"),
+        ("wind", "I386/WIND.JP_", "wind.jpg"),
+        ("winter", "I386/WINTER.JP_", "winter.jpg"),
+        ("windows-xp", "I386/WINXP.JP_", "windows-xp.jpg"),
+    ]),
     **_sounds([
         ("empty-recycle-bin", "I386/XPRECYCL.WA_"),
         ("asterisk", "I386/XPDING.WA_"),
         ("exclamation", "I386/XPEXCL.WA_"),
         ("error", "I386/XPERROR.WA_"),
+        ("critical-stop", "I386/XPCRTSTP.WA_"),
+        ("default", "I386/XPDEF.WA_"),
         ("navigate", "I386/XPSTART.WA_"),
+        ("menu-command", "I386/XPMENU.WA_"),
+        ("balloon", "I386/XPBALLN.WA_"),
+        ("blocked-popup", "I386/XPBLKPOP.WA_"),
+        ("information-bar", "I386/XPINFBAR.WA_"),
+        ("notify", "I386/XPNOTIFY.WA_"),
+        ("print-complete", "I386/XPPRINT.WA_"),
+        ("hardware-fail", "I386/XPHDFAIL.WA_"),
+        ("hardware-insert", "I386/XPHDINST.WA_"),
+        ("hardware-remove", "I386/XPHDREM.WA_"),
+        ("battery-critical", "I386/XPBATCRT.WA_"),
+        ("battery-low", "I386/XPBATLOW.WA_"),
+        ("ring-in", "I386/XPRINGIN.WA_"),
+        ("ring-out", "I386/XPRNGOUT.WA_"),
         ("logon", "I386/XPLOGON.WA_"),
         ("logoff", "I386/XPLOGOFF.WA_"),
         ("startup", "I386/XPSTARTU.WA_"),
         ("shutdown", "I386/XPSHUTDN.WA_"),
         ("minimize", "I386/XPMIN.WA_"),
         ("restore", "I386/XPRESTOR.WA_"),
-        ("notify", "I386/XPNOTIFY.WA_"),
     ]),
+    # XP's "Windows Default" cursor scheme (the _m files); the link hand is not a
+    # file on the medium, it is user32's IDC_HAND resource.
+    **_cursors([
+        ("normal", "I386/ARROW_M.CU_", "normal.cur"),
+        ("help", "I386/HELP_M.CU_", "help.cur"),
+        ("working", "I386/APPSTART.AN_", "working.ani"),
+        ("busy", "I386/HOURGLAS.AN_", "busy.ani"),
+        ("precision", "I386/CROSS_M.CU_", "precision.cur"),
+        ("text", "I386/BEAM_M.CU_", "text.cur"),
+        ("handwriting", "I386/PEN_M.CU_", "handwriting.cur"),
+        ("unavailable", "I386/NO_M.CU_", "unavailable.cur"),
+        ("vertical", "I386/SIZE3_M.CU_", "vertical.cur"),
+        ("horizontal", "I386/SIZE4_M.CU_", "horizontal.cur"),
+        ("diagonal-nwse", "I386/SIZE1_M.CU_", "diagonal-nwse.cur"),
+        ("diagonal-nesw", "I386/SIZE2_M.CU_", "diagonal-nesw.cur"),
+        ("move", "I386/MOVE_M.CU_", "move.cur"),
+        ("alternate", "I386/UP_M.CU_", "alternate.cur"),
+        ("link", "pe:I386/USER32.DL_#cursor-id:116", "link.cur"),
+    ]),
+    **_icons("I386/SHELL32.DL_", "I386/EXPLORER.EX_",
+             "pe:I386/USER32.DL_#icon-id:100"),
 }
 
 # UNVERIFIED without the media (see the header): the installed systems' known
@@ -105,36 +216,118 @@ WIN7 = {
         ("restore", "Windows Restore.wav"),
     ]]),
 }
+
+# 3.1's files are KWAJ-compressed at the medium's root. It shipped no cursor or
+# icon files (they are built into its drivers), and no startup sound: tada.wav
+# is not on this medium, so none is listed.
 WIN31 = {
-    "wallpaper/default": ("ARCADE.BM_", "wallpaper/arcade.bmp"),
+    **_wallpapers([
+        ("default", "ARCADE.BM_", "arcade.bmp"),
+        ("256color", "256COLOR.BM_", "256color.bmp"),
+        ("argyle", "ARGYLE.BM_", "argyle.bmp"),
+        ("castle", "CASTLE.BM_", "castle.bmp"),
+        ("egypt", "EGYPT.BM_", "egypt.bmp"),
+        ("honey", "HONEY.BM_", "honey.bmp"),
+        ("redbrick", "REDBRICK.BM_", "redbrick.bmp"),
+        ("rivets", "RIVETS.BM_", "rivets.bmp"),
+        ("squares", "SQUARES.BM_", "squares.bmp"),
+        ("thatch", "THATCH.BM_", "thatch.bmp"),
+        ("zigzag", "ZIGZAG.BM_", "zigzag.bmp"),
+    ]),
     **_sounds([
         ("asterisk", "CHIMES.WA_"),
         ("exclamation", "CHORD.WA_"),
         ("error", "DING.WA_"),
-        ("startup", "TADA.WA_"),
     ]),
 }
-# Cabinet members are `cabinet!member` (the member lists read on the owner's
-# 95/98 SE ISOs, 2026-12-16; 95's cabinets are Quantum, 98's LZX -- both go
-# through expand.exe/cabextract, MSZIP/stored cabinets are read here directly).
+
+# 95's cabinets are Quantum, 98's LZX (both listed on the owner's ISOs,
+# 2026-12-16). The classic wallpapers and the standard cursor scheme (_1 on 95,
+# _r on 98) as each Windows installed them.
+def _classic_wallpapers(cab03, cab04):
+    return _wallpapers([
+        ("default", f"{cab03}!clouds.bmp", "clouds.bmp"),
+        ("forest", f"{cab03}!forest.bmp", "forest.bmp"),
+        ("gator", f"{cab03}!gator.bmp", "gator.bmp"),
+        ("mesh", f"{cab03}!mesh.bmp", "mesh.bmp"),
+        ("sand", f"{cab03}!sand.bmp", "sand.bmp"),
+        ("weave", f"{cab03}!weave2.bmp", "weave.bmp"),
+        ("3d-blocks", f"{cab03}!3dblocks.bmp", "3d-blocks.bmp"),
+        ("bamboo", f"{cab04}!bamboo.bmp", "bamboo.bmp"),
+        ("bubbles", f"{cab04}!bubbles.bmp", "bubbles.bmp"),
+        ("circles", f"{cab04}!circles.bmp", "circles.bmp"),
+        ("egypt", f"{cab04}!egypt.bmp", "egypt.bmp"),
+        ("halftone", f"{cab04}!halftone.bmp", "halftone.bmp"),
+        ("hounds-tooth", f"{cab04}!hounds.bmp", "hounds-tooth.bmp"),
+        ("pinstripe", f"{cab04}!pstripe.bmp", "pinstripe.bmp"),
+        ("pyramid", f"{cab04}!pyramid2.bmp", "pyramid.bmp"),
+        ("red-tile", f"{cab04}!redtile.bmp", "red-tile.bmp"),
+        ("rivets", f"{cab04}!rivets2.bmp", "rivets.bmp"),
+        ("thatch", f"{cab04}!thatch2.bmp", "thatch.bmp"),
+    ])
+
 WIN95 = {
-    "wallpaper/default": ("WIN95/WIN95_03.CAB!clouds.bmp", "wallpaper/clouds.bmp"),
+    **_classic_wallpapers("WIN95/WIN95_03.CAB", "WIN95/WIN95_04.CAB"),
     **_sounds([
         ("startup", "WIN95/WIN95_27.CAB!tada.wav"),
         ("asterisk", "WIN95/WIN95_25.CAB!chimes.wav"),
         ("exclamation", "WIN95/WIN95_25.CAB!chord.wav"),
         ("error", "WIN95/WIN95_25.CAB!ding.wav"),
+        ("ring-in", "WIN95/WIN95_13.CAB!ringin.wav"),
+        ("blip", "WIN95/WIN95_13.CAB!blip.wav"),
     ]),
+    **_cursors([
+        ("normal", "WIN95/WIN95_28.CAB!arrow_1.cur", "normal.cur"),
+        ("help", "WIN95/WIN95_24.CAB!help_1.cur", "help.cur"),
+        ("working", "WIN95/WIN95_16.CAB!appstart.ani", "working.ani"),
+        ("busy", "WIN95/WIN95_16.CAB!hourglas.ani", "busy.ani"),
+        ("precision", "WIN95/WIN95_24.CAB!cross_1.cur", "precision.cur"),
+        ("text", "WIN95/WIN95_24.CAB!beam_1.cur", "text.cur"),
+        ("handwriting", "WIN95/WIN95_24.CAB!pen_1.cur", "handwriting.cur"),
+        ("unavailable", "WIN95/WIN95_24.CAB!no_1.cur", "unavailable.cur"),
+        ("vertical", "WIN95/WIN95_24.CAB!size3_1.cur", "vertical.cur"),
+        ("horizontal", "WIN95/WIN95_24.CAB!size4_1.cur", "horizontal.cur"),
+        ("diagonal-nwse", "WIN95/WIN95_24.CAB!size1_1.cur", "diagonal-nwse.cur"),
+        ("diagonal-nesw", "WIN95/WIN95_24.CAB!size2_1.cur", "diagonal-nesw.cur"),
+        ("move", "WIN95/WIN95_24.CAB!move_1.cur", "move.cur"),
+        ("alternate", "WIN95/WIN95_24.CAB!up_1.cur", "alternate.cur"),
+    ]),
+    **_icons("WIN95/WIN95_17.CAB!shell32.dll", "WIN95/WIN95_17.CAB!explorer.exe",
+             "pe:WIN95/WIN95_17.CAB!shell32.dll#icon-index:2"),
 }
 WIN98 = {
-    "wallpaper/default": ("WIN98/WIN98_22.CAB!clouds.bmp", "wallpaper/clouds.bmp"),
+    **_classic_wallpapers("WIN98/WIN98_22.CAB", "WIN98/WIN98_22.CAB"),
     **_sounds([
         ("startup", "WIN98/WIN98_73.CAB!tada.wav"),
+        ("logon", "WIN98/WIN98_54.CAB!logon.wav"),
+        ("welcome", "WIN98/WIN98_55.CAB!welcom98.wav"),
         ("asterisk", "WIN98/WIN98_70.CAB!chimes.wav"),
         ("exclamation", "WIN98/WIN98_70.CAB!chord.wav"),
         ("error", "WIN98/WIN98_70.CAB!ding.wav"),
+        ("blip", "WIN98/WIN98_70.CAB!blip.wav"),
         ("empty-recycle-bin", "WIN98/WIN98_72.CAB!recycle.wav"),
+        ("ring-in", "WIN98/WIN98_72.CAB!ringin.wav"),
+        ("navigate", "WIN98/WIN98_55.CAB!start.wav"),
     ]),
+    **_cursors([
+        ("normal", "WIN98/WIN98_26.CAB!arrow_r.cur", "normal.cur"),
+        ("help", "WIN98/WIN98_26.CAB!help_r.cur", "help.cur"),
+        ("working", "WIN98/WIN98_22.CAB!appstart.ani", "working.ani"),
+        ("busy", "WIN98/WIN98_22.CAB!hourglas.ani", "busy.ani"),
+        ("precision", "WIN98/WIN98_26.CAB!cross_r.cur", "precision.cur"),
+        ("text", "WIN98/WIN98_26.CAB!beam_r.cur", "text.cur"),
+        ("handwriting", "WIN98/WIN98_26.CAB!pen_r.cur", "handwriting.cur"),
+        ("unavailable", "WIN98/WIN98_26.CAB!no_r.cur", "unavailable.cur"),
+        ("vertical", "WIN98/WIN98_26.CAB!size3_r.cur", "vertical.cur"),
+        ("horizontal", "WIN98/WIN98_26.CAB!size4_r.cur", "horizontal.cur"),
+        ("diagonal-nwse", "WIN98/WIN98_26.CAB!size1_r.cur", "diagonal-nwse.cur"),
+        ("diagonal-nesw", "WIN98/WIN98_26.CAB!size2_r.cur", "diagonal-nesw.cur"),
+        ("move", "WIN98/WIN98_26.CAB!move_r.cur", "move.cur"),
+        ("alternate", "WIN98/WIN98_26.CAB!up_r.cur", "alternate.cur"),
+        ("link", "WIN98/WIN98_26.CAB!hand-r.cur", "link.cur"),
+    ]),
+    **_icons("WIN98/WIN98_41.CAB!shell32.dll", "WIN98/WIN98_45.CAB!explorer.exe",
+             "pe:WIN98/WIN98_41.CAB!shell32.dll#icon-index:2"),
 }
 ERAS = {"win31": WIN31, "win95": WIN95, "win98": WIN98, "winxp": XP, "vista": VISTA, "win7": WIN7}
 WIM_ERAS = {"vista", "win7"}
@@ -201,58 +394,389 @@ class Iso:
         return bytes(out)
 
 
-# --- The stored forms, decompressed to the original bytes ------------------------
+# --- LZX, decompressed here --------------------------------------------------------
+# The cabinet LZX stream (XP's and 98's): 32 KB frames, each frame's bitstream
+# realigned to a 16-bit boundary, verbatim / aligned-offset / uncompressed
+# blocks, Huffman trees whose lengths are delta-coded against the previous
+# block's. Measured against the owner's XP SP3 and 98 SE media (2026-12-16):
+# every XP sound/wallpaper/cursor and the 98 members checked decode to their
+# exact stored sizes and formats (RIFF, JPEG and BMP size fields all agree).
+# Two details the media taught: a pretree repeat (symbol 19) repeats the length
+# the delta gives at its first position, and position extra bits cap at 17
+# (the bases after slot 36 step by 128 KB, not by doubling).
 
-def cabinet(data):
-    """A Microsoft cabinet's files as {name: original bytes}: MSZIP (XP's .JP_ /
-    .WA_) or stored. LZX/Quantum are refused, never guessed."""
-    if data[:4] != b"MSCF":
-        raise ValueError("not a cabinet")
-    coff_files, = struct.unpack_from("<I", data, 16)
-    n_folders, n_files = struct.unpack_from("<HH", data, 26)
-    flags, = struct.unpack_from("<H", data, 30)
-    at = 36
-    if flags & 4:  # reserved area
-        cb_cfheader, cb_cffolder, cb_cfdata = struct.unpack_from("<HBB", data, at)
-        at += 4 + cb_cfheader
-    else:
+_LZX_SLOTS = {15: 30, 16: 32, 17: 34, 18: 36, 19: 38, 20: 42, 21: 50}
+
+def _lzx_position_tables():
+    base = [0] * 50
+    extra = [0] * 50
+    base[0], base[1], base[2], base[3] = 0, 1, 2, 3
+    for i in range(4, 50):
+        extra[i] = min(i // 2 - 1, 17)
+    for i in range(4, 50):
+        base[i] = base[i - 1] + (1 << extra[i - 1])
+    return base, extra
+
+_LZX_BASE, _LZX_EXTRA = _lzx_position_tables()
+
+
+class _Bits:
+    """LZX's bitstream: 16-bit little-endian words, bits taken from the top."""
+    __slots__ = ("words", "wi", "buf", "n", "raw")
+
+    def __init__(self, data):
+        if len(data) % 2:
+            data = data + b"\x00"
+        self.words = array("H")
+        self.words.frombytes(data)
+        if struct.pack("=H", 1) != struct.pack("<H", 1):
+            self.words.byteswap()
+        self.wi = 0
+        self.buf = 0
+        self.n = 0
+        self.raw = data
+
+    def fill(self):
+        while self.n <= 16:
+            word = self.words[self.wi] if self.wi < len(self.words) else 0
+            self.wi += 1
+            self.buf = (self.buf << 16) | word
+            self.n += 16
+
+    def get(self, count):
+        if count == 0:
+            return 0
+        while self.n < count:
+            self.fill()
+        self.n -= count
+        return (self.buf >> self.n) & ((1 << count) - 1)
+
+    def align16(self):
+        drop = self.n % 16
+        if drop:
+            self.get(drop)
+
+
+class _Huff:
+    __slots__ = ("fast", "table", "maxlen")
+
+    def __init__(self, lengths):
+        self.maxlen = max(lengths) if lengths else 0
+        self.table = {}
+        code = 0
+        for length in range(1, self.maxlen + 1):
+            for sym, sym_len in enumerate(lengths):
+                if sym_len == length:
+                    if code >= (1 << length):
+                        raise ValueError("over-subscribed Huffman lengths")
+                    self.table[(length, code)] = sym
+                    code += 1
+            code <<= 1
+        self.fast = [-1] * 4096
+        for (length, code), sym in self.table.items():
+            if length <= 12:
+                base = code << (12 - length)
+                packed = (sym << 4) | length
+                for suffix in range(1 << (12 - length)):
+                    self.fast[base | suffix] = packed
+
+    def decode(self, bits):
+        while bits.n < 12:
+            bits.fill()
+        packed = self.fast[(bits.buf >> (bits.n - 12)) & 0xFFF]
+        if packed >= 0:
+            bits.n -= packed & 15
+            return packed >> 4
+        code = 0
+        for length in range(1, self.maxlen + 1):
+            code = (code << 1) | bits.get(1)
+            sym = self.table.get((length, code))
+            if sym is not None:
+                return sym
+        raise ValueError("bad Huffman code in LZX stream")
+
+
+def _lzx_read_lens(bits, old, count):
+    pretree = _Huff([bits.get(4) for _ in range(20)])
+    lens = list(old[:count])
+    i = 0
+    while i < count:
+        sym = pretree.decode(bits)
+        if sym < 17:
+            lens[i] = (lens[i] - sym) % 17
+            i += 1
+        elif sym == 17:
+            for _ in range(4 + bits.get(4)):
+                if i < count:
+                    lens[i] = 0
+                    i += 1
+        elif sym == 18:
+            for _ in range(20 + bits.get(5)):
+                if i < count:
+                    lens[i] = 0
+                    i += 1
+        else:  # 19: the delta's length at the first position, repeated
+            run = 4 + bits.get(1)
+            new_len = (lens[i] - pretree.decode(bits)) % 17 if i < count else 0
+            for _ in range(run):
+                if i < count:
+                    lens[i] = new_len
+                    i += 1
+    return lens
+
+
+def lzx_decompress(frames, window_bits, total_out):
+    """One cabinet folder's LZX stream: `frames` are its CFDATA payloads (32 KB
+    of output each but the last), decompressed to `total_out` bytes (a folder
+    is read only as far as the furthest wanted member reaches)."""
+    if window_bits not in _LZX_SLOTS:
+        raise ValueError(f"LZX window {window_bits} is not one cabinets use")
+    main_elems = 256 + _LZX_SLOTS[window_bits] * 8
+    main_lens = [0] * main_elems
+    len_lens = [0] * 249
+    out = bytearray()
+    recent = [1, 1, 1]
+    bits = None
+    frame_idx = 0
+    frame_end = 0
+    block_type = 0
+    block_remaining = 0
+    main_h = len_h = aligned_h = None
+
+    def next_frame():
+        nonlocal bits, frame_idx, frame_end
+        if frame_idx >= len(frames):
+            raise ValueError("LZX stream ended before its folder did")
+        bits = _Bits(frames[frame_idx])
+        frame_idx += 1
+        frame_end = min(total_out, frame_end + 32768)
+
+    next_frame()
+    e8 = bits.get(1)
+    e8_size = (bits.get(16) << 16) | bits.get(16) if e8 else 0
+    while len(out) < total_out:
+        if len(out) >= frame_end:
+            next_frame()
+            continue
+        if block_remaining == 0:
+            block_type = bits.get(3)
+            if block_type == 3:
+                # Uncompressed: the same 24-bit block length as the other block
+                # types first (measured on XP's Moon flower/Sunset/Tulips and
+                # kin, 2026-12-16: the field is exactly the raw byte count and
+                # the JPEG then ends in its EOI), then align to a 16-bit
+                # boundary, the recent offsets, and the raw bytes.
+                raw_len = (bits.get(16) << 8) | bits.get(8)
+                bits.align16()
+                raw = bytearray()
+                while bits.n >= 16:
+                    word = bits.get(16)
+                    raw += bytes((word & 0xFF, word >> 8))
+                if bits.n == 8:
+                    raw.append(bits.get(8))
+                raw += bits.raw[bits.wi * 2:]
+                if len(raw) < 12:
+                    raise ValueError("uncompressed LZX block truncated")
+                recent = list(struct.unpack_from("<III", raw, 0))
+                if len(raw) - 12 < raw_len:
+                    raise ValueError("uncompressed LZX block truncated")
+                take = min(raw_len, total_out - len(out))
+                out += raw[12:12 + take]
+                rest = raw[12 + raw_len + (raw_len & 1):]
+                if rest and len(out) < frame_end and len(out) < total_out:
+                    bits = _Bits(bytes(rest))
+                continue
+            block_remaining = (bits.get(16) << 8) | bits.get(8)
+            if block_type == 2:
+                aligned_h = _Huff([bits.get(3) for _ in range(8)])
+            elif block_type != 1:
+                raise ValueError(f"bad LZX block type {block_type}")
+            main_lens = (_lzx_read_lens(bits, main_lens[:256], 256)
+                         + _lzx_read_lens(bits, main_lens[256:], main_elems - 256))
+            len_lens = _lzx_read_lens(bits, len_lens, 249)
+            main_h = _Huff(main_lens)
+            len_h = _Huff(len_lens)
+        fast = main_h.fast
+        words, wi, buf, n = bits.words, bits.wi, bits.buf, bits.n
+        while block_remaining > 0 and len(out) < frame_end and len(out) < total_out:
+            while n < 12:
+                word = words[wi] if wi < len(words) else 0
+                wi += 1
+                buf = (buf << 16) | word
+                n += 16
+            packed = fast[(buf >> (n - 12)) & 0xFFF]
+            if packed >= 0:
+                n -= packed & 15
+                sym = packed >> 4
+            else:
+                bits.wi, bits.buf, bits.n = wi, buf, n
+                sym = main_h.decode(bits)
+                wi, buf, n = bits.wi, bits.buf, bits.n
+            if sym < 256:
+                out.append(sym)
+                block_remaining -= 1
+                continue
+            bits.wi, bits.buf, bits.n = wi, buf, n
+            sym -= 256
+            slot, length = sym // 8, sym % 8
+            if length == 7:
+                length += len_h.decode(bits)
+            length += 2
+            match_len = length
+            if slot < 3:
+                offset = recent[slot]
+                if slot == 1:
+                    recent[1] = recent[0]
+                elif slot == 2:
+                    recent[2] = recent[0]
+                recent[0] = offset
+            else:
+                extra = _LZX_EXTRA[slot]
+                if block_type == 2 and extra >= 3:
+                    value = (bits.get(extra - 3) << 3) | aligned_h.decode(bits)
+                else:
+                    value = bits.get(extra)
+                offset = _LZX_BASE[slot] + value - 2
+                recent = [offset, recent[0], recent[1]]
+            wi, buf, n = bits.wi, bits.buf, bits.n
+            if offset <= 0:
+                raise ValueError(f"bad LZX match offset {offset}")
+            start = len(out) - offset
+            if start < 0:
+                # The window starts zeroed; a match may reach into it.
+                zeros = min(length, -start)
+                out += b"\x00" * zeros
+                length -= zeros
+                start = 0
+                if length == 0:
+                    block_remaining -= match_len
+                    continue
+            if offset >= length:
+                out += out[start:start + length]
+            else:
+                pattern = bytes(out[start:])
+                out += (pattern * ((length + offset - 1) // offset))[:length]
+            block_remaining -= match_len
+        bits.wi, bits.buf, bits.n = wi, buf, n
+        if block_remaining < 0:
+            raise ValueError("LZX block overran its length")
+    if e8:
+        # The Intel E8 call translation the encoder applied, undone.
+        i = 0
+        while i < len(out) - 10:
+            if out[i] == 0xE8:
+                value = struct.unpack_from("<i", out, i + 1)[0]
+                if -i <= value < e8_size:
+                    struct.pack_into("<i", out, i + 1, value - i if value >= 0 else value + e8_size)
+                i += 5
+            else:
+                i += 1
+    return bytes(out)
+
+
+# --- Cabinets ----------------------------------------------------------------------
+
+class Cabinet:
+    """A Microsoft cabinet: its folders (compression units) and members.
+    A member whose folder index says it continues from/to another cabinet of
+    the set (0xFFFD and kin) is refused honestly: the wanted members of the
+    owner's media all live whole inside one cabinet."""
+
+    def __init__(self, data, source):
+        if data[:4] != b"MSCF":
+            raise ValueError(f"{source}: not a cabinet")
+        self.data = data
+        self.source = source
+        coff_files, = struct.unpack_from("<I", data, 16)
+        n_folders, n_files = struct.unpack_from("<HH", data, 26)
+        flags, = struct.unpack_from("<H", data, 30)
+        at = 36
         cb_cffolder = cb_cfdata = 0
-    for bit in (1, 2):  # previous/next cabinet and disk names
-        if flags & bit:
-            for _ in range(2):
-                at = data.index(b"\x00", at) + 1
-    folders = []
-    for _ in range(n_folders):
-        coff, n_blocks, kind = struct.unpack_from("<IHH", data, at)
-        folders.append((coff, n_blocks, kind, cb_cfdata))
-        at += 8 + cb_cffolder
-    files = []
-    at = coff_files
-    for _ in range(n_files):
-        size, offset, folder = struct.unpack_from("<IIH", data, at)
-        end = data.index(b"\x00", at + 16)
-        name = data[at + 16:end].decode("ascii", "replace")
-        files.append((name, size, offset, folder))
-        at = end + 1
-    streams = {}
-    for i, (coff, n_blocks, kind, cb) in enumerate(folders):
-        if kind not in (0, 1):
-            raise ValueError(f"cabinet compression {kind} is not MSZIP/stored; refusing")
-        out = bytearray()
+        if flags & 4:  # reserved area
+            cb_cfheader, cb_cffolder, cb_cfdata = struct.unpack_from("<HBB", data, at)
+            at += 4 + cb_cfheader
+        for bit in (1, 2):  # previous/next cabinet and disk names
+            if flags & bit:
+                for _ in range(2):
+                    at = data.index(b"\x00", at) + 1
+        self.folders = []
+        for _ in range(n_folders):
+            coff, n_blocks, kind = struct.unpack_from("<IHH", data, at)
+            self.folders.append((coff, n_blocks, kind, cb_cfdata))
+            at += 8 + cb_cffolder
+        self.members = {}  # lower-case name -> (size, offset, folder)
+        at = coff_files
+        for _ in range(n_files):
+            size, offset, folder = struct.unpack_from("<IIH", data, at)
+            end = data.index(b"\x00", at + 16)
+            name = data[at + 16:end].decode("ascii", "replace")
+            self.members.setdefault(name.lower(), (size, offset, folder))
+            at = end + 1
+        self._streams = {}  # folder -> (decompressed bytes, wanted length)
+
+    def form(self, folder):
+        """The folder's compression, named: stored, MSZIP, Quantum or LZX."""
+        kind = self.folders[folder][2] & 0x0F
+        return {0: "stored", 1: "MSZIP", 2: "Quantum", 3: "LZX"}.get(kind, f"compression {kind}")
+
+    def _frames(self, folder):
+        coff, n_blocks, _kind, cb = self.folders[folder]
+        frames = []
         at = coff
         for _ in range(n_blocks):
-            _csum, cb_data, cb_uncomp = struct.unpack_from("<IHH", data, at)
-            block = data[at + 8 + cb:at + 8 + cb + cb_data]
-            if kind == 1:
-                if block[:2] != b"CK":
-                    raise ValueError("an MSZIP block without its CK signature")
-                # MSZIP blocks share the 32 KB dictionary of what came before.
-                out += zlib.decompressobj(-15, zdict=bytes(out[-32768:])).decompress(block[2:])
-            else:
-                out += block[:cb_uncomp]
+            _csum, cb_data, cb_uncomp = struct.unpack_from("<IHH", self.data, at)
+            frames.append((self.data[at + 8 + cb:at + 8 + cb + cb_data], cb_uncomp))
             at += 8 + cb + cb_data
-        streams[i] = bytes(out)
-    return {name: streams[folder][offset:offset + size] for name, size, offset, folder in files}
+        return frames
+
+    def stream(self, folder, upto):
+        """The folder decompressed to at least `upto` bytes (cached; a folder is
+        read once, as far as its furthest wanted member reaches)."""
+        have = self._streams.get(folder)
+        if have is not None and have[1] >= upto:
+            return have[0]
+        kind = self.folders[folder][2]
+        form = kind & 0x0F
+        frames = self._frames(folder)
+        if form == 3:  # LZX, here
+            out = lzx_decompress([payload for payload, _ in frames], kind >> 8, upto)
+        elif form in (0, 1):  # stored / MSZIP, here
+            out = bytearray()
+            for payload, cb_uncomp in frames:
+                if form == 1:
+                    if payload[:2] != b"CK":
+                        raise ValueError(f"{self.source}: an MSZIP block without its CK signature")
+                    # MSZIP blocks share the 32 KB dictionary of what came before.
+                    out += zlib.decompressobj(-15, zdict=bytes(out[-32768:])).decompress(payload[2:])
+                else:
+                    out += payload[:cb_uncomp]
+                if len(out) >= upto:
+                    break
+            out = bytes(out)
+        elif form == 2:  # Quantum goes member by member through an external tool
+            raise ValueError(f"{self.source}: a Quantum folder is read member by member")
+        else:
+            raise ValueError(f"{self.source}: cabinet compression {form} is not one this reads")
+        self._streams[folder] = (out, upto)
+        return out
+
+    def member(self, name):
+        found = self.members.get(name.lower())
+        if found is None:
+            raise ValueError(f"{self.source}: the cabinet does not hold {name}")
+        size, offset, folder = found
+        if folder >= len(self.folders):
+            raise ValueError(
+                f"{self.source}!{name}: the member continues into another cabinet of "
+                "the set, which this extractor does not stitch")
+        if (self.folders[folder][2] & 0x0F) == 2:
+            return cabinet_external(self.data, self.source, member=name)
+        return self.stream(folder, offset + size)[offset:offset + size]
+
+    def only_member(self):
+        if len(self.members) != 1:
+            raise ValueError(f"{self.source}: a cabinet of {len(self.members)} files, expected one")
+        return self.member(next(iter(self.members)))
 
 
 def szdd(data):
@@ -288,15 +812,27 @@ def szdd(data):
     return bytes(out[:want])
 
 
+def external_tool(kind):
+    """A tool on this machine that decompresses `kind` (Quantum or KWAJ), or
+    None. expand.exe is part of Windows itself, so it is only taken there --
+    GNU coreutils' `expand` is a different program and must never be used."""
+    if os.name == "nt" and shutil.which("expand"):
+        return "expand"
+    if kind == "Quantum":
+        return next((t for t in ("cabextract", "7zz", "7z") if shutil.which(t)), None)
+    return None  # KWAJ: expand.exe only, as far as this knows
+
+
 def cabinet_external(stored, source, member=None):
-    """An LZX cabinet (XP's) through a tool the machine has: expand.exe, which is
-    part of Windows itself, or cabextract/7z elsewhere. The tool only decompresses
-    the container; the bytes written are the original file's, untouched."""
-    tool = next((t for t in ("expand", "cabextract", "7zz", "7z") if shutil.which(t)), None)
+    """A Quantum cabinet (95's) or a KWAJ file (3.1's) through a tool the
+    machine has. The tool only decompresses the container; the bytes returned
+    are the original file's, untouched."""
+    kind = "KWAJ" if stored[:4] == b"KWAJ" else "Quantum"
+    tool = external_tool(kind)
     if tool is None:
-        raise SystemExit(
-            f"{source} is an LZX cabinet; decompressing it needs expand.exe (built into "
-            "Windows) or cabextract/7-Zip on this machine")
+        need = ("expand.exe (built into Windows)" if kind == "KWAJ"
+                else "expand.exe (built into Windows) or cabextract/7-Zip")
+        raise ValueError(f"{source} is {kind}-compressed; decompressing it needs {need} on this machine")
     with tempfile.TemporaryDirectory(prefix="era-assets-") as tmp:
         cab = os.path.join(tmp, "one.cab")
         with open(cab, "wb") as f:
@@ -304,7 +840,7 @@ def cabinet_external(stored, source, member=None):
         dest = os.path.join(tmp, "out")
         os.makedirs(dest)
         if tool == "expand":
-            cmd = [tool, cab, "-F:*", dest]
+            cmd = [tool, cab, "-F:*", dest] if member is not None else [tool, cab, dest]
         elif tool == "cabextract":
             cmd = [tool, "-d", dest, cab]
         else:
@@ -314,32 +850,195 @@ def cabinet_external(stored, source, member=None):
         if member is not None:
             found = [f for f in found if os.path.basename(f).lower() == member.lower()]
         if run.returncode != 0 or len(found) != 1:
-            raise SystemExit(f"{source}: {tool} failed ({run.stderr.strip()[:200]})")
+            raise ValueError(f"{source}: {tool} failed ({run.stderr.strip()[:200]})")
         with open(found[0], "rb") as f:
             return f.read()
 
 
-def original_bytes(stored, source):
-    """The asset's own bytes from its stored form on the medium."""
-    if stored[:4] == b"MSCF":
-        member = source.split("!", 1)[1] if "!" in source else None
-        try:
-            files = cabinet(stored)
-        except ValueError:
-            return cabinet_external(stored, source, member)
-        if member is not None:
-            match = [v for k, v in files.items() if k.lower() == member.lower()]
-            if len(match) != 1:
-                raise SystemExit(f"{source}: the cabinet does not hold that member")
-            return match[0]
-        if len(files) != 1:
-            raise ValueError(f"{source}: a cabinet of {len(files)} files, expected one")
-        return next(iter(files.values()))
-    if stored[:4] == b"SZDD":
-        return szdd(stored)
-    if stored[:4] == b"KWAJ":
-        return cabinet_external(stored, source)  # 3.1's COMPRESS form; expand.exe reads it
-    return stored  # stored plain: the bytes are already the asset's
+# --- Icons and cursors from a program file's resources -----------------------------
+# The .ico/.cur assembled from a resource group: the group's header and entries
+# as stored, with each entry's resource id replaced by its offset and the image
+# bytes copied untouched -- the file Windows itself builds when it loads them.
+
+def _pe_resources(data, source):
+    if data[:2] != b"MZ":
+        raise ValueError(f"{source}: not a program file (no MZ header)")
+    pe, = struct.unpack_from("<I", data, 0x3C)
+    if data[pe:pe + 4] != b"PE\x00\x00":
+        raise ValueError(f"{source}: not a PE program file")
+    n_sections, = struct.unpack_from("<H", data, pe + 6)
+    opt_size, = struct.unpack_from("<H", data, pe + 20)
+    opt = pe + 24
+    magic, = struct.unpack_from("<H", data, opt)
+    dirs = opt + (112 if magic == 0x20B else 96)  # PE32+ / PE32 data directories
+    rsrc_rva, _rsrc_size = struct.unpack_from("<II", data, dirs + 2 * 8)
+    if rsrc_rva == 0:
+        raise ValueError(f"{source}: no resources")
+    sections = []
+    for i in range(n_sections):
+        off = opt + opt_size + i * 40
+        vsize, vaddr, raw_size, raw_ptr = struct.unpack_from("<IIII", data, off + 8)
+        sections.append((vaddr, max(vsize, raw_size), raw_ptr))
+
+    def rva_to_off(rva):
+        for vaddr, size, raw_ptr in sections:
+            if vaddr <= rva < vaddr + size:
+                return raw_ptr + (rva - vaddr)
+        raise ValueError(f"{source}: a resource outside the file's sections")
+
+    base = rva_to_off(rsrc_rva)
+    found = {}  # (type, id) -> bytes, in directory order
+
+    def walk(off, path):
+        named, ids = struct.unpack_from("<HH", data, base + off + 12)
+        for i in range(named + ids):
+            name, doff = struct.unpack_from("<II", data, base + off + 16 + i * 8)
+            if doff & 0x80000000:
+                walk(doff & 0x7FFFFFFF, path + [name & 0x7FFFFFFF if name & 0x80000000 else name])
+            else:
+                rva, size, _cp, _res = struct.unpack_from("<IIII", data, base + doff)
+                start = rva_to_off(rva)
+                found[tuple(path[:2])] = data[start:start + size]
+
+    walk(0, [])
+    return found
+
+
+def pe_group(data, source, group_type, image_type, index=None, ident=None):
+    """An .ico (group 14, images 3) or .cur (group 12, images 1) assembled from
+    the group at `index` in directory order, or with resource id `ident`."""
+    resources = _pe_resources(data, source)
+    groups = [(rid, blob) for (rtype, rid), blob in resources.items() if rtype == group_type]
+    if ident is not None:
+        chosen = [blob for rid, blob in groups if rid == ident]
+        if not chosen:
+            raise ValueError(f"{source}: no resource group {ident}")
+        group = chosen[0]
+    else:
+        if index >= len(groups):
+            raise ValueError(f"{source}: only {len(groups)} resource groups, no index {index}")
+        group = groups[index][1]
+    reserved, kind, count = struct.unpack_from("<HHH", group, 0)
+    if reserved != 0 or kind not in (1, 2) or count == 0 or len(group) < 6 + count * 14:
+        raise ValueError(f"{source}: a malformed icon/cursor group")
+    out = bytearray(struct.pack("<HHH", 0, kind, count))
+    images = []
+    offset = 6 + count * 16
+    for i in range(count):
+        entry = group[6 + i * 14:6 + (i + 1) * 14]
+        size, image_id = struct.unpack_from("<IH", entry, 8)
+        image = resources.get((image_type, image_id))
+        if image is None or len(image) != size:
+            raise ValueError(f"{source}: a group image is missing or the wrong size")
+        if kind == 2:
+            # A cursor image resource starts with its hotspot (two u16s) before
+            # the bitmap; in a .cur file the hotspot lives in the directory
+            # entry instead and the image is the bitmap alone -- the file
+            # Windows assembles. The group's height byte is not the cursor's
+            # height either; the bitmap header's (doubled, XOR+AND) is.
+            if len(image) < 4 + 40:
+                raise ValueError(f"{source}: a cursor image too small for its hotspot")
+            hot_x, hot_y = struct.unpack_from("<HH", image, 0)
+            bmp_height, = struct.unpack_from("<i", image, 4 + 8)
+            height = abs(bmp_height) // 2
+            head = bytes((entry[0], height if height < 256 else 0, entry[2], 0))
+            out += head + struct.pack("<HHII", hot_x, hot_y, size - 4, offset)
+            image = image[4:]
+        else:
+            out += entry[:12] + struct.pack("<I", offset)
+        images.append(image)
+        offset += len(image)
+    for image in images:
+        out += image
+    return bytes(out)
+
+
+# --- Reading one asset from the medium ---------------------------------------------
+
+class Medium:
+    """The ISO, read-only, with its cabinets cached: a cabinet folder shared by
+    many wanted members (98's) is decompressed once, as far as needed."""
+
+    def __init__(self, path):
+        self.iso = Iso(path)
+        self._cabinets = {}
+        self._plain = {}
+
+    def cabinet(self, path):
+        if path not in self._cabinets:
+            self._cabinets[path] = Cabinet(self.iso.read(path), path)
+        return self._cabinets[path]
+
+    def plain(self, source):
+        """A file's original bytes from its stored form on the medium: a cabinet
+        member, a single-file cabinet, SZDD, KWAJ, or stored plain."""
+        if source in self._plain:
+            return self._plain[source]
+        if "!" in source:
+            cab_path, member = source.split("!", 1)
+            if cab_path not in self.iso.files:
+                raise ValueError(f"{source}: {cab_path} is not on this ISO")
+            out = self.cabinet(cab_path).member(member)
+        else:
+            if source not in self.iso.files:
+                raise ValueError(f"{source} is not on this ISO")
+            stored = self.iso.read(source)
+            if stored[:4] == b"MSCF":
+                out = Cabinet(stored, source).only_member()
+            elif stored[:4] == b"SZDD":
+                out = szdd(stored)
+            elif stored[:4] == b"KWAJ":
+                out = cabinet_external(stored, source)
+            else:
+                out = stored  # stored plain: the bytes are already the asset's
+        self._plain[source] = out
+        return out
+
+    def asset(self, source):
+        if source.startswith("pe:"):
+            path, _, what = source[3:].rpartition("#")
+            kind, _, number = what.partition(":")
+            data = self.plain(path)
+            if kind == "icon-index":
+                return pe_group(data, path, 14, 3, index=int(number))
+            if kind == "icon-id":
+                return pe_group(data, path, 14, 3, ident=int(number))
+            if kind == "cursor-id":
+                return pe_group(data, path, 12, 1, ident=int(number))
+            raise ValueError(f"{source}: not a resource this reads")
+        return self.plain(source)
+
+    def describe(self, source):
+        """For --list: where the asset is, its container form, and whether this
+        machine can decompress it."""
+        path = source[3:].split("#")[0] if source.startswith("pe:") else source
+        if "!" in path:
+            cab_path, member = path.split("!", 1)
+            if cab_path not in self.iso.files:
+                return "MISSING from this ISO"
+            cab = self.cabinet(cab_path)
+            found = cab.members.get(member.lower())
+            if found is None:
+                return f"MISSING member of {cab_path}"
+            _size, _offset, folder = found
+            if folder >= len(cab.folders):
+                return "continues into another cabinet (not stitched)"
+            form = cab.form(folder)
+        else:
+            if path not in self.iso.files:
+                return "MISSING from this ISO"
+            stored = self.iso.read(path)
+            if stored[:4] == b"MSCF":
+                cab = Cabinet(stored, path)
+                form = cab.form(0) if cab.folders else "cabinet"
+            elif stored[:4] in (b"SZDD", b"KWAJ"):
+                form = stored[:4].decode()
+            else:
+                form = "plain"
+        if form in ("Quantum", "KWAJ") and external_tool(form) is None:
+            need = "expand.exe on Windows" if form == "KWAJ" else "expand.exe, cabextract or 7-Zip"
+            return f"{form} (needs {need}; not on this machine)"
+        return form
 
 
 # --- Vista/7: the WIM, through a tool the machine has ----------------------------
@@ -389,7 +1088,8 @@ def main():
     ap.add_argument("--iso", required=True)
     ap.add_argument("--out", help="the pack root (the data folder's assets/)")
     ap.add_argument("--hashes", help="a sha256sum file the ISO must match (isos-sha256.txt)")
-    ap.add_argument("--list", action="store_true", help="list the era's expected files and whether the ISO holds them")
+    ap.add_argument("--list", action="store_true",
+                    help="list the era's expected files, their container form, and whether this machine can read them")
     args = ap.parse_args()
     expected = ERAS[args.era]
 
@@ -408,30 +1108,35 @@ def main():
             raise SystemExit("the ISO does not match its recorded hash; refusing to extract from it")
         print("ISO matches its recorded hash")
 
-    iso = Iso(args.iso)
+    medium = Medium(args.iso)
     if args.list:
         for name, (source, _pack) in sorted(expected.items()):
             if args.era in WIM_ERAS:
                 print(f"{name}: {source} (inside sources/install.wim; unverified without the medium)")
             else:
-                print(f"{name}: {source} {'present' if source.split('!')[0] in iso.files else 'MISSING'}")
+                print(f"{name}: {source} [{medium.describe(source)}]")
         print(f"ISO sha256 (after):  {sha256_file(args.iso)}")
         return
     if not args.out:
         raise SystemExit("--out is required to extract")
 
+    assets = {}
+    failed = []
     if args.era in WIM_ERAS:
         with tempfile.TemporaryDirectory(prefix="era-assets-") as tmp:
-            stored = wim_extract(iso, [s for s, _ in expected.values()], tmp)
-        assets = {name: stored[source] for name, (source, _p) in expected.items() if source in stored}
-    else:
-        assets = {}
+            stored = wim_extract(medium.iso, [s for s, _ in expected.values()], tmp)
         for name, (source, _pack) in expected.items():
-            stored_path = source.split("!", 1)[0]
-            if stored_path not in iso.files:
-                print(f"  ! {name}: {source} is not on this ISO; skipped")
-                continue
-            assets[name] = original_bytes(iso.read(stored_path), source)
+            if source in stored:
+                assets[name] = stored[source]
+            else:
+                failed.append(name)
+    else:
+        for name, (source, _pack) in expected.items():
+            try:
+                assets[name] = medium.asset(source)
+            except (ValueError, struct.error, zlib.error) as error:
+                print(f"  ! {name}: {error}")
+                failed.append(name)
     if not assets:
         raise SystemExit("nothing extracted")
 
@@ -443,13 +1148,13 @@ def main():
         f"@source-iso-sha256 = {before}",
     ]
     for name in sorted(assets):
-        _source, pack_path = expected[name]
+        source, pack_path = expected[name]
         dest = os.path.join(era_dir, pack_path)
         os.makedirs(os.path.dirname(dest), exist_ok=True)
         with open(dest, "wb") as f:
             f.write(assets[name])  # byte for byte the original file
         digest = hashlib.sha256(assets[name]).hexdigest()
-        lines += [f"{name} = {pack_path}", f"{name}.sha256 = {digest}"]
+        lines += [f"# {name} from {source}", f"{name} = {pack_path}", f"{name}.sha256 = {digest}"]
         print(f"  {name}: {pack_path} ({len(assets[name])} bytes, sha256 {digest})")
     with open(os.path.join(era_dir, "manifest.txt"), "w", encoding="utf-8", newline="\n") as f:
         f.write("\n".join(lines) + "\n")
@@ -459,6 +1164,9 @@ def main():
     if after != before:
         raise SystemExit("THE ISO CHANGED DURING EXTRACTION -- this must never happen")
     print(f"pack written to {era_dir} ({len(assets)} files); the ISO is intact")
+    if failed:
+        print(f"incomplete: {len(failed)} of {len(expected)} not extracted: {', '.join(sorted(failed))}")
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

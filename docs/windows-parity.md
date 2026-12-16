@@ -279,3 +279,26 @@ Solitaire, Chess Titans, Purble Place, Internet games vs local AI,
 Flip 3D decision, Vista/7 pack measurement once ISOs return,
 real-Windows proof of every host, login screens and portable
 Linux build/packages (queued lots).
+
+Amplification after lot 3 (2026-12-16): the extractor now reads
+the real containers — LZX in pure Python (XP, 98), MSZIP/stored/
+SZDD/plain inside, Quantum (95) and KWAJ (3.1) via a detected
+external tool with an honest message when absent — and was proven
+on the XP ISO (75 files) and 98 SE ISO (52 files) extracted to a
+scratch pack: ISO SHA-256 identical before/after and matching the
+recorded hash, every file hash-verified against the manifest, no
+asset committed. Pack wallpaper/navigation sound/cursors load
+where wired (hash verified, conversion in memory only); Luna
+geometry verified against the XP media's luna.msstyles and pinned
+by tests, classic geometry likewise; Vista/7 frames stay classic
+until their ISOs return. Login screens per era (`core/src/logon.rs`,
+`docs/logon-screens.md`): own welcome/lock curtain on Windows
+after the real logon/unlock, system lock for real password,
+never collecting a password; Linux greeter themes for SDDM and
+LightDM-webkit2 (expected, not yet run under a real greeter),
+GDM unsupported by design. Portable Linux build: zig cc targeting
+glibc 2.31, proven ceiling GLIBC_2.30, .deb and tarball generated
+and inspected, .rpm/PKGBUILD syntax-only; distro/environment
+matrix in platform/linux/README.md. Core tests: 1675 passed;
+Windows GNU cross-check clean. Still no release/tag/Archive
+until complete, per the rule above.

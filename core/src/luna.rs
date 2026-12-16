@@ -17,6 +17,20 @@
 //! which is held. The window host (`bevel_winkit::kit`) composes the picture (`paint`), hands the
 //! caption's clicks to the form at its classic caption (`classic_point`), and shapes the window
 //! (`CORNER`).
+//!
+//! Cross-checked against the owner's XP SP3 medium itself (2026-12-16, the
+//! era-pack work): luna.msstyles' BLUE bitmaps measure CaptionButton and
+//! CloseButton 21x168 (21-square, eight states), FrameCaption 66x58 (29 rows a
+//! state), FrameLeft/Right 5 wide, FrameBottom 10 tall, the glyphs 13 square;
+//! its NORMALBLUE text gives the caption sizing margins 28,35,9,17, the title
+//! shadow 10 24 131 (0A1883) one pixel down-right, and the dialog face
+//! 236 233 216 (ECE9D8). All agree with the constants below. One discrepancy is
+//! recorded, not acted on: the theme text's caption-button offsets (-25,5 for
+//! Close, stepping 24) sit one pixel right and, for a sizable window, one row
+//! up from the places measured on the Reference PC (Close at width-26, y 5
+//! fixed / width-27, y 6 sizable, stepping 23); the theme offset's reference
+//! point is ambiguous, so the measured places stand until a PC measurement
+//! says otherwise.
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -510,3 +524,34 @@ const TEXT_X_ICON: i32 = 22;
 const TEXT_X: i32 = 4;
 const TEXT_Y: i32 = 4;
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Luna's geometry as measured on the Reference PC and cross-checked on the
+    /// owner's XP medium (2026-12-16): caption heights, the 21-square buttons
+    /// stepping 23, the cut corners, the 19-row menu bar and its colours.
+    #[test]
+    fn luna_geometry_matches_the_measurements() {
+        assert_eq!(Kind::Fixed.caption_h(), 29);
+        assert_eq!(Kind::Sizable.caption_h(), 30);
+        assert_eq!(Kind::Maximized.caption_h(), 26);
+        assert_eq!(TALLER, 7);
+        assert_eq!(CAPTION, 26);
+        assert_eq!(CORNER, [5, 3, 2, 1, 1]);
+        assert_eq!(BUTTON, 21);
+        // Close, then Maximize, then Minimize, in a 400-wide fixed window.
+        assert_eq!(button_rect(Kind::Fixed, 400, 0), Rect::new(374, 5, 21, 21));
+        assert_eq!(button_rect(Kind::Fixed, 400, 1), Rect::new(351, 5, 21, 21));
+        assert_eq!(button_rect(Kind::Fixed, 400, 2), Rect::new(328, 5, 21, 21));
+        // A sizable window's frame is a pixel wider: buttons a pixel left/down.
+        assert_eq!(button_rect(Kind::Sizable, 400, 0), Rect::new(373, 6, 21, 21));
+        assert_eq!(button_rect(Kind::Maximized, 400, 0), Rect::new(377, 2, 21, 21));
+        assert_eq!(MENU_BAR_H, 19);
+        assert_eq!(MENU_FACE, 0xFFEC_E9D8);
+        assert_eq!(MENU_HOT, 0xFF31_6AC5);
+        assert_eq!(SHADOW, 0xFF0A_1883);
+        assert_eq!(TEXT_BEHIND, 0xFFD8_E4F8);
+    }
+}

@@ -80,12 +80,52 @@ fn file() -> Option<PathBuf> {
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
     // SAFETY: the process's own pseudo handle, always valid.
     let sid = sid_string(&unsafe { crate::install::user_sid_of(GetCurrentProcess()) }?)?;
+    file_for_sid(&sid)
+}
+
+/// The picture file Windows names for the account with this SID (read only).
+fn file_for_sid(sid: &str) -> Option<PathBuf> {
     let key = format!("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\AccountPicture\\Users\\{sid}");
     [96, 192, 208, 240, 424, 448, 1080, 64, 48, 40, 32]
         .iter()
         .find_map(|n| crate::quick_launch::reg_string(HKEY_LOCAL_MACHINE, &key, &format!("Image{n}")))
         .filter(|p| !p.is_empty())
         .map(PathBuf::from)
+}
+
+/// Another account's picture, for the logon screens' user list (lot 4): the
+/// account's SID by `LookupAccountNameW` (documented), then the same picture
+/// file Windows names for it, read only. `None` where the account or its
+/// picture cannot be read: the screens draw their neutral silhouette then.
+/// Read on the caller's thread: the file is one small square picture, and the
+/// list is built when a screen opens, not on a tick.
+pub fn for_user(name: &str) -> Option<Icon> {
+    use windows_sys::Win32::Security::{LookupAccountNameW, SID_NAME_USE};
+    let wide_name = crate::util::wide(name);
+    let mut sid = [0u8; 68];
+    let mut sid_len = sid.len() as u32;
+    let mut domain = [0u16; 256];
+    let mut domain_len = domain.len() as u32;
+    let mut kind = SID_NAME_USE::default();
+    // SAFETY: documented query with valid buffers and lengths.
+    let ok = unsafe {
+        LookupAccountNameW(
+            std::ptr::null(),
+            wide_name.as_ptr(),
+            sid.as_mut_ptr().cast(),
+            &mut sid_len,
+            domain.as_mut_ptr(),
+            &mut domain_len,
+            &mut kind,
+        )
+    };
+    if ok == 0 {
+        return None;
+    }
+    let path = file_for_sid(&sid_string(&sid[..sid_len as usize])?)?;
+    let bytes = crate::picture_file::load_file(&path).ok()?;
+    let picture = crate::picture_file::read_owned_within(std::borrow::Cow::Owned(bytes), 4096).ok()?;
+    Some(Icon { width: picture.width, height: picture.height, pixels: picture.pixels }.square(SIDE))
 }
 
 /// A SID's bytes as Windows writes it ("S-1-5-21-…-1001"): its revision, its authority (six

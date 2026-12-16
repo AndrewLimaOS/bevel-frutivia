@@ -1,17 +1,22 @@
-//! The mouse pointers a window asks for (`bevel_core::kit::Pointer`): Windows' own where
-//! today's Windows still has the shape (the I-beam, the hand, the two-sided arrow, the header
-//! control's divider pointer in comctl32), Windows 95 Explorer's split pointer made from its
-//! measured pixels. Each is made once per thread and kept (never destroyed: shared or for the
-//! program's life).
+//! The mouse pointers a window asks for (`bevel_core::kit::Pointer`): the era asset
+//! pack's own cursor where the person's pack holds one (their medium's .cur,
+//! fingerprint verified against its manifest before use, made in memory for our
+//! own windows only -- no system cursor is ever touched), else Windows' own where
+//! today's Windows still has the shape (the I-beam, the hand, the two-sided arrow,
+//! the header control's divider pointer in comctl32), and Windows 95 Explorer's
+//! split pointer made from its measured pixels. Each is made once per thread and
+//! kept (never destroyed: shared or for the program's life).
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ptr::null_mut;
 
+use bevel_core::era_assets::{self as pack, PackEra};
 use bevel_core::kit::{CursorPixel, Pointer, PointerArt, SPLIT95};
 use windows_sys::Win32::System::LibraryLoader::{LOAD_LIBRARY_AS_DATAFILE, LOAD_LIBRARY_AS_IMAGE_RESOURCE, LoadLibraryExW};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateCursor, GetSystemMetrics, HCURSOR, IDC_HAND, IDC_IBEAM, IDC_SIZEWE, IMAGE_CURSOR, LR_DEFAULTCOLOR, LoadCursorW,
+    CreateCursor, CreateIconFromResourceEx, GetSystemMetrics, HCURSOR, IDC_HAND, IDC_IBEAM, IDC_SIZEWE, IMAGE_CURSOR,
+    LR_DEFAULTCOLOR, LoadCursorW,
     LoadImageW, SM_CXCURSOR, SetCursor,
 };
 
@@ -23,6 +28,8 @@ const HEADER_DIVIDER: u16 = 106;
 
 thread_local! {
     static MADE: RefCell<HashMap<(Pointer, i32), HCURSOR>> = RefCell::new(HashMap::new());
+    /// The pack's cursors, by era and shape (null: the pack has none, asked once).
+    static PACK_MADE: RefCell<HashMap<(PackEra, Pointer), HCURSOR>> = RefCell::new(HashMap::new());
 }
 
 /// Shows `pointer`; false for the arrow (the window class's own is left to Windows).
@@ -33,6 +40,20 @@ pub fn show(pointer: Pointer) -> bool {
 /// Shows `pointer` for a window drawn at `quarters`/4 of 1x (a `Pointer::Square` follows the
 /// window's size; every other pointer is as big as Windows draws its own).
 pub fn show_at(pointer: Pointer, quarters: i32) -> bool {
+    show_at_era(pointer, quarters, None)
+}
+
+/// `show_at` for a window of `era`'s look: the era pack's cursor for the shape
+/// where the pack holds one (the arrow included -- the era's own arrow over our
+/// windows), else the neutral/system shape `show_at` shows.
+pub fn show_at_era(pointer: Pointer, quarters: i32, era: Option<PackEra>) -> bool {
+    if let Some(era) = era
+        && let Some(cursor) = pack_cursor(era, pointer)
+    {
+        // SAFETY: a cursor made above, for this window only.
+        unsafe { SetCursor(cursor) };
+        return true;
+    }
     if pointer == Pointer::Arrow {
         return false;
     }
@@ -50,6 +71,49 @@ pub fn show_at(pointer: Pointer, quarters: i32) -> bool {
     // SAFETY: a cursor made or loaded above.
     unsafe { SetCursor(cursor) };
     true
+}
+
+/// The pack cursor for `pointer` in `era`, made once and kept: the manifest
+/// names and pins the .cur, its SHA-256 is verified on the bytes, and the
+/// cursor is created in memory from those verified bytes. Animated (.ani)
+/// pack cursors are not wired here; the shapes asked for are the still ones.
+fn pack_cursor(era: PackEra, pointer: Pointer) -> Option<HCURSOR> {
+    let name = match pointer {
+        Pointer::Arrow => pack::CURSOR_NORMAL,
+        Pointer::Text => pack::CURSOR_TEXT,
+        Pointer::Hand => pack::CURSOR_LINK,
+        Pointer::SizeWE => pack::CURSOR_HORIZONTAL,
+        _ => return None,
+    };
+    if let Some(made) = PACK_MADE.with(|m| m.borrow().get(&(era, pointer)).copied()) {
+        return (!made.is_null()).then_some(made);
+    }
+    let made = make_pack_cursor(era, name).unwrap_or_else(null_mut);
+    PACK_MADE.with(|m| m.borrow_mut().insert((era, pointer), made));
+    (!made.is_null()).then_some(made)
+}
+
+fn make_pack_cursor(era: PackEra, name: &str) -> Option<HCURSOR> {
+    let dir = crate::log::data_dir().join("assets").join(era.dir());
+    let text = std::fs::read_to_string(dir.join("manifest.txt")).ok()?;
+    let (manifest, _warnings) = pack::parse_manifest(&text);
+    let (file, want) = (manifest.file(name)?, manifest.sha256(name)?);
+    let bytes = std::fs::read(dir.join(file)).ok()?;
+    if bytes.len() > 1024 * 1024 || bevel_core::package::sha256(&bytes) != want {
+        return None;
+    }
+    let side = 32 * factor();
+    let (resource, _hot) = pack::cursor_resource(&bytes, side)?;
+    // SAFETY: the verified cursor resource bits in memory, of the length given.
+    let cursor = unsafe {
+        CreateIconFromResourceEx(resource.as_ptr(), resource.len() as u32, 0, 0x0003_0000, side, side, LR_DEFAULTCOLOR)
+    };
+    if cursor.is_null() {
+        log_win32("CreateIconFromResourceEx (the era pack's cursor)");
+        None
+    } else {
+        Some(cursor)
+    }
 }
 
 /// How many times the measured pixels are drawn: as big as Windows draws its own pointers.

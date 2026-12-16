@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<!--
+  Bevel Frutivia — LightDM (webkit2 greeter) theme (lot 4, front B, 2026-12-16).
+
+  The XP / Vista / 7 logon dresses for the LightDM webkit2 greeter, drawn with
+  CSS gradients and shapes only: no Microsoft asset, no generic AI-made
+  picture. Set ERA below (or use the small era switcher at the bottom, which
+  only changes the dress).
+
+  Authentication is LightDM's, always: this theme uses the greeter's
+  documented JavaScript API (lightdm.authenticate / respond / start_session)
+  and the password typed here goes to LightDM and PAM and nowhere else.
+  Nothing is stored, logged or sent anywhere by this file. Installing the
+  theme is the user's own step (see ../../README.md); Bevel Frutivia never
+  writes to /usr itself.
+
+  Status: EXPECTED — written against the lightdm-webkit2-greeter documented
+  API; not yet run under a real LightDM in this lot. Open this file in a
+  browser to preview the dresses (sample users stand in when the greeter API
+  is absent, and no password is asked or taken in the preview).
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Bevel Frutivia</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; overflow: hidden; }
+  body {
+    font-family: "Segoe UI", "Liberation Sans", sans-serif;
+    color: #fff; user-select: none; cursor: default;
+  }
+  body.xp    { background: linear-gradient(#5a7edc, #245edb); font-family: "Franklin Gothic Medium", "Liberation Sans", sans-serif; }
+  body.vista { background: linear-gradient(#1d4e5e, #0a1e2a); }
+  body.win7  { background: linear-gradient(#2e6da8, #7fb2d9); }
+
+  /* XP's dark bands, orange rules and divider. */
+  .band { display: none; position: absolute; left: 0; width: 100%; height: 12.5%; background: #00309c; }
+  body.xp .band { display: block; }
+  #band-top { top: 0; border-bottom: 2px solid #e5974c; }
+  #band-bottom { bottom: 0; border-top: 2px solid #e5974c; }
+  #divider { display: none; position: absolute; left: 46%; top: 16%; height: 68%; width: 1px; background: rgba(255,255,255,.35); }
+  body.xp #divider { display: block; }
+  #welcome-word {
+    display: none; position: absolute; right: 56%; top: 50%; transform: translateY(-50%);
+    font-size: 64px; font-style: italic; text-shadow: 2px 2px 0 #0a2470;
+  }
+  body.xp #welcome-word { display: block; }
+
+  /* Vista/7 bokeh rings, soft shapes only. */
+  .ring { position: absolute; border: 2px solid rgba(255,255,255,.25); border-radius: 50%; }
+  body.xp .ring { display: none; }
+  body.vista .ring { border-color: rgba(127,196,181,.35); transform: rotate(-18deg) scaleX(1.6); }
+
+  #clock { position: absolute; top: 36px; left: 36px; }
+  body.xp #clock { display: none; }
+  #clock .time { font-size: 44px; text-shadow: 2px 2px 0 #10203a; }
+  #clock .date { font-size: 18px; color: #e4eef8; }
+
+  /* User tiles. XP: a column right of the divider. Vista/7: centred row. */
+  #users { position: absolute; display: flex; gap: 12px; }
+  body.xp #users { left: calc(46% + 54px); top: 50%; transform: translateY(-50%); flex-direction: column; }
+  body.vista #users, body.win7 #users {
+    left: 50%; top: 24%; transform: translateX(-50%); flex-direction: row; justify-content: center;
+  }
+  .user {
+    border: 1px solid transparent; border-radius: 10px; padding: 10px;
+    display: flex; align-items: center; gap: 16px; cursor: pointer;
+  }
+  body.vista .user, body.win7 .user { flex-direction: column; width: 240px; text-align: center; }
+  body.xp .user { width: 480px; }
+  .user.chosen { background: rgba(255,255,255,.22); border-color: #bfd2f2; }
+  .user:hover { background: rgba(255,255,255,.14); }
+  .picture {
+    position: relative; overflow: hidden; flex: none;
+    width: 128px; height: 128px;
+    background: linear-gradient(#8fb6d9, #4a6fa5);
+    border: 6px solid #dce9f5;
+  }
+  body.xp .picture { width: 84px; height: 84px; border: 2px solid #fff; }
+  .picture img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  .picture .head {
+    position: absolute; left: 30%; top: 18%; width: 40%; height: 40%;
+    border-radius: 50%; background: #e8eef4;
+  }
+  .picture .shoulders {
+    position: absolute; left: 14%; top: 62%; width: 72%; height: 38%;
+    border-radius: 50% 50% 0 0; background: #e8eef4;
+  }
+  .user .name { font-size: 30px; text-shadow: 2px 2px 0 #0a2470; }
+  body.xp .user .name { font-size: 28px; }
+  .user .detail { font-size: 16px; color: #d6e2f7; }
+
+  /* Password + sign in. The field LightDM's API expects: what is typed goes
+     to lightdm.respond() and nowhere else. */
+  #signin {
+    position: absolute; left: 50%; transform: translateX(-50%);
+    display: flex; flex-direction: column; align-items: center; gap: 10px;
+  }
+  body.xp #signin { top: 78%; }
+  body.vista #signin, body.win7 #signin { top: calc(24% + 330px); }
+  #password {
+    width: 320px; height: 40px; padding: 0 12px; font-size: 18px; color: #10203a;
+    background: #f2f6fb; border: 1px solid #9db3c8; border-radius: 8px; outline: none;
+  }
+  body.xp #password { border-radius: 4px; }
+  #password:focus { border-color: #7fb2d9; }
+  #message { min-height: 20px; font-size: 16px; color: #ffd2c4; text-shadow: 1px 1px 0 #10203a; }
+  button {
+    font: inherit; font-size: 17px; color: #fff; cursor: pointer;
+    border: 1px solid #cfe2f2; border-radius: 8px; padding: 8px 22px;
+    background: linear-gradient(#3d6fb4, #2a5290);
+  }
+  button:hover { background: linear-gradient(#5b8fd6, #2a5290); }
+  body.xp button { border-radius: 4px; }
+  #session { height: 32px; font-size: 15px; border-radius: 6px; }
+
+  #power { position: absolute; left: 36px; bottom: 36px; display: flex; gap: 14px; }
+  #power .off { background: linear-gradient(#c7503c, #9e3524); border-color: #f0b9ac; }
+  #power .off:hover { background: linear-gradient(#d96a55, #9e3524); }
+  #power .plain { background: rgba(255,255,255,.22); }
+  #power .plain:hover { background: rgba(255,255,255,.35); }
+
+  #look-name {
+    position: absolute; left: 50%; bottom: 30px; transform: translateX(-50%);
+    font-size: 17px; color: #e4eef8; text-shadow: 1px 1px 0 #10203a;
+  }
+  body.xp #look-name { display: none; }
+  #hint { display: none; position: absolute; right: 36px; bottom: 36px; color: #b9cbef; font-size: 16px; }
+  body.xp #hint { display: block; }
+
+  /* The era switcher: dress only, for preview and for choosing. */
+  #eras { position: absolute; right: 36px; top: 36px; display: flex; gap: 6px; opacity: .55; }
+  #eras:hover { opacity: 1; }
+  #eras button { font-size: 13px; padding: 4px 10px; background: rgba(255,255,255,.18); }
+  #eras button.on { background: rgba(255,255,255,.45); }
+</style>
+</head>
+<body class="win7">
+  <div class="band" id="band-top"></div>
+  <div class="band" id="band-bottom"></div>
+  <div id="divider"></div>
+  <div id="welcome-word">welcome</div>
+  <div class="ring" style="left:16%;top:26%;width:92px;height:92px"></div>
+  <div class="ring" style="left:80%;top:18%;width:68px;height:68px"></div>
+  <div class="ring" style="left:66%;top:62%;width:116px;height:116px"></div>
+  <div class="ring" style="left:23%;top:71%;width:56px;height:56px"></div>
+  <div class="ring" style="left:88%;top:78%;width:44px;height:44px"></div>
+
+  <div id="clock"><div class="time"></div><div class="date"></div></div>
+  <div id="users"></div>
+
+  <form id="signin">
+    <input id="password" type="password" placeholder="Password" autocomplete="off">
+    <div id="message"></div>
+    <button id="go" type="submit">Sign in</button>
+    <select id="session"></select>
+  </form>
+
+  <div id="power">
+    <button class="off" id="shutdown" type="button">Shut down</button>
+    <button class="plain" id="restart" type="button">Restart</button>
+    <button class="plain" id="suspend" type="button">Sleep</button>
+  </div>
+  <div id="look-name">Windows 7</div>
+  <div id="hint">After you log on, you can add or change accounts.</div>
+  <div id="eras">
+    <button type="button" data-era="xp">XP</button>
+    <button type="button" data-era="vista">Vista</button>
+    <button type="button" data-era="win7">7</button>
+  </div>
+
+<script>
+  "use strict";
+  /* Which era's dress at first: "xp", "vista" or "win7". */
+  var ERA = "win7";
+
+  var greeter = (typeof lightdm !== "undefined") ? lightdm : null;
+  /* Preview stand-ins, used only when the greeter API is absent (a browser):
+     no password is asked or taken then. */
+  var users = greeter ? greeter.users : [
+    { name: "andrew", display_name: "Andrew", image: "" },
+    { name: "guest", display_name: "Guest", image: "" }
+  ];
+  var sessions = greeter ? greeter.sessions : [{ key: "plasma", name: "Plasma" }];
+  var chosen = 0;
+  var authenticating = false;
+
+  function setEra(era) {
+    ERA = era;
+    document.body.className = era;
+    document.getElementById("look-name").textContent =
+      era === "vista" ? "Windows Vista" : "Windows 7";
+    document.getElementById("shutdown").textContent =
+      era === "xp" ? "Turn off computer" : "Shut down";
+    document.getElementById("go").textContent = era === "xp" ? "Log On" : "Sign in";
+    var buttons = document.querySelectorAll("#eras button");
+    for (var i = 0; i < buttons.length; i++)
+      buttons[i].className = buttons[i].dataset.era === era ? "on" : "";
+  }
+
+  function drawUsers() {
+    var box = document.getElementById("users");
+    box.innerHTML = "";
+    users.forEach(function (user, i) {
+      var tile = document.createElement("div");
+      tile.className = "user" + (i === chosen ? " chosen" : "");
+      var pic = document.createElement("div");
+      pic.className = "picture";
+      pic.innerHTML = '<div class="head"></div><div class="shoulders"></div>';
+      if (user.image) {
+        var img = document.createElement("img");
+        img.src = user.image;
+        img.onerror = function () { img.remove(); };
+        pic.appendChild(img);
+      }
+      var words = document.createElement("div");
+      var name = document.createElement("div");
+      name.className = "name";
+      name.textContent = user.display_name || user.name;
+      words.appendChild(name);
+      tile.appendChild(pic);
+      tile.appendChild(words);
+      tile.onclick = function () {
+        chosen = i;
+        drawUsers();
+        document.getElementById("password").focus();
+      };
+      box.appendChild(tile);
+    });
+  }
+
+  function drawSessions() {
+    var select = document.getElementById("session");
+    select.innerHTML = "";
+    sessions.forEach(function (session) {
+      var option = document.createElement("option");
+      option.value = session.key;
+      option.textContent = session.name;
+      if (greeter && session.key === greeter.default_session) option.selected = true;
+      select.appendChild(option);
+    });
+  }
+
+  function message(text) { document.getElementById("message").textContent = text || ""; }
+
+  /* The greeter's callbacks (documented API): LightDM asks, we answer with
+     what was typed, LightDM/PAM decide. */
+  window.show_prompt = function (text, type) {
+    if (type === "password") {
+      greeter.respond(document.getElementById("password").value);
+    }
+  };
+  window.show_message = function (text, type) { message(text); };
+  window.authentication_complete = function () {
+    authenticating = false;
+    if (greeter.is_authenticated) {
+      greeter.start_session(document.getElementById("session").value);
+    } else {
+      message("The user name or password is incorrect.");
+      document.getElementById("password").value = "";
+      document.getElementById("password").focus();
+    }
+  };
+  window.autologin_timer_expired = function () { /* LightDM proceeds itself. */ };
+
+  document.getElementById("signin").onsubmit = function (event) {
+    event.preventDefault();
+    if (!greeter) { message("Preview only: no greeter here, nothing was sent."); return; }
+    if (authenticating) greeter.cancel_authentication();
+    message("");
+    authenticating = true;
+    greeter.authenticate(users[chosen].name);
+  };
+
+  function power(id, can, action) {
+    var button = document.getElementById(id);
+    if (greeter && can === false) button.style.display = "none";
+    button.onclick = function () { if (greeter) action(); };
+  }
+  power("shutdown", greeter && greeter.can_shutdown, function () { greeter.shutdown(); });
+  power("restart", greeter && greeter.can_restart, function () { greeter.restart(); });
+  power("suspend", greeter && greeter.can_suspend, function () { greeter.suspend(); });
+
+  var eraButtons = document.querySelectorAll("#eras button");
+  for (var i = 0; i < eraButtons.length; i++)
+    eraButtons[i].onclick = function () { setEra(this.dataset.era); };
+
+  function tickClock() {
+    var now = new Date();
+    var pad = function (n) { return (n < 10 ? "0" : "") + n; };
+    document.querySelector("#clock .time").textContent = pad(now.getHours()) + ":" + pad(now.getMinutes());
+    document.querySelector("#clock .date").textContent =
+      now.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" });
+  }
+  setInterval(tickClock, 1000);
+  tickClock();
+  setEra(ERA);
+  drawUsers();
+  drawSessions();
+  document.getElementById("password").focus();
+</script>
+</body>
+</html>

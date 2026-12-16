@@ -325,15 +325,18 @@ fn activate(part: Part) {
         _ => {}
     }
 }
-/// Carries out an entry of the Vista style's power menu (its Start menu's arrow button). Lock and
-/// Switch User both lock the session at once (today's Windows signs another account in from its lock
-/// screen); Sleep is Stand by, at once. Restart and Shut Down open the Shut Down window with that
-/// choice chosen, and Log Off the look's Log Off question, as Bevel95's other looks ask (2026-12-09:
-/// never a restart, a shut down or a log off from one click; Vista itself did them at once).
+/// Carries out an entry of the Vista style's power menu (its Start menu's arrow button). Lock
+/// shows our lock curtain and Switch User our user list first (lot 4; the system's real
+/// lock/sign-in is one labelled button or one chosen account away, and `logon = windows`
+/// goes straight to Windows' own); Sleep is Stand by, at once. Restart and Shut Down open
+/// the Shut Down window with that choice chosen, and Log Off the look's Log Off question,
+/// as Bevel95's other looks ask (2026-12-09: never a restart, a shut down or a log off
+/// from one click; Vista itself did them at once).
 pub fn vista_power(choice: bevel_core::seven_start::VistaPower) {
     use bevel_core::seven_start::VistaPower;
     match choice {
-        VistaPower::SwitchUser | VistaPower::Lock => shut_down(ShutDownChoice::SwitchUser),
+        VistaPower::SwitchUser => shut_down(ShutDownChoice::SwitchUser),
+        VistaPower::Lock => lock(),
         VistaPower::Sleep => shut_down(ShutDownChoice::StandBy),
         VistaPower::LogOff => open(DialogKind::LogOff),
         VistaPower::Restart => open_choosing(DialogKind::ShutDown, Some(ShutDownChoice::Restart)),
@@ -341,9 +344,19 @@ pub fn vista_power(choice: bevel_core::seven_start::VistaPower) {
     }
 }
 
-/// Locks the session (Vista's lock button): Windows' own lock screen.
+/// Locks the session (Vista's and 7's lock buttons): our lock curtain in the
+/// look's dress first (lot 4 — a click lifts it, its labelled button hands over
+/// to Windows' real lock), or Windows' own lock at once where `logon = windows`
+/// or the look has no screen of ours.
 pub fn lock() {
-    shut_down(ShutDownChoice::SwitchUser);
+    if !crate::logon::show_lock() {
+        // SAFETY: plain Win32 call, the same Win+L makes.
+        unsafe {
+            if windows_sys::Win32::System::Shutdown::LockWorkStation() == 0 {
+                log_win32("LockWorkStation (lock)");
+            }
+        }
+    }
 }
 
 /// Shuts down, restarts, logs off or sleeps. (Windows' own shutdown.exe does the first two,
@@ -374,21 +387,35 @@ fn shut_down(choice: ShutDownChoice) {
     match choice {
         ShutDownChoice::ShutDown => shutdown("/s /t 0"),
         ShutDownChoice::Restart | ShutDownChoice::RestartDos => shutdown("/r /t 0"),
-        // SAFETY: plain Win32 calls.
-        ShutDownChoice::LogOff => unsafe {
-            if ExitWindowsEx(EWX_LOGOFF, SHTDN_REASON_FLAG_PLANNED) == 0 {
-                log_win32("ExitWindowsEx(log off)");
+        // The look's logging-off screen first (lot 4), then the real logoff from
+        // its timer; at once where `logon = windows`.
+        ShutDownChoice::LogOff => {
+            if !crate::logon::begin_logoff() {
+                // SAFETY: plain Win32 call.
+                unsafe {
+                    if ExitWindowsEx(EWX_LOGOFF, SHTDN_REASON_FLAG_PLANNED) == 0 {
+                        log_win32("ExitWindowsEx(log off)");
+                    }
+                }
             }
-        },
-        // XP's Switch User: today's Windows locks the session and shows its lock screen, from which
-        // another account signs in, the person's programs left running, as XP's Switch User left
-        // them (Windows' own Switch user ends at the same sign-in screen).
-        // SAFETY: plain Win32 call.
-        ShutDownChoice::SwitchUser => unsafe {
-            if windows_sys::Win32::System::Shutdown::LockWorkStation() == 0 {
-                log_win32("LockWorkStation (switch user)");
+        }
+        // Switch User (XP's Log Off dialog, Vista's power menu): our user list
+        // first (lot 4); choosing another account hands over to Windows' own
+        // sign-in, which asks their password and switches, the person's programs
+        // left running, as XP's Switch User left them. Where `logon = windows`,
+        // today's Windows locks the session and shows its lock screen at once,
+        // from which another account signs in (Windows' own Switch user ends at
+        // the same sign-in screen).
+        ShutDownChoice::SwitchUser => {
+            if !crate::logon::show_choose_user() {
+                // SAFETY: plain Win32 call.
+                unsafe {
+                    if windows_sys::Win32::System::Shutdown::LockWorkStation() == 0 {
+                        log_win32("LockWorkStation (switch user)");
+                    }
+                }
             }
-        },
+        }
         // SAFETY: plain Win32 call.
         ShutDownChoice::StandBy => unsafe {
             enable_shutdown_privilege();
