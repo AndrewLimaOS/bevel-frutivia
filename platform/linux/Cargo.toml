@@ -1,0 +1,14 @@
+[package]
+name = "bevel-linux"
+description = "Bevel Frutivia on Linux: the classic taskbar from bevel-core, generic Linux flavor (prototype)"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# The same rule as the core: as few outside dependencies as possible. `png` is already in the
+# workspace lockfile (the core's tests use it) and only writes the prototype's pictures; the
+# X11 window talks to libX11 directly (src/x11.rs), so no windowing crate is pulled in.
+[dependencies]
+bevel-core = { path = "../../core" }
+png = "=0.18.1"

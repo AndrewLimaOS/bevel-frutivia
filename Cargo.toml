@@ -3,10 +3,11 @@
 #   core/              platform-independent drawing and layout (no unsafe, no Windows types)
 #   platform/winkit/   the Windows side every program shares (fonts, the window host, menus, log)
 #   platform/win/      the bar (bevel95.exe)
+#   platform/linux/    the bar on Linux (bevel-linux; Bevel Frutivia, generic Linux flavor)
 #   programs/*/        the other programs, one exe each
 [workspace]
 resolver = "3"
-members = ["art", "core", "platform/winkit", "platform/win", "programs/minefield", "programs/help", "programs/solitaire", "programs/hearts", "programs/calculator", "programs/folders", "programs/explorer-web", "programs/paint", "programs/notepad", "programs/mail", "programs/taskbar-restore", "programs/progman"]
+members = ["art", "core", "platform/winkit", "platform/win", "platform/linux", "programs/minefield", "programs/help", "programs/solitaire", "programs/hearts", "programs/calculator", "programs/folders", "programs/explorer-web", "programs/paint", "programs/notepad", "programs/mail", "programs/taskbar-restore", "programs/progman"]
 
 [workspace.package]
 version = "0.2.0"
