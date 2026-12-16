@@ -13,13 +13,19 @@
 //! the zone of 290; 2000: the text, two of 22, the zone of 151), the logo turning while a page loads
 //! (`tick`), the title "<page title> - Microsoft Internet Explorer" and the menus (`menus`).
 //!
-//! Left out of this pass (survey part 9): Search, Favorites, History, Channels, Fullscreen, Mail,
-//! Print and Edit on the toolbar, the lists beside Back and Forward and below the address, the Links
-//! band's buttons, the Explorer Bars.
+//! Favorites and the Links band's list work (`favorites`, `menus`: Add to Favorites, the
+//! favorites in the menu flat, the Links band opening its folder's pages as a list), and the
+//! program keeps a history of visits (`history`). Left out still (survey part 9): Search,
+//! Channels, Fullscreen, Mail, Print and Edit on the toolbar, the lists beside Back and
+//! Forward and below the address, the Links band's own buttons in the band (it stays collapsed
+//! and opens the list), Organize Favorites' window, and the Explorer Bars (History's among
+//! them: the visits are kept, their bar is not painted yet).
 
 pub mod art;
 pub mod context;
 pub mod error;
+pub mod favorites;
+pub mod history;
 pub mod menus;
 pub mod nav;
 pub mod remembered;
@@ -97,6 +103,9 @@ pub struct BrowserWindow {
     by_keyboard: bool,
     pub field: Field,
     nav: Nav,
+    /// The favorites as the menu and the Links band show them (the program's copy, handed in
+    /// when the window opens and after an Add: `favorites`).
+    pub favorites: favorites::Favorites,
     pub status_bar: bool,
     /// The logo's frame now (0: at rest).
     logo: usize,
@@ -140,6 +149,7 @@ impl BrowserWindow {
             by_keyboard: false,
             field: Field::default(),
             nav: Nav::default(),
+            favorites: favorites::Favorites::default(),
             status_bar: true,
             logo: 0,
             note: None,
@@ -384,7 +394,13 @@ impl BrowserWindow {
     }
 
     fn menu_state(&self) -> MenuState {
-        MenuState { status_bar: self.status_bar, classic_scroll_bars: self.classic, can_back: self.nav.can_back, can_forward: self.nav.can_forward }
+        MenuState {
+            status_bar: self.status_bar,
+            classic_scroll_bars: self.classic,
+            can_back: self.nav.can_back,
+            can_forward: self.nav.can_forward,
+            can_add_favorite: !self.nav.at_home() && favorites::usable_url(&self.nav.source),
+        }
     }
 
     /// The right-click menu for `target` (`context`), as this window's look shows it.
@@ -402,7 +418,7 @@ impl BrowserWindow {
     }
 
     pub fn menu(&self, title: usize) -> (Era, Menu) {
-        let mut m = menus::menu(self.era, title, self.menu_state());
+        let mut m = menus::menu(self.era, title, self.menu_state(), &self.favorites);
         m.show_keys = self.era != Era::Win2000 || self.by_keyboard;
         m.dotted_disabled_keys = false;
         (self.era, m)
@@ -429,7 +445,7 @@ impl BrowserWindow {
     }
 
     pub fn command_at(&self, title: usize, row: usize) -> Option<Command> {
-        menus::command_at(self.era, title, row)
+        menus::command_at(self.era, title, row, &self.favorites)
     }
 
     /// Whether a toolbar button can be used now.

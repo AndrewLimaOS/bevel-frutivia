@@ -2,11 +2,12 @@
 //! can go anywhere, whether a page is loading (the logo turns, the status bar says what is
 //! happening and its progress part fills), and the address of the start page.
 //!
-//! The web engine keeps the history itself; this follows what it reports (`starting`,
+//! The web engine keeps its own history; this follows what it reports (`starting`,
 //! `content_loading`, `source_changed`, `title_changed`, `history_changed`, `completed`,
-//! `status_text`), the same way for every engine and in the tests. Nothing of it is ever written
-//! anywhere: the browser keeps no history file of its own in this pass, and the log never sees an
-//! address or a title (decisions.md, "Milestone 1 decisions": no text from outside Bevel95).
+//! `status_text`), the same way for every engine and in the tests. Nothing here writes
+//! anything: the program keeps the visits in Bevel95's own history file (`history`, only when
+//! it calls `record`), and the log never sees an address or a title (decisions.md,
+//! "Milestone 1 decisions": no text from outside Bevel95).
 
 /// The address the start page shows under (Internet Explorer's own name for the home page).
 pub const HOME_ADDRESS: &str = "about:home";

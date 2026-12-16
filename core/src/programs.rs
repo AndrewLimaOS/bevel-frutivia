@@ -203,16 +203,25 @@ pub fn picture_under_xp(file: &str, n: i32) -> Option<Icon> {
 /// at all"): under XP's style Windows Explorer and the three included classic programs, Calculator,
 /// Minesweeper and Solitaire, in XP's own places (All Programs > Accessories > Calculator, All
 /// Programs > Games > Minesweeper, Solitaire; Windows Explorer under Accessories) and, since their XP
-/// versions (2026-12-03), Notepad under Accessories, and Paint there since 2026-12-04; Outlook
-/// Express and Internet Explorer wait for theirs. Under 7's style only Windows
-/// Explorer. `None`: left out under that style.
+/// versions (2026-12-03), Notepad under Accessories, and Paint there since 2026-12-04. Bevel
+/// Frutivia (2026-12-16) lists the rest of what each later Windows shipped, in that Windows'
+/// places, even where the program's own window is still an earlier look (PROVISIONAL, tracked in
+/// `docs/windows-parity.md`): XP had Hearts, Internet Explorer 6 and Outlook Express 6; Vista and
+/// 7 had Minesweeper, Solitaire, Calculator, Notepad and Paint (Vista also Hearts; 7 dropped it).
+/// `None`: left out under that style.
 pub fn later_place(style: crate::theme::BarStyle, file: &str) -> Option<&'static [&'static str]> {
     use crate::theme::BarStyle;
     match (style, file) {
-        (BarStyle::Classic, _) => None,
+        (BarStyle::Classic | BarStyle::Win31, _) => None,
         (_, "folders.exe") => Some(&[ACCESSORIES]),
-        (BarStyle::Xp, "calculator.exe" | "notepad.exe" | "paint.exe") => Some(&[ACCESSORIES]),
-        (BarStyle::Xp, "minefield.exe" | "solitaire.exe") => Some(&["Games"]),
+        (BarStyle::Xp | BarStyle::Vista | BarStyle::Seven, "calculator.exe" | "notepad.exe" | "paint.exe") => {
+            Some(&[ACCESSORIES])
+        }
+        (BarStyle::Xp | BarStyle::Vista | BarStyle::Seven, "minefield.exe" | "solitaire.exe") => Some(&["Games"]),
+        // Hearts shipped in XP and Vista, not in 7.
+        (BarStyle::Xp | BarStyle::Vista, "hearts.exe") => Some(&["Games"]),
+        // Internet Explorer and Outlook Express stood at the top of XP's All Programs.
+        (BarStyle::Xp, "explorer-web.exe" | "mail.exe") => Some(&[]),
         _ => None,
     }
 }
@@ -835,13 +844,20 @@ mod tests {
             folder.items.iter().map(|i| i.name.clone()).collect()
         };
         assert_eq!(names(&xp, &[ACCESSORIES]), ["Calculator", "Notepad", "Paint", "Windows Explorer"]);
-        assert_eq!(names(&xp, &["Games"]), vec!["Minesweeper".to_string(), "Solitaire".to_string()]);
-        assert!(xp.items.is_empty(), "nothing at the top: {:?}", xp.items.iter().map(|i| &i.name).collect::<Vec<_>>());
-        for file in ["mail.exe", "explorer-web.exe"] {
-            assert_eq!(later_place(BarStyle::Xp, file), None, "{file}");
-        }
-        assert_eq!(later_place(BarStyle::Seven, "notepad.exe"), None, "under 7 Notepad stays out");
-        assert_eq!(later_place(BarStyle::Seven, "paint.exe"), None, "under 7 Paint stays out");
+        assert_eq!(
+            names(&xp, &["Games"]),
+            vec!["Hearts".to_string(), "Minesweeper".to_string(), "Solitaire".to_string()]
+        );
+        // Internet Explorer and Outlook Express stand at the top of XP's All Programs.
+        let mut top: Vec<String> = xp.items.iter().map(|i| i.name.clone()).collect();
+        top.sort();
+        assert_eq!(top, ["Internet Explorer", "Outlook Express"]);
+        // Vista and 7 list the classic programs they shipped (Hearts only in Vista).
+        assert_eq!(later_place(BarStyle::Seven, "notepad.exe"), Some(&[ACCESSORIES][..]));
+        assert_eq!(later_place(BarStyle::Seven, "paint.exe"), Some(&[ACCESSORIES][..]));
+        assert_eq!(later_place(BarStyle::Seven, "minefield.exe"), Some(&["Games"][..]));
+        assert_eq!(later_place(BarStyle::Vista, "hearts.exe"), Some(&["Games"][..]));
+        assert_eq!(later_place(BarStyle::Seven, "hearts.exe"), None, "7 dropped Hearts");
         let found = crate::find::programs(&xp);
         for (typed, name) in [("calc", "Calculator"), ("mine", "Minesweeper"), ("sol", "Solitaire"), ("notepad", "Notepad"), ("paint", "Paint")] {
             let hits = crate::find::find(&found, typed);
@@ -849,8 +865,9 @@ mod tests {
         }
         let mut seven = Folder::default();
         add_own_programs_later(&mut seven, BarStyle::Seven, |p| Some(p.file.to_string()));
-        assert_eq!(names(&seven, &[ACCESSORIES]), vec!["Windows Explorer".to_string()]);
-        assert!(seven.folders.iter().all(|sub| sub.name != "Games"));
+        seven.sort();
+        assert_eq!(names(&seven, &[ACCESSORIES]), ["Calculator", "Notepad", "Paint", "Windows Explorer"]);
+        assert_eq!(names(&seven, &["Games"]), vec!["Minesweeper".to_string(), "Solitaire".to_string()]);
         assert_eq!(later_place(BarStyle::Classic, "calculator.exe"), None);
     }
 

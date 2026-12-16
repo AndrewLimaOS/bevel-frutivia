@@ -1,0 +1,215 @@
+# Windows parity — what each era has, what is missing
+
+Bevel Frutivia's generic Windows flavor aims at the attributes of the
+Windows it imitates — shell, window behavior, Control Panel, Internet
+Explorer, games and accessories — **without modifying a single system
+file**, the original Bevel95 proposal. Everything is drawn over the
+host Windows, or is our own program; settings that must change go
+through documented APIs or open the host's own settings pages.
+
+Status key: **done** = exists and works · **partial** = exists with
+named gaps · **missing** = not built yet. Effort: S = days, M = 1–3
+weeks, L = month+ / high risk. Audited 2026-12-16 against the code.
+
+> Structural fact that conditions everything: only three eras are real
+> in the core (`Era::{Win95, Win98, Win2000}`). XP, Vista and 7 are bar
+> styles (`BarStyle::{Xp, Vista, Seven}`) over the 2000 look, so most
+> own programs still draw a 95/98/2000 window under them. Vista is
+> Basic only (no Aero glass); 7 has switchable Aero. Fidelity of the
+> generic flavors also still depends on the generic art pack, which is
+> not GPL — recreating that art is the hidden cost of XP/Vista/7.
+
+## Shell
+
+| Feature | 3.1 | 95 | 98 | 2000 | XP | Vista | 7 |
+|---|---|---|---|---|---|---|---|
+| Taskbar | — (by design) | done | done | done | done (Luna) | done (Basic) | done (Basic+Aero) |
+| Start menu | Program Manager | done | done | done | done, 2 columns | done, 2 columns | done, 2 columns |
+| Own desktop | done | done | done | done | done | **missing** | **missing** |
+| Tray (third-party icons) | — | done | done | done | done | done | done + overflow |
+| Quick Launch / pinned | — | partial | done | done | done | done | pinned |
+| Start search | — | — | — | — | — | partial | done |
+| Show desktop | — | partial | done | done | done | done | done + Peek |
+| Aero Peek / previews | — | — | — | — | — | missing | done (Aero) |
+| Jump Lists | — | — | — | — | — | missing | done (Aero) |
+| Gadgets / Sidebar | — | — | — | — | — | **missing** | **missing** |
+| Classic Alt-Tab / Flip 3D | Task List | missing | missing | missing | missing | missing | missing |
+
+Known limits: bar only on the bottom edge of the primary monitor;
+no calendar flyout on Vista/7; the 7 overflow rule is our own, not
+read from the host.
+
+## Window behavior of applications
+
+Only Bevel95's own windows wear the era's frame today (classic
+95/98/2000, Luna under XP, Aero/Basic glass on 7 property sheets).
+Third-party windows are never touched: no subclassing, no injected
+hooks, no overlay frame. That is deliberate — an overlay frame or a
+global hook would be fragile (mixed DPI, UWP captions, fullscreen),
+would trip antivirus, and would break the no-system-modification
+rule. Third-party apps keep the host Windows frame next to our bar;
+this is documented, not hidden.
+
+Reachable without injection, in order: classic Alt-Tab (95–XP) and
+Flip 3D (Vista/7) over the existing keyboard hook and DWM thumbnails
+(M / M–L); own desktop for Vista/7 reusing the classic desktop code
+(M); Sidebar with own gadgets — clock, calendar, CPU/RAM (M). Snap
+imitation and third-party frames: not planned (L, fragile).
+
+## Control Panel
+
+Historically there was no own Control Panel window: "Control Panel"
+opened the host's. Own faithful applets existed for Add/Remove
+Programs (95/98/2000), Display Properties (95/98/2000, XP Desktop
+tab), Date/Time (95–2000) and Taskbar Properties; the 7 search
+already routed 38 applets to the host's real pages
+(`control /name Microsoft.*`, `ms-settings:`).
+
+**This lot (2026-12-16)** adds the missing home for all of it:
+`programs/control-panel` with the catalog and window in
+`core/src/control_panel.rs` — classic icon grid, XP categories,
+Vista/7 list — every applet of every era either opening our own
+screen where one exists or the host's real settings page, never
+writing system files. Remaining applet screens to paint faithfully,
+in value order: Mouse, Keyboard, Sounds, Accessibility (apply via
+documented per-user APIs), System and Fonts (read-only first),
+Add/Remove under XP/7 over the existing `appwiz`. User Accounts,
+Printers and friends stay as links to the host, like BitLocker and
+elevation already are: passwords never pass through this program.
+
+## Internet Explorer
+
+WebView2 (the host's real engine) inside our own frame: IE 4.01 in
+the 98 look, IE 5.01 in the 2000 look, the 98 one provisionally
+under 95 (the real 95 had IE 3) and now also listed under XP.
+Address bar with search, Back/Forward/Stop/Refresh/Home, classic
+scroll bars, IE5-style error pages, own start page.
+
+**This lot** adds what the first pass left out: Favorites (folders,
+add/organize model, working default links), History (grouped by
+day, searchable) and the Links band list — all in our own data
+files, logic in `core/src/web/{favorites,history}.rs`, testable
+headless. Still missing: IE 3 (95, M), IE 6 skin (XP, M), tabs and
+the Aero frame for IE 7/8 (Vista/7, L), dropdown lists beside
+Back/Forward and the address box, Find/Print/Save via engine
+commands (S/M each), Explorer Bars, fullscreen.
+
+## Games
+
+Done and complete in the classic eras: Minesweeper (levels, custom,
+best times), Solitaire/Klondike (draw 1/3, scoring, Vegas, victory
+cascade), Hearts (three AIs, passing, shoot the moon). Presence:
+XP now lists Hearts too; Vista/7 list Minesweeper and Solitaire
+again (**this lot**, windows still in an earlier look, provisional).
+
+Missing, in value order: FreeCell (95→7, M — **logic landed in this
+lot**, `core/src/freecell.rs`, window/host next), Spider Solitaire
+(XP→7, M), Vista/7 statistics on the existing three (S/M), Mahjong
+Titans (M/L, art is the cost), InkBall (M/L), 3D Pinball Space Cadet
+(Plus! 95 / NT4 / ME / 2000 / XP; L for full fidelity — physics
+engine and minimal playable table land in this lot, never the
+original binary/assets), Chess Titans (L), Purble Place (L). Internet
+Games depended on dead Microsoft servers; local-AI versions only if
+ever (M each, low priority).
+
+## Accessories
+
+Done: Paint (98, XP edition; saves BMP only), Notepad (95/98/2000/
+XP), Calculator (Standard + Scientific, per-era engines), Outlook
+Express look over a play mailbox (no real mail), Help viewers
+(WinHelp + HTML Help for our own books), Explorer/folders (95–XP,
+the most mature program; Recycle Bin of our own).
+
+Missing, in value order: Character Map (S), Sticky Notes (7, S/M),
+Snipping Tool (Vista/7, M), Photo Viewer (Vista/7, M), Sound
+Recorder (M), Magnifier (M), On-Screen Keyboard (M), WordPad
+(M basic / L faithful), Media Player with classic skin (M/L),
+classic Command Prompt embedding a real console (L). Registry
+Editor only ever read-only. Disk Cleanup real-but-careful (M);
+Defragmenter at most an honest visualization. Movie Maker last;
+DVD Maker skipped.
+
+## Screen savers
+
+None existed. **This lot** recreates the classics in the core
+(`core/src/screensaver.rs`, deterministic animation painted into the
+framebuffer, own code, no Microsoft assets): Starfield and Flying
+Windows (95), 3D Maze (95/98), Mystify (95→7), Beziers (98/2000),
+Pipes (95→XP), 3D Text (2000/XP), Ribbons and Bubbles (Vista/7),
+Aurora (Vista), Photos slideshow. The Windows host (fullscreen own
+window, preview and per-saver settings in Display / Screen Saver,
+password and return-to-logon only through Windows' own mechanisms)
+is the next step; registering as the user's screen saver is
+optional, off by default and documented — system `.scr` files are
+never replaced.
+
+## The win7games pack
+
+win7games.com bundles the Windows 7 games — Solitaire, Spider
+Solitaire, Minesweeper, FreeCell, Hearts, Chess Titans, Mahjong
+Titans, Purble Place, Internet Spades/Checkers/Backgammon — plus
+Classic Paint. We never download or embed those Microsoft binaries
+or assets. Instead: (a) recreate the games natively in the core in
+the 7 style with testable logic and own/recreated art — FreeCell's
+engine lands in this lot, Spider/Chess/Mahjong/Purble and the 7
+skins of Solitaire/Minesweeper/Hearts are queued by impact, Internet
+games become local games against AI since the original servers are
+dead; (b) optionally detect a win7games install the user already
+made and offer launching those executables from the menu, installing
+nothing for them (`core/src/win7games.rs` catalog + detection);
+(c) Classic Paint is covered by our recreated classic Paint.
+
+## The rest of win7games.com
+
+The same site (studied 2026-12-16; sections #calc, #wordpad,
+#notepad, #sticky, #taskmgr, #msconfig, #aurora, #mspaint) offers
+eight non-game downloads, all genuine Microsoft files installed
+beside the system: Classic Calculator (pre-UWP), WordPad (removed
+from Windows 11), Old Classic Notepad (Windows 10 22H2), Classic
+Sticky Notes (pre-Universal), Classic Task Manager in Windows 10
+and Windows 7 styles (the 7 one with classic MSConfig), Classic
+MSConfig with its Startup tab, the Vista Aurora screen saver, and
+Classic Paint (Windows 10 build 14393). No gadgets, themes or
+wallpapers there. It is a good map of what users go looking for;
+the rule is the same — never download or embed those binaries,
+recreate natively or detect a user's own install.
+
+Where we stand: Calculator Standard+Scientific exists, Programmer
+mode and unit conversion land in this lot
+(`core/src/programmer_calc.rs`); classic Notepad exists (95–XP);
+Sticky Notes, Task Manager (7 and 10 styles, reading real
+processes through Windows APIs in the host) and MSConfig (Startup
+tab writing only the user's own startup entries, with confirmation)
+land as core models in this lot (`core/src/sticky_notes.rs`,
+`core/src/task_manager.rs`, `core/src/msconfig.rs`); WordPad lands
+as an RTF document model (`core/src/wordpad.rs`); Aurora is in the
+screen savers above; Classic Paint is our recreated Paint. Windows
+for these models are the next step.
+
+## This lot (2026-12-16)
+
+1. Control Panel window + full applet catalog per era
+   (`core/src/control_panel.rs`, `programs/control-panel`).
+2. IE Favorites + History + Links with working default links
+   (`core/src/web/favorites.rs`, `core/src/web/history.rs`).
+3. FreeCell rules engine, numbered deals, supermove, undo
+   (`core/src/freecell.rs`).
+4. Later styles list what their Windows shipped: Hearts and IE/OE
+   under XP; Minesweeper, Solitaire, Calculator, Notepad, Paint
+   under Vista/7 (`core/src/programs.rs::later_place`).
+5. Screen savers recreated in the core (`core/src/screensaver.rs`).
+6. win7games catalog + detection of a user's own install
+   (`core/src/win7games.rs`); native recreation queued above.
+7. Classic-apps models: Sticky Notes, Task Manager (7/10),
+   MSConfig, WordPad RTF, Calculator Programmer + unit conversion.
+8. 3D Pinball Space Cadet recreated: physics engine (gravity,
+   collisions, flippers, plunger, bumpers, tilt, missions state
+   machine) and a minimal playable table (`core/src/pinball.rs`);
+   full table art, ramps and sound are the fidelity steps after.
+
+Proof is core tests on Linux plus cross-checks where the toolchain
+allows; the Win32 hosts still need a real Windows run — see the
+manual checklist in the commit/PR description. Next lots, in order:
+FreeCell window + host, classic Alt-Tab, Vista/7 own desktop,
+IE 6 skin, applet screens (Mouse/Keyboard/Sounds/Accessibility),
+Sidebar gadgets, Character Map + Sticky Notes, Spider.

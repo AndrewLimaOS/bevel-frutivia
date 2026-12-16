@@ -2,13 +2,17 @@
 //! Favorites, Help (Windows 98) and IE 5.01's File, Edit, View, Favorites, Tools, Help (Windows
 //! 2000), their entries read off the Reference PCs' captures (`<era>-truecolor-ie-menu-*`).
 //!
-//! What works in this first pass is enabled: File > Close, View > Status Bar, Stop and Refresh,
-//! 98's Go > Back, Forward and Home Page. Everything else shows grayed, the submenus too (2000's
+//! What works is enabled: File > Close, View > Status Bar, Stop and Refresh, 98's Go > Back,
+//! Forward and Home Page, and Favorites > Add to Favorites with the favorites themselves below
+//! it (`favorites`: the person's own, in their order; a folder's pages follow its name, flat,
+//! because the menu bar's tracking opens no submenu yet: the folders as submenus, and Organize
+//! Favorites' window, wait for that). Everything else shows grayed, the submenus too (2000's
 //! View > Go To with them; Back, Forward and Home are on the toolbar and the keys). Left out
-//! altogether: 98's File menu's list of open windows and the Favorites menu's folders.
+//! altogether: 98's File menu's list of open windows.
 //! PROVISIONAL: a few access keys the captures did not show clearly (2000's menus were opened from
 //! the keyboard and show theirs; 98's Edit > Page shows none).
 
+use super::favorites::Favorites;
 use crate::paint::{Mark, Menu, MenuEntry};
 use crate::theme::Era;
 
@@ -24,6 +28,10 @@ pub enum Command {
     Home,
     /// Bevel95's own View > Classic Scroll Bars (`web::scroll`): on unless switched off.
     ClassicScrollBars,
+    /// Favorites > Add to Favorites: the page shown joins the favorites (`favorites`).
+    AddFavorite,
+    /// A favorite in the Favorites menu, by its place in `Favorites::flat`.
+    Favorite(usize),
 }
 
 /// One entry: a line, a submenu (grayed in this pass), or an entry and what it does (`None`:
@@ -109,7 +117,7 @@ const GO_98: &[Row] = &[
 ];
 
 const FAVORITES_98: &[Row] = &[
-    Item("&Add to Favorites...", None),
+    Item("&Add to Favorites...", Some(AddFavorite)),
     Item("&Organize Favorites...", None),
     Line,
     Item("&Manage Subscriptions...", None),
@@ -172,7 +180,7 @@ const VIEW_2000: &[Row] = &[
     Item("Classic Scroll &Bars", Some(ClassicScrollBars)),
 ];
 
-const FAVORITES_2000: &[Row] = &[Item("&Add to Favorites...", None), Item("&Organize Favorites...", None)];
+const FAVORITES_2000: &[Row] = &[Item("&Add to Favorites...", Some(AddFavorite)), Item("&Organize Favorites...", None)];
 
 const TOOLS_2000: &[Row] = &[
     Sub("&Mail and News"),
@@ -204,12 +212,33 @@ fn rows(era: Era, title: usize) -> &'static [Row] {
     all.get(title).copied().unwrap_or(&[])
 }
 
-/// What entry `row` of menu `title` does (`None`: a line, a submenu, a grayed entry).
-pub fn command_at(era: Era, title: usize, row: usize) -> Option<Command> {
-    match rows(era, title).get(row)? {
+/// Which menu is Favorites (98's Go comes before it; 2000 has no Go).
+fn favorites_title(era: Era) -> usize {
+    if era == Era::Win2000 { 3 } else { 4 }
+}
+
+/// The most favorites the menu lists (the rest wait for Organize Favorites' window; a menu of
+/// a thousand lines helps no one).
+pub const MENU_FAVORITES_MOST: usize = 64;
+
+/// What entry `row` of menu `title` does (`None`: a line, a submenu, a grayed entry). The
+/// Favorites menu's own entries come after its fixed ones and a line (`menu`).
+pub fn command_at(era: Era, title: usize, row: usize, favorites: &Favorites) -> Option<Command> {
+    let fixed = rows(era, title);
+    if title == favorites_title(era) && row > fixed.len() {
+        let place = row - fixed.len() - 1;
+        return (place < favorites.count().min(MENU_FAVORITES_MOST)).then_some(Favorite(place));
+    }
+    match fixed.get(row)? {
         Item(_, command) => *command,
         _ => None,
     }
+}
+
+/// A favorite's title as a menu label: its `&`s are its own, not access keys (`paint` reads
+/// `&&` as a plain `&`).
+fn label(text: &str) -> String {
+    text.replace('&', "&&")
 }
 
 /// What the menus need to know of the window to show their entries right.
@@ -219,19 +248,23 @@ pub struct MenuState {
     pub classic_scroll_bars: bool,
     pub can_back: bool,
     pub can_forward: bool,
+    /// The page shown is one a favorite may hold (a web address or a file, not the start page).
+    pub can_add_favorite: bool,
 }
 
 fn usable(command: Command, s: MenuState) -> bool {
     match command {
         Back => s.can_back,
         Forward => s.can_forward,
+        AddFavorite => s.can_add_favorite,
         _ => true,
     }
 }
 
-/// Menu `title` as it shows now.
-pub fn menu(era: Era, title: usize, s: MenuState) -> Menu {
-    let entries = rows(era, title)
+/// Menu `title` as it shows now, the Favorites menu with the favorites themselves below its
+/// fixed entries (`command_at` reads the same places).
+pub fn menu(era: Era, title: usize, s: MenuState, favorites: &Favorites) -> Menu {
+    let mut entries: Vec<MenuEntry> = rows(era, title)
         .iter()
         .map(|row| match *row {
             Line => MenuEntry::separator(),
@@ -247,7 +280,29 @@ pub fn menu(era: Era, title: usize, s: MenuState) -> Menu {
             }
         })
         .collect();
+    if title == favorites_title(era) && !favorites.is_empty() {
+        entries.push(MenuEntry::separator());
+        // Flat for now (the module's words): a folder's pages carry its name before theirs.
+        for flat in favorites.flat().iter().take(MENU_FAVORITES_MOST) {
+            let text = match flat.folder {
+                Some(folder) => format!("{}\\{}", label(folder), label(&flat.favorite.title)),
+                None => label(&flat.favorite.title),
+            };
+            entries.push(MenuEntry::item(&text, None));
+        }
+    }
     Menu::new(entries)
+}
+
+/// The Links band's list: the `Links` folder's pages, in their order, or "(Empty)" grayed
+/// while there are none, as Windows showed an empty list. Choosing entry `i` goes to
+/// `favorites.links()[i]`.
+pub fn links_menu(favorites: &Favorites) -> Menu {
+    let links = favorites.links();
+    if links.is_empty() {
+        return Menu::new(vec![MenuEntry { disabled: true, ..MenuEntry::item("(Empty)", None) }]);
+    }
+    Menu::new(links.iter().map(|favorite| MenuEntry::item(&label(&favorite.title), None)).collect())
 }
 
 #[cfg(test)]
@@ -256,24 +311,65 @@ mod tests {
 
     #[test]
     fn only_what_works_is_enabled() {
-        let s = MenuState { status_bar: true, classic_scroll_bars: true, can_back: false, can_forward: true };
-        let go = menu(Era::Win98, 3, s);
+        let s = MenuState { status_bar: true, classic_scroll_bars: true, can_back: false, can_forward: true, can_add_favorite: true };
+        let none = Favorites::default();
+        let go = menu(Era::Win98, 3, s, &none);
         assert!(go.entries[0].disabled, "Back with nowhere to go");
         assert!(!go.entries[1].disabled, "Forward");
         assert!(!go.entries[4].disabled, "Home Page");
         assert!(go.entries[2].disabled, "Up One Level");
-        assert_eq!(command_at(Era::Win98, 3, 4), Some(Home));
-        let view = menu(Era::Win2000, 2, s);
+        assert_eq!(command_at(Era::Win98, 3, 4, &none), Some(Home));
+        let view = menu(Era::Win2000, 2, s, &none);
         assert_eq!(view.entries[1].mark, Some(Mark::Check), "Status Bar ticked");
         assert!(view.entries[0].disabled, "Toolbars' submenu grayed in this pass");
-        assert_eq!(command_at(Era::Win2000, 2, 5), Some(Stop));
-        assert_eq!(command_at(Era::Win2000, 0, 14), Some(Close));
-        assert_eq!(command_at(Era::Win98, 0, 12), Some(Close));
+        assert_eq!(command_at(Era::Win2000, 2, 5, &none), Some(Stop));
+        assert_eq!(command_at(Era::Win2000, 0, 14, &none), Some(Close));
+        assert_eq!(command_at(Era::Win98, 0, 12, &none), Some(Close));
         assert_eq!(titles(Era::Win2000)[4], "&Tools");
-        assert_eq!(command_at(Era::Win98, 9, 0), None, "no such menu");
+        assert_eq!(command_at(Era::Win98, 9, 0, &none), None, "no such menu");
         // Bevel95's own entry at the end of View, ticked while on.
-        let view = menu(Era::Win98, 2, s);
+        let view = menu(Era::Win98, 2, s, &none);
         assert_eq!(view.entries.last().map(|e| (e.label.as_str(), e.mark)), Some(("Classic Scroll &Bars", Some(Mark::Check))));
-        assert_eq!(command_at(Era::Win2000, 2, 14), Some(ClassicScrollBars));
+        assert_eq!(command_at(Era::Win2000, 2, 14, &none), Some(ClassicScrollBars));
+    }
+    #[test]
+    fn the_favorites_menu_lists_the_favorites_and_the_links_band_its_pages() {
+        let mut favorites = Favorites::defaults();
+        favorites.add("Fish & Chips", "https://example.com/");
+        let s = MenuState { can_add_favorite: true, ..MenuState::default() };
+        for (era, title, fixed) in [(Era::Win98, 4, 5), (Era::Win2000, 3, 2)] {
+            let menu = menu(era, title, s, &favorites);
+            assert!(!menu.entries[0].disabled, "Add to Favorites on a page that may be one");
+            assert!(menu.entries[1].disabled, "Organize Favorites waits for its window");
+            assert_eq!(command_at(era, title, 0, &favorites), Some(AddFavorite));
+            // A line, then the favorites in their order, a folder's carrying its name.
+            assert_eq!(menu.entries.len(), fixed + 1 + favorites.count());
+            let labels: Vec<&str> = menu.entries[fixed + 1..].iter().map(|e| e.label.as_str()).collect();
+            assert_eq!(labels[0], "Microsoft");
+            assert_eq!(labels[4], "Fish && Chips", "its & is its own, not an access key");
+            assert_eq!(labels[5], "Links\\Microsoft");
+            assert_eq!(command_at(era, title, fixed, &favorites), None, "the line");
+            assert_eq!(command_at(era, title, fixed + 1, &favorites), Some(Favorite(0)));
+            assert_eq!(
+                command_at(era, title, menu.entries.len() - 1, &favorites),
+                Some(Favorite(favorites.count() - 1))
+            );
+            assert_eq!(command_at(era, title, menu.entries.len(), &favorites), None, "past the end");
+            assert!(menu.entries[fixed + 1..].iter().all(|e| !e.disabled));
+        }
+        // The start page (or no page) cannot be added: grayed.
+        let s = MenuState { can_add_favorite: false, ..MenuState::default() };
+        assert!(menu(Era::Win2000, 3, s, &favorites).entries[0].disabled);
+        // No favorites: no line and nothing below the fixed entries.
+        assert_eq!(menu(Era::Win2000, 3, s, &Favorites::default()).entries.len(), 2);
+        // The Links band's list, and its empty self.
+        let links = links_menu(&favorites);
+        assert_eq!(links.entries.len(), favorites.links().len());
+        assert_eq!(links.entries[0].label, "Microsoft");
+        assert!(links.entries.iter().all(|e| !e.disabled));
+        let empty = links_menu(&Favorites::default());
+        assert_eq!(empty.entries.len(), 1);
+        assert_eq!(empty.entries[0].label, "(Empty)");
+        assert!(empty.entries[0].disabled);
     }
 }
