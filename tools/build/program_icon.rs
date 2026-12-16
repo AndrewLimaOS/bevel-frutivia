@@ -62,6 +62,14 @@ fn description(program: &str) -> &'static str {
         "mail" => "Bevel95 mail reader",
         "progman" => "Bevel95 Program Manager",
         "control-panel" => "Bevel Frutivia Control Panel",
+        "screensaver" => "Bevel Frutivia Screen Saver",
+        "sticky-notes" => "Bevel Frutivia Sticky Notes",
+        "task-manager" => "Bevel Frutivia Task Manager",
+        "msconfig" => "Bevel Frutivia System Configuration",
+        "wordpad" => "Bevel Frutivia WordPad",
+        "freecell" => "Bevel Frutivia FreeCell",
+        "mahjong" => "Bevel Frutivia Mahjong Titans",
+        "pinball" => "Bevel Frutivia 3D Pinball",
         "restore-taskbar" => "Bevel95 Restore Windows taskbar",
         _ => panic!("no description for {program}"),
     }
@@ -105,6 +113,14 @@ fn main() {
             (bevel_core::win31::desktop::nearest_sixteen(&big.downscaled(16)), big)
         }
         "control-panel" => (bevel_core::control_panel::program_icon(16), bevel_core::control_panel::program_icon(32)),
+        "screensaver" => (bevel_core::display::saver::program_icon(16), bevel_core::display::saver::program_icon(32)),
+        "sticky-notes" => (bevel_core::sticky_notes::program_icon(16), bevel_core::sticky_notes::program_icon(32)),
+        "task-manager" => (bevel_core::task_manager::program_icon(16), bevel_core::task_manager::program_icon(32)),
+        "msconfig" => (bevel_core::msconfig::program_icon(16), bevel_core::msconfig::program_icon(32)),
+        "wordpad" => (bevel_core::wordpad::program_icon(16), bevel_core::wordpad::program_icon(32)),
+        "freecell" => (bevel_core::freecell::window::program_icon(16), bevel_core::freecell::window::program_icon(32)),
+        "mahjong" => (bevel_core::mahjong::window::program_icon(16), bevel_core::mahjong::window::program_icon(32)),
+        "pinball" => (bevel_core::pinball::window::program_icon(16), bevel_core::pinball::window::program_icon(32)),
         _ => panic!("no executable icon for {program}"),
     };
 

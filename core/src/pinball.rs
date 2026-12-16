@@ -4,9 +4,9 @@
 //! This is an original recreation inspired by the classic Space Cadet table.
 //! No Microsoft/Maxis binary, code, art, sound or table data is downloaded,
 //! embedded or copied: the geometry, physics constants, mission ladder and
-//! painting below were written for Bevel Frutivia. Art by code and recreated
-//! sounds are future fronts; [`Game::step`] returns [`Event`]s so a host can
-//! attach its own sound/UI without the core knowing about either.
+//! painting below were written for Bevel Frutivia. [`Game::step`] returns
+//! [`Event`]s; the window that plays it, with its own synthesized sounds, is
+//! [`window`] at the end of this file.
 //!
 //! Coordinates (documented for the future UI): table space is normalized,
 //! `x` in `0.0..=1.0` left to right, `y` in `0.0..=1.6` top to bottom
@@ -16,9 +16,7 @@
 //! lane is `0.88..0.96`. [`Game::paint`] maps this space into any pixel
 //! buffer, preserving aspect ratio.
 //!
-//! Integration: the coordinator registers `pub mod pinball;` in `lib.rs`;
-//! this file deliberately depends on nothing else in the crate so it can be
-//! tested on its own (`rustc --edition 2024 --test core/src/pinball.rs`).
+//! The physics above [`window`] depends on nothing else in the crate.
 //!
 //! Honest limits versus the original: the table is a schematic 2D layout,
 //! not the original 3D-rendered playfield; there is one rail ramp instead of
@@ -1540,5 +1538,1079 @@ mod tests {
             detect_installed_pinball(&[r"E:/backup/Space Cadet Pinball/pinball.exe"])
                 .expect("folder match");
         assert_eq!(folder_only.strength, PinballMatch::Folder);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The window: 3D Pinball as a program of the classic looks. It steps the
+// physics on the host's clock, paints the table with `Game::paint` and
+// overlays the score, rank and mission. Held keys (flippers, plunger) are
+// told to it by the host each tick (`set_held`): the shared window host
+// reports key presses, not releases, so the Windows host polls the keys
+// itself, as the bar already does elsewhere. Sounds are our own soft
+// synthesized tones. The host is `programs/pinball`.
+// ---------------------------------------------------------------------------
+
+pub mod window {
+    use super::{Event as GameEvent, Game, Input, Nudge, Phase};
+    use crate::fb::{Framebuffer, Icon, Rect};
+    use crate::kit::{self, Button, Effect, Form, Key, Mods, Press};
+    use crate::paint::{Mark, Menu, MenuEntry};
+    use crate::text::Fonts;
+    use crate::theme::{Era, Theme, rgb};
+    use crate::window::{self, ButtonLook, Frame, TitleButton, TitleLook};
+
+    pub const TITLE: &str = "3D Pinball: Space Cadet";
+    pub const MENUS: [&str; 2] = ["&Game", "&Help"];
+
+    /// The table at 300×480 (its 1:1.6 shape), status line under it.
+    const BOARD: Rect = Rect::new(window::FRAME, window::CLIENT_Y_WITH_MENU, 300, 480);
+    const STATUS_H: i32 = 18;
+    pub const SIZE: (i32, i32) = (BOARD.w + 2 * window::FRAME, BOARD.bottom() + STATUS_H + window::FRAME);
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Command {
+        NewGame,
+        Pause,
+        HighScores,
+        Sound,
+        Exit,
+        HelpTopics,
+        About,
+    }
+
+    impl Command {
+        fn label(self) -> &'static str {
+            match self {
+                Self::NewGame => "&New Game\tF2",
+                Self::Pause => "&Pause\tP",
+                Self::HighScores => "&High Scores...",
+                Self::Sound => "&Sound",
+                Self::Exit => "E&xit",
+                Self::HelpTopics => "&Help Topics\tF1",
+                Self::About => "&About 3D Pinball",
+            }
+        }
+    }
+
+    const GAME_MENU: &[Option<Command>] = &[
+        Some(Command::NewGame),
+        Some(Command::Pause),
+        None,
+        Some(Command::HighScores),
+        Some(Command::Sound),
+        None,
+        Some(Command::Exit),
+    ];
+    const HELP_MENU: &[Option<Command>] = &[Some(Command::HelpTopics), None, Some(Command::About)];
+
+    fn entries(menu: usize) -> &'static [Option<Command>] {
+        match menu {
+            0 => GAME_MENU,
+            1 => HELP_MENU,
+            _ => &[],
+        }
+    }
+
+    pub fn command_at(menu: usize, row: usize) -> Option<Command> {
+        entries(menu).get(row).copied().flatten()
+    }
+
+    /// Short, soft synthesized tones of our own; the host plays them.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Cue {
+        Launch,
+        Bumper,
+        Slingshot,
+        Target,
+        Mission,
+        Drain,
+        Tilt,
+        GameOver,
+    }
+
+    impl Cue {
+        pub fn wave(self) -> &'static [u8] {
+            static LAUNCH: [u8; 44 + 4410] = melody(&[(392, 60), (587, 60), (880, 80)]);
+            static BUMPER: [u8; 44 + 1323] = melody(&[(988, 60)]);
+            static SLINGSHOT: [u8; 44 + 1323] = melody(&[(740, 60)]);
+            static TARGET: [u8; 44 + 1764] = melody(&[(1175, 80)]);
+            static MISSION: [u8; 44 + 6615] = melody(&[(659, 80), (784, 80), (988, 140)]);
+            static DRAIN: [u8; 44 + 6615] = melody(&[(587, 90), (440, 90), (330, 120)]);
+            static TILT: [u8; 44 + 4410] = melody(&[(220, 100), (220, 100)]);
+            static GAME_OVER: [u8; 44 + 11025] = melody(&[(523, 120), (440, 120), (349, 120), (262, 140)]);
+            match self {
+                Self::Launch => &LAUNCH,
+                Self::Bumper => &BUMPER,
+                Self::Slingshot => &SLINGSHOT,
+                Self::Target => &TARGET,
+                Self::Mission => &MISSION,
+                Self::Drain => &DRAIN,
+                Self::Tilt => &TILT,
+                Self::GameOver => &GAME_OVER,
+            }
+        }
+    }
+
+    /// A RIFF/WAVE of triangle tones at 22,050 Hz, 8-bit mono, low amplitude
+    /// with a short fade on each note so nothing clicks.
+    const fn melody<const N: usize>(notes: &[(u32, u32)]) -> [u8; N] {
+        let mut bytes = [128u8; N];
+        let rate = 22_050u32;
+        let fields: &[&[u8]] = &[
+            b"RIFF",
+            &(N as u32 - 8).to_le_bytes(),
+            b"WAVEfmt ",
+            &16u32.to_le_bytes(),
+            &1u16.to_le_bytes(),
+            &1u16.to_le_bytes(),
+            &rate.to_le_bytes(),
+            &rate.to_le_bytes(),
+            &1u16.to_le_bytes(),
+            &8u16.to_le_bytes(),
+            b"data",
+            &((N - 44) as u32).to_le_bytes(),
+        ];
+        let mut at = 0;
+        let mut i = 0;
+        while i < fields.len() {
+            let mut j = 0;
+            while j < fields[i].len() {
+                bytes[at] = fields[i][j];
+                at += 1;
+                j += 1;
+            }
+            i += 1;
+        }
+        let mut sample = 0usize;
+        let mut n = 0;
+        while n < notes.len() {
+            let (freq, ms) = notes[n];
+            let count = (rate * ms / 1000) as usize;
+            let mut s = 0;
+            while s < count && 44 + sample < N {
+                let phase = (s as u32 * freq * 1000 / rate) % 1000;
+                let tri = if phase < 500 { phase as i32 * 2 - 500 } else { 1500 - phase as i32 * 2 };
+                let edge = if s < count - s { s } else { count - s };
+                let fade = if edge * 40 / count > 40 { 40 } else { edge * 40 / count } as i32;
+                bytes[44 + sample] = (128 + tri * fade / 500) as u8;
+                sample += 1;
+                s += 1;
+            }
+            n += 1;
+        }
+        bytes
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Event {
+        Cue(Cue),
+        SettingsChanged,
+    }
+
+    /// What the program remembers between runs.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct Statistics {
+        pub high_score: u64,
+        pub games_played: u32,
+    }
+
+    impl Statistics {
+        pub fn to_text(&self) -> String {
+            format!(
+                "# 3D Pinball high scores.\r\nhigh_score = {}\r\ngames_played = {}\r\n",
+                self.high_score, self.games_played
+            )
+        }
+        pub fn parse(text: &str) -> Self {
+            let mut stats = Self::default();
+            for line in text.lines() {
+                let Some((key, value)) = line.split_once('=') else { continue };
+                match (key.trim(), value.trim()) {
+                    ("high_score", v) => stats.high_score = v.parse().unwrap_or(stats.high_score),
+                    ("games_played", v) => stats.games_played = v.parse().unwrap_or(stats.games_played),
+                    _ => {}
+                }
+            }
+            stats
+        }
+    }
+
+    /// The program's own picture: the ball over the flippers on the table.
+    pub fn program_icon(size: i32) -> Icon {
+        let mut fb = Framebuffer::new(32, 32, 0);
+        fb.fill(Rect::new(1, 1, 30, 30), rgb(0x101e3c));
+        fb.frame(Rect::new(1, 1, 30, 30), rgb(0xc0c8d8), rgb(0xc0c8d8));
+        disc(&mut fb, 16, 10, 5, rgb(0x808080));
+        disc(&mut fb, 16, 10, 4, rgb(0xffffff));
+        // The flippers.
+        for i in 0..9 {
+            fb.fill(Rect::new(5 + i, 24 - i / 2, 3, 3), rgb(0xffc040));
+            fb.fill(Rect::new(24 - i, 24 - i / 2, 3, 3), rgb(0xffc040));
+        }
+        disc(&mut fb, 8, 7, 3, rgb(0x40c8ff));
+        disc(&mut fb, 24, 7, 3, rgb(0x40c8ff));
+        let icon = Icon { width: 32, height: 32, pixels: fb.pixels };
+        if size == 32 {
+            icon
+        } else if size < 32 {
+            icon.downscaled(size.max(1))
+        } else {
+            let pixels =
+                (0..size * size)
+                    .map(|i| icon.pixels[((i / size) * 32 / size * 32 + (i % size) * 32 / size) as usize])
+                    .collect();
+            Icon { width: size, height: size, pixels }
+        }
+    }
+
+    fn disc(fb: &mut Framebuffer, cx: i32, cy: i32, r: i32, color: u32) {
+        for y in cy - r..=cy + r {
+            for x in cx - r..=cx + r {
+                if (x - cx) * (x - cx) + (y - cy) * (y - cy) <= r * r {
+                    fb.set(x, y, color);
+                }
+            }
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Part {
+        Icon,
+        Minimize,
+        Maximize,
+        Close,
+        Menu(usize),
+        Board,
+        TitleMenu,
+        KeyMenu,
+        Ask(Command),
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Overlay {
+        Help,
+        About,
+        HighScores,
+        GameOver,
+    }
+
+    #[derive(Clone, Debug, Default)]
+    struct MenuBar {
+        titles: Vec<Rect>,
+        hot: Option<usize>,
+        chosen: Option<usize>,
+        open: bool,
+        keyboard: bool,
+        keys: bool,
+    }
+
+    enum MenuAction {
+        Handled,
+        Open(usize),
+        Run(Command),
+        SystemMenu,
+    }
+
+    impl MenuBar {
+        fn layout(&mut self, fonts: &Fonts) {
+            self.titles = window::menu_bar_layout(fonts, &MENUS);
+        }
+        fn title_rect(&self, menu: usize) -> Option<Rect> {
+            self.titles.get(menu).copied()
+        }
+        fn hit(&self, x: i32, y: i32) -> Option<usize> {
+            self.titles.iter().position(|r| r.contains(x, y))
+        }
+        fn looks(&self) -> [TitleLook; 2] {
+            std::array::from_fn(|i| match (self.chosen, self.hot) {
+                (Some(chosen), _) if chosen == i => TitleLook::Chosen,
+                (None, Some(hot)) if hot == i => TitleLook::Hot,
+                _ => TitleLook::Plain,
+            })
+        }
+        fn show_keys(&self, era: Era) -> bool {
+            era != Era::Win2000 || self.keys
+        }
+        fn leave(&mut self) {
+            self.chosen = None;
+            self.open = false;
+            self.keyboard = false;
+            self.keys = false;
+        }
+        fn show_menu(&mut self, menu: Option<usize>) {
+            if let Some(i) = menu {
+                self.chosen = Some(i);
+                self.open = true;
+            } else {
+                self.leave();
+            }
+        }
+        fn back_to_bar(&mut self, menu: usize) {
+            self.chosen = Some(menu);
+            self.open = false;
+            self.keyboard = true;
+            self.keys = true;
+        }
+        fn reached_by_keyboard(&mut self, keyboard: bool) {
+            self.keyboard = keyboard;
+            self.keys |= keyboard;
+        }
+        fn hover(&mut self, x: i32, y: i32, era: Era) -> bool {
+            let hot = self.hit(x, y);
+            std::mem::replace(&mut self.hot, hot) != hot && era == Era::Win2000
+        }
+        fn pointer_left(&mut self, era: Era) -> bool {
+            self.hot.take().is_some() && era == Era::Win2000
+        }
+        fn menu_key(&mut self) {
+            if self.chosen.is_some() {
+                self.leave();
+            } else {
+                self.back_to_bar(0);
+            }
+        }
+        fn open_by_keyboard(&mut self, menu: usize) -> MenuAction {
+            self.reached_by_keyboard(true);
+            MenuAction::Open(menu)
+        }
+        fn access(&mut self, ch: char) -> Option<MenuAction> {
+            match ch.to_ascii_lowercase() {
+                'g' => Some(self.open_by_keyboard(0)),
+                'h' => Some(self.open_by_keyboard(1)),
+                ' ' => Some(MenuAction::SystemMenu),
+                _ => None,
+            }
+        }
+        fn typed(&mut self, ch: char) -> Option<MenuAction> {
+            if self.chosen.is_some() && !self.open && ch.is_ascii_alphabetic() { self.access(ch) } else { None }
+        }
+        fn key(&mut self, key: Key, mods: Mods) -> Option<MenuAction> {
+            if self.open {
+                return Some(MenuAction::Handled);
+            }
+            if let Some(i) = self.chosen {
+                match key {
+                    Key::Left | Key::Right => self.chosen = Some((i + 1) % MENUS.len()),
+                    Key::Up | Key::Down | Key::Enter => return Some(self.open_by_keyboard(i)),
+                    Key::Modifier => {}
+                    Key::Other(vk) if (u16::from(b'A')..=u16::from(b'Z')).contains(&vk) => {}
+                    _ => self.leave(),
+                }
+                return Some(MenuAction::Handled);
+            }
+            if key != Key::Modifier {
+                self.keys = false;
+            }
+            match (key, mods.ctrl, mods.shift) {
+                (Key::Other(0x70), false, false) => Some(MenuAction::Run(Command::HelpTopics)),
+                (Key::Other(0x71), false, false) => Some(MenuAction::Run(Command::NewGame)),
+                _ => None,
+            }
+        }
+    }
+
+    pub struct PinballWindow {
+        pub era: Era,
+        pub game: Game,
+        pub stats: Statistics,
+        pub sound: bool,
+        pub paused: bool,
+        menus: MenuBar,
+        active: bool,
+        pressed: Option<Part>,
+        held: (bool, bool, bool),
+        mouse_side: Option<bool>,
+        charge: f32,
+        nudge: Nudge,
+        started: bool,
+        recorded: bool,
+        message: Option<(String, u32)>,
+        overlay: Option<Overlay>,
+        table_pixels: Vec<u32>,
+        events: Vec<Event>,
+        icon: Icon,
+    }
+
+    impl PinballWindow {
+        pub fn new(era: Era, stats: Statistics, sound: bool) -> Self {
+            let mut window = Self {
+                era,
+                game: Game::new_cadet(),
+                stats,
+                sound,
+                paused: false,
+                menus: MenuBar::default(),
+                active: true,
+                pressed: None,
+                held: (false, false, false),
+                mouse_side: None,
+                charge: 0.0,
+                nudge: Nudge::None,
+                started: false,
+                recorded: false,
+                message: None,
+                overlay: None,
+                table_pixels: vec![0; (BOARD.w * BOARD.h) as usize],
+                events: Vec::new(),
+                icon: program_icon(16),
+            };
+            window.render();
+            window
+        }
+
+        pub fn set_era(&mut self, era: Era) {
+            self.era = era;
+            self.menus.leave();
+        }
+
+        pub fn take_events(&mut self) -> Vec<Event> {
+            std::mem::take(&mut self.events)
+        }
+
+        fn cue(&mut self, cue: Cue) {
+            if self.sound {
+                self.events.push(Event::Cue(cue));
+            }
+        }
+
+        fn render(&mut self) {
+            self.game.paint(&mut self.table_pixels, BOARD.w, BOARD.h);
+        }
+
+        pub fn settings_merged_into(&self, existing: &str) -> String {
+            const OURS: [&str; 3] = ["high_score", "games_played", "sound"];
+            let mut out = String::new();
+            for line in existing.lines() {
+                let key = line.split('=').next().map(str::trim).unwrap_or("");
+                if !line.starts_with('#') && !OURS.contains(&key) && !line.trim().is_empty() {
+                    out.push_str(line);
+                    out.push_str("\r\n");
+                }
+            }
+            out.push_str(&self.stats.to_text());
+            out.push_str(if self.sound { "sound = on\r\n" } else { "sound = off\r\n" });
+            out
+        }
+
+        pub fn apply_settings(&mut self, text: &str) {
+            self.stats = Statistics::parse(text);
+            for line in text.lines() {
+                let Some((key, value)) = line.split_once('=') else { continue };
+                match (key.trim(), value.trim()) {
+                    ("sound", "off") => self.sound = false,
+                    ("sound", "on") => self.sound = true,
+                    _ => {}
+                }
+            }
+        }
+
+        fn record(&mut self) {
+            if self.started && !self.recorded {
+                self.stats.games_played = self.stats.games_played.saturating_add(1);
+                self.stats.high_score = self.stats.high_score.max(self.game.score());
+                self.recorded = true;
+                self.events.push(Event::SettingsChanged);
+            }
+        }
+
+        pub fn new_game(&mut self) {
+            self.record();
+            self.game = Game::new_cadet();
+            self.paused = false;
+            self.charge = 0.0;
+            self.nudge = Nudge::None;
+            self.started = false;
+            self.recorded = false;
+            self.message = None;
+            self.overlay = None;
+            self.render();
+        }
+
+        /// The keys held right now, as the host polls them: left flipper,
+        /// right flipper, plunger.
+        pub fn set_held(&mut self, left: bool, right: bool, plunger: bool) {
+            self.held = (left, right, plunger);
+        }
+
+        /// Whether the host's clock needs to run.
+        pub fn clock_running(&self) -> bool {
+            !self.paused && self.overlay.is_none() && self.game.phase() != Phase::GameOver
+        }
+
+        fn say(&mut self, text: String) {
+            self.message = Some((text, 180));
+        }
+
+        /// One host tick of `ms` milliseconds. True when the picture changed.
+        pub fn tick(&mut self, ms: u32) -> bool {
+            if !self.clock_running() {
+                return false;
+            }
+            let dt = (ms as f32 / 1000.0).min(0.05);
+            let (mut left, mut right, plunger) = self.held;
+            match self.mouse_side {
+                Some(true) => left = true,
+                Some(false) => right = true,
+                None => {}
+            }
+            // Hold Space to pull the plunger; letting go launches.
+            let plunger_charge = if plunger && self.game.phase() == Phase::AwaitingLaunch {
+                self.charge = (self.charge + dt / 0.9).min(1.0);
+                self.charge.max(0.05)
+            } else {
+                0.0
+            };
+            let input = Input { left, right, plunger_charge, nudge: std::mem::take(&mut self.nudge) };
+            let events = self.game.step(dt, input);
+            if !plunger {
+                self.charge = 0.0;
+            }
+            for event in events {
+                match event {
+                    GameEvent::Launched { .. } => {
+                        self.started = true;
+                        self.cue(Cue::Launch);
+                    }
+                    GameEvent::BumperHit { .. } => self.cue(Cue::Bumper),
+                    GameEvent::SlingshotHit { .. } => self.cue(Cue::Slingshot),
+                    GameEvent::TargetHit { .. } => self.cue(Cue::Target),
+                    GameEvent::Orbit => self.say("Orbit!".to_string()),
+                    GameEvent::RampEntered => self.say("Ramp!".to_string()),
+                    GameEvent::MissionStarted { mission } => {
+                        self.say(format!("Mission: {}", mission.name()));
+                    }
+                    GameEvent::MissionComplete { bonus, .. } => {
+                        self.say(format!("Mission complete! +{bonus}"));
+                        self.cue(Cue::Mission);
+                    }
+                    GameEvent::RankUp { rank } => {
+                        self.say(format!("Promoted to {}!", rank.name()));
+                        self.cue(Cue::Mission);
+                    }
+                    GameEvent::ExtraBall { .. } => {
+                        self.say("Extra ball!".to_string());
+                        self.cue(Cue::Mission);
+                    }
+                    GameEvent::TiltWarning => {
+                        self.say("Careful...".to_string());
+                        self.cue(Cue::Tilt);
+                    }
+                    GameEvent::Tilt => {
+                        self.say("TILT!".to_string());
+                        self.cue(Cue::Tilt);
+                    }
+                    GameEvent::Drain { .. } => self.cue(Cue::Drain),
+                    GameEvent::BallReady { balls_left } => {
+                        self.say(format!("Ball {}", super::BALLS_PER_GAME + 1 - balls_left));
+                    }
+                    GameEvent::GameOver { score } => {
+                        self.record();
+                        self.overlay = Some(Overlay::GameOver);
+                        self.say(format!("Game over: {score}"));
+                        self.cue(Cue::GameOver);
+                    }
+                    GameEvent::Score { .. } | GameEvent::RampExited => {}
+                }
+            }
+            if let Some((_, ticks)) = &mut self.message {
+                *ticks = ticks.saturating_sub(1);
+                if *ticks == 0 {
+                    self.message = None;
+                }
+            }
+            self.render();
+            true
+        }
+
+        pub fn menu(&self, index: usize) -> Menu {
+            let entries = entries(index)
+                .iter()
+                .map(|entry| match entry {
+                    Some(cmd) => MenuEntry {
+                        mark: match cmd {
+                            Command::Pause if self.paused => Some(Mark::Check),
+                            Command::Sound if self.sound => Some(Mark::Check),
+                            _ => None,
+                        },
+                        ..MenuEntry::item(cmd.label(), None)
+                    },
+                    None => MenuEntry::separator(),
+                })
+                .collect();
+            let mut menu = Menu::new(entries);
+            menu.show_keys = self.menus.show_keys(self.era);
+            if self.menus.keyboard && !menu.entries.is_empty() {
+                menu.hover = Some(0);
+            }
+            menu
+        }
+
+        pub fn title_rect(&self, index: usize) -> Option<Rect> {
+            self.menus.title_rect(index)
+        }
+        pub fn show_menu(&mut self, menu: Option<usize>) {
+            self.menus.show_menu(menu);
+        }
+        pub fn back_to_bar(&mut self, index: usize) {
+            self.menus.back_to_bar(index);
+        }
+        pub fn reached_by_keyboard(&mut self, keyboard: bool) {
+            self.menus.reached_by_keyboard(keyboard);
+        }
+
+        /// Carries out a menu command that needs nothing from the host.
+        pub fn command(&mut self, command: Command) -> bool {
+            match command {
+                Command::Pause => self.paused = !self.paused,
+                Command::HighScores => self.overlay = Some(Overlay::HighScores),
+                Command::Sound => {
+                    self.sound = !self.sound;
+                    self.events.push(Event::SettingsChanged);
+                }
+                Command::HelpTopics => self.overlay = Some(Overlay::Help),
+                Command::About => self.overlay = Some(Overlay::About),
+                Command::NewGame | Command::Exit => return false,
+            }
+            true
+        }
+
+        fn overlay_lines(&self, overlay: Overlay) -> (String, Vec<String>) {
+            match overlay {
+                Overlay::Help => (
+                    "How to play 3D Pinball".to_string(),
+                    vec![
+                        "Hold Space to pull the plunger, let go to launch.".into(),
+                        "Z or Left Shift: left flipper.".into(),
+                        "/ or Right Shift: right flipper.".into(),
+                        "Clicking the left or right half of the table".into(),
+                        "works that flipper too.".into(),
+                        "X, . and Up nudge the table. Three quick nudges tilt:".into(),
+                        "the flippers die and scoring stops until the ball drains.".into(),
+                        "Complete missions to raise the multiplier and your rank.".into(),
+                        "P pauses, F2 starts a new game.".into(),
+                    ],
+                ),
+                Overlay::About => (
+                    "About 3D Pinball".to_string(),
+                    vec![
+                        "3D Pinball: Space Cadet for Bevel Frutivia.".into(),
+                        "Recreated natively: our own physics, table drawing".into(),
+                        "and sounds, inspired by the classic table.".into(),
+                        "No Microsoft or Maxis code or assets are used.".into(),
+                    ],
+                ),
+                Overlay::HighScores => (
+                    "High Scores".to_string(),
+                    vec![
+                        format!("High score: {}", self.stats.high_score),
+                        format!("Games played: {}", self.stats.games_played),
+                        format!("This game: {} ({})", self.game.score(), self.game.rank().name()),
+                    ],
+                ),
+                Overlay::GameOver => (
+                    "Game Over".to_string(),
+                    vec![
+                        format!("Score: {}", self.game.score()),
+                        format!("Rank: {}", self.game.rank().name()),
+                        format!("High score: {}", self.stats.high_score),
+                        "Press F2 for a new game.".into(),
+                    ],
+                ),
+            }
+        }
+
+        fn paint_overlay(&self, fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, overlay: Overlay) {
+            let (title, lines) = self.overlay_lines(overlay);
+            let w = lines
+                .iter()
+                .map(|l| fonts.regular.measure(l))
+                .max()
+                .unwrap_or(0)
+                .max(fonts.bold.measure(&title))
+                + 32;
+            let h = 34 + lines.len() as i32 * 15 + 22;
+            let box_rect = Rect::new((SIZE.0 - w) / 2, (SIZE.1 - h) / 2, w, h);
+            let c = &theme.colors;
+            fb.fill(box_rect, c.face);
+            fb.frame(box_rect, c.highlight, c.dark_shadow);
+            fb.frame(box_rect.inset(1, 1, 1, 1), c.light, c.shadow);
+            fonts.bold.draw(fb, box_rect.x + 16, box_rect.y + 10, &title, c.text);
+            for (i, line) in lines.iter().enumerate() {
+                fonts.regular.draw(fb, box_rect.x + 16, box_rect.y + 32 + i as i32 * 15, line, c.text);
+            }
+            let hint = "Click or press Esc to close";
+            let x = box_rect.right() - 16 - fonts.regular.measure(hint);
+            fonts.regular.draw(fb, x, box_rect.bottom() - 18, hint, c.shadow);
+        }
+    }
+
+    fn button_for(part: Part) -> Option<TitleButton> {
+        match part {
+            Part::Minimize => Some(TitleButton::Minimize),
+            Part::Maximize => Some(TitleButton::Maximize),
+            Part::Close => Some(TitleButton::Close),
+            _ => None,
+        }
+    }
+
+    fn menu_effect(action: Option<MenuAction>) -> Vec<Effect<Part>> {
+        match action {
+            Some(MenuAction::Open(index)) => vec![Effect::Activate(Part::Menu(index))],
+            Some(MenuAction::Run(command)) => vec![Effect::Activate(Part::Ask(command))],
+            Some(MenuAction::SystemMenu) => vec![Effect::Activate(Part::KeyMenu)],
+            _ => Vec::new(),
+        }
+    }
+
+    impl Form for PinballWindow {
+        type Part = Part;
+
+        fn title(&self) -> &str {
+            TITLE
+        }
+        fn size(&self) -> (i32, i32) {
+            SIZE
+        }
+        fn layout(&mut self, fonts: &Fonts) {
+            self.menus.layout(fonts);
+        }
+
+        fn paint(&self, fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts) {
+            let buttons = [TitleButton::Minimize, TitleButton::Maximize, TitleButton::Close].map(|button| ButtonLook {
+                button,
+                rect: window::title_button_rect(SIZE.0, button),
+                pressed: self.pressed.and_then(button_for) == Some(button),
+                enabled: button != TitleButton::Maximize,
+            });
+            window::paint_frame(
+                fb,
+                theme,
+                fonts,
+                &Frame { era: self.era, title: TITLE, icon: Some(&self.icon), active: self.active, buttons: &buttons },
+            );
+            let rects: Vec<Rect> = (0..MENUS.len()).filter_map(|i| self.menus.title_rect(i)).collect();
+            if rects.len() == MENUS.len() {
+                window::paint_menu_bar(
+                    fb,
+                    theme,
+                    fonts,
+                    self.era,
+                    &MENUS,
+                    &rects,
+                    &self.menus.looks(),
+                    self.menus.show_keys(self.era),
+                    self.active,
+                );
+            }
+            // The table, then the scoreboard over its top.
+            for y in 0..BOARD.h {
+                let src = (y * BOARD.w) as usize;
+                let dst = ((BOARD.y + y) * fb.width + BOARD.x) as usize;
+                if dst + BOARD.w as usize <= fb.pixels.len() {
+                    fb.pixels[dst..dst + BOARD.w as usize]
+                        .copy_from_slice(&self.table_pixels[src..src + BOARD.w as usize]);
+                }
+            }
+            let strip = Rect::new(BOARD.x, BOARD.y, BOARD.w, 34);
+            fb.fill(strip, rgb(0x0a1428));
+            let score = format!("Score: {}", self.game.score());
+            fonts.bold.draw(fb, strip.x + 6, strip.y + 3, &score, rgb(0xffffff));
+            let right = format!(
+                "{}  Ball {}  x{}",
+                self.game.rank().name(),
+                (super::BALLS_PER_GAME + 1 - self.game.balls_left()).min(super::BALLS_PER_GAME),
+                self.game.multiplier()
+            );
+            let x = strip.right() - 6 - fonts.bold.measure(&right);
+            fonts.bold.draw(fb, x, strip.y + 3, &right, rgb(0xffc040));
+            let mission = if self.game.tilted() {
+                "TILT".to_string()
+            } else if self.game.phase() == Phase::AwaitingLaunch {
+                "Hold Space, let go to launch".to_string()
+            } else {
+                format!("Mission: {}", self.game.mission().name())
+            };
+            fonts.regular.draw(fb, strip.x + 6, strip.y + 19, &mission, rgb(0x9fd8ff));
+            if let Some((text, _)) = &self.message {
+                let w = fonts.bold.measure(text) + 16;
+                let banner = Rect::new(BOARD.x + (BOARD.w - w) / 2, BOARD.y + 120, w, 22);
+                fb.fill(banner, rgb(0x0a1428));
+                fb.frame(banner, rgb(0xffc040), rgb(0xffc040));
+                fonts.bold.draw(fb, banner.x + 8, banner.y + 5, text, rgb(0xffffff));
+            }
+            // The plunger charge, up the right edge.
+            if self.charge > 0.0 && self.game.phase() == Phase::AwaitingLaunch {
+                let h = (self.charge * 120.0) as i32;
+                fb.fill(Rect::new(BOARD.right() - 10, BOARD.bottom() - 8 - h, 6, h), rgb(0xe08040));
+                fb.frame(Rect::new(BOARD.right() - 10, BOARD.bottom() - 128, 6, 120), rgb(0xc0c8d8), rgb(0xc0c8d8));
+            }
+            if self.paused && self.overlay.is_none() {
+                let text = "Paused - press P to play";
+                let w = fonts.bold.measure(text) + 16;
+                let banner = Rect::new(BOARD.x + (BOARD.w - w) / 2, BOARD.y + 220, w, 22);
+                fb.fill(banner, rgb(0x0a1428));
+                fb.frame(banner, rgb(0xffc040), rgb(0xffc040));
+                fonts.bold.draw(fb, banner.x + 8, banner.y + 5, text, rgb(0xffffff));
+            }
+            let c = &theme.colors;
+            let status = Rect::new(BOARD.x, BOARD.bottom(), BOARD.w, STATUS_H);
+            fb.fill(status, c.face);
+            fb.hline(status.x, status.y, status.w, c.shadow);
+            let hint = "Z / : flippers   Space: plunger   X . Up: nudge";
+            fonts.regular.draw(fb, status.x + 4, status.y + 3, hint, c.text);
+            if let Some(overlay) = self.overlay {
+                self.paint_overlay(fb, theme, fonts, overlay);
+            }
+        }
+
+        fn hit(&self, x: i32, y: i32) -> Option<Part> {
+            if let Some(i) = self.menus.hit(x, y) {
+                return Some(Part::Menu(i));
+            }
+            [Part::Icon, Part::Minimize, Part::Maximize, Part::Close, Part::Board]
+                .into_iter()
+                .find(|&part| self.rect(part).is_some_and(|r| r.contains(x, y)))
+        }
+
+        fn rect(&self, part: Part) -> Option<Rect> {
+            if let Some(button) = button_for(part) {
+                return Some(window::title_button_rect(SIZE.0, button));
+            }
+            match part {
+                Part::Icon => Some(Rect::new(window::FRAME + 2, window::FRAME + 1, 16, 16)),
+                Part::Menu(i) => self.menus.title_rect(i),
+                Part::Board => Some(BOARD),
+                _ => None,
+            }
+        }
+
+        fn enabled(&self, part: Part) -> bool {
+            part != Part::Maximize
+        }
+        fn focus(&self) -> Part {
+            Part::Board
+        }
+        fn set_focus(&mut self, _part: Part) {}
+        fn tab_stops(&self) -> Vec<Part> {
+            Vec::new()
+        }
+        fn set_pressed(&mut self, part: Option<Part>) {
+            self.pressed = part;
+        }
+        fn show_keys(&mut self) {}
+        fn enter(&self) -> Part {
+            Part::Board
+        }
+        fn escape(&self) -> Part {
+            Part::Board
+        }
+
+        fn key(&mut self, key: Key, mods: Mods) -> Option<Vec<Effect<Part>>> {
+            if key == Key::Escape {
+                if self.overlay.take().is_none() && self.game.phase() == Phase::Playing {
+                    self.paused = true;
+                }
+                return Some(Vec::new());
+            }
+            if !mods.ctrl {
+                match key {
+                    Key::Other(vk) if vk == u16::from(b'P') => {
+                        self.paused = !self.paused;
+                        return Some(Vec::new());
+                    }
+                    Key::Other(vk) if vk == u16::from(b'X') => {
+                        self.nudge = Nudge::Left;
+                        return Some(Vec::new());
+                    }
+                    // The '.' key (VK_OEM_PERIOD).
+                    Key::Other(0xBE) => {
+                        self.nudge = Nudge::Right;
+                        return Some(Vec::new());
+                    }
+                    Key::Up => {
+                        self.nudge = Nudge::Up;
+                        return Some(Vec::new());
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(action) = self.menus.key(key, mods) {
+                return Some(menu_effect(Some(action)));
+            }
+            Some(Vec::new())
+        }
+
+        fn alt_key(&mut self, key: Key) -> bool {
+            if key == Key::Modifier {
+                self.menus.keys = true;
+            }
+            false
+        }
+        fn access(&mut self, ch: char) -> Vec<Effect<Part>> {
+            menu_effect(self.menus.access(ch))
+        }
+        fn typed(&mut self, ch: char) -> Vec<Effect<Part>> {
+            menu_effect(self.menus.typed(ch))
+        }
+        fn space(&mut self) -> Vec<Effect<Part>> {
+            Vec::new()
+        }
+        fn menu_key(&mut self) -> Vec<Effect<Part>> {
+            self.menus.menu_key();
+            Vec::new()
+        }
+
+        fn press(&mut self, part: Option<Part>, x: i32, _y: i32) -> Press<Part> {
+            self.menus.leave();
+            if self.overlay.take().is_some() {
+                return Press::Done;
+            }
+            match part {
+                Some(Part::Board) => {
+                    if self.paused {
+                        self.paused = false;
+                        return Press::Done;
+                    }
+                    self.mouse_side = Some(x < BOARD.x + BOARD.w / 2);
+                    Press::Grab(Part::Board, 0)
+                }
+                Some(p @ (Part::Minimize | Part::Close)) => Press::Hold(p),
+                Some(p @ (Part::Icon | Part::Menu(_))) => Press::Act(p),
+                Some(Part::Maximize) => Press::Done,
+                None => Press::Nothing,
+                _ => Press::Done,
+            }
+        }
+
+        fn double_click(&mut self, x: i32, y: i32) -> Option<Vec<Effect<Part>>> {
+            if self.hit(x, y) == Some(Part::Icon) {
+                return Some(vec![Effect::Close]);
+            }
+            None
+        }
+
+        fn drag(&mut self, _part: Part, _grab_y: i32, _value: i32, x: i32, _y: i32) -> bool {
+            let side = Some(x < BOARD.x + BOARD.w / 2);
+            let changed = self.mouse_side != side;
+            self.mouse_side = side;
+            changed
+        }
+
+        fn dropped(&mut self, _part: Part, _x: i32, _y: i32) -> Vec<Effect<Part>> {
+            self.mouse_side = None;
+            Vec::new()
+        }
+
+        fn button(&mut self, button: Button, down: bool, x: i32, y: i32) -> Vec<Effect<Part>> {
+            if button == Button::Right
+                && !down
+                && kit::TITLE_ROWS.contains(&y)
+                && matches!(self.hit(x, y), None | Some(Part::Icon))
+            {
+                return vec![Effect::Activate(Part::TitleMenu)];
+            }
+            Vec::new()
+        }
+
+        fn set_active(&mut self, active: bool) {
+            self.active = active;
+            if !active {
+                self.menus.leave();
+                self.mouse_side = None;
+                if self.started && self.game.phase() != Phase::GameOver {
+                    self.paused = true;
+                }
+            }
+        }
+        fn hover(&mut self, x: i32, y: i32) -> bool {
+            self.menus.hover(x, y, self.era)
+        }
+        fn pointer_left(&mut self) -> bool {
+            self.menus.pointer_left(self.era)
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::text::Font;
+        use crate::theme;
+
+        fn fonts() -> (Font, Font) {
+            (
+                Font::parse(include_str!("../tests/fixtures/ms-sans-serif-11px.font")).unwrap(),
+                Font::parse(include_str!("../tests/fixtures/ms-sans-serif-11px-bold.font")).unwrap(),
+            )
+        }
+
+        fn launch(form: &mut PinballWindow) {
+            form.set_held(false, false, true);
+            for _ in 0..50 {
+                form.tick(16);
+            }
+            assert!(form.charge > 0.8, "the plunger charges while held: {}", form.charge);
+            form.set_held(false, false, false);
+            form.tick(16);
+            assert_eq!(form.game.phase(), Phase::Playing);
+            assert!(form.started);
+        }
+
+        #[test]
+        fn hold_and_release_launches_and_flippers_follow_the_held_keys() {
+            let mut form = PinballWindow::new(Era::Win2000, Statistics::default(), true);
+            launch(&mut form);
+            form.set_held(true, false, false);
+            form.tick(16);
+            assert!(form.game.table().left_flipper.pressed);
+            assert!(!form.game.table().right_flipper.pressed);
+            form.set_held(false, true, false);
+            form.tick(16);
+            assert!(form.game.table().right_flipper.pressed);
+            // Pause stops the clock.
+            form.key(Key::Other(u16::from(b'P')), Mods::default());
+            assert!(form.paused && !form.tick(16));
+            form.key(Key::Other(u16::from(b'P')), Mods::default());
+            assert!(form.tick(16));
+        }
+
+        #[test]
+        fn three_quick_nudges_tilt() {
+            let mut form = PinballWindow::new(Era::Win2000, Statistics::default(), false);
+            launch(&mut form);
+            for _ in 0..3 {
+                form.key(Key::Other(u16::from(b'X')), Mods::default());
+                form.tick(16);
+            }
+            assert!(form.game.tilted());
+        }
+
+        #[test]
+        fn statistics_round_trip_and_the_window_paints() {
+            let mut form = PinballWindow::new(Era::Win2000, Statistics { high_score: 12_345, games_played: 3 }, false);
+            let text = form.settings_merged_into("note = keep\r\nhigh_score = 1\r\n");
+            assert!(text.contains("note = keep\r\n") && text.contains("high_score = 12345\r\n"), "{text}");
+            let mut other = PinballWindow::new(Era::Win2000, Statistics::default(), true);
+            other.apply_settings(&text);
+            assert_eq!(other.stats, form.stats);
+            assert!(!other.sound);
+
+            let (regular, bold) = fonts();
+            let fonts = Fonts { regular: &regular, bold: &bold };
+            form.layout(&fonts);
+            let mut fb = Framebuffer::new(SIZE.0, SIZE.1, 0);
+            form.paint(&mut fb, theme::theme(Era::Win2000), &fonts);
+            assert_eq!(form.menu(0).entries.len(), GAME_MENU.len());
+            assert_eq!(command_at(0, 0), Some(Command::NewGame));
+            assert_eq!(command_at(1, 2), Some(Command::About));
+            for size in [16, 32] {
+                let icon = program_icon(size);
+                assert_eq!((icon.width, icon.height), (size, size));
+                assert!(icon.pixels.iter().any(|&p| p >> 24 != 0));
+            }
+            for cue in [Cue::Launch, Cue::Bumper, Cue::Drain, Cue::GameOver] {
+                assert_eq!(&cue.wave()[..4], b"RIFF");
+            }
+        }
     }
 }

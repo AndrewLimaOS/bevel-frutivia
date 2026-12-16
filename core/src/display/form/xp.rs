@@ -12,6 +12,7 @@
 //! opens Desktop Items.
 
 use super::{DisplayProperties, Kind, List, NONE, Page, Part, TAB_PAD, Which, BUTTONS, BUTTONS_Y, PAGE, focus_dots};
+use crate::display::saver;
 use crate::art::Look;
 use crate::dialog::{self, TitleButtons};
 use crate::display::{self, Picture, Show};
@@ -22,7 +23,7 @@ use crate::theme::{Theme, rgb};
 /// The monitor control (page 94, 11; 188 x 174) and its screen inside it.
 pub(super) const MONITOR: (i32, i32) = (108, 62);
 const MONITOR_W: i32 = 188;
-const SCREEN: Rect = Rect::new(17, 22, 152, 112);
+pub(super) const SCREEN: Rect = Rect::new(17, 22, 152, 112);
 /// The Background list (page 10, 206; 272 x 114) and its rows (small icons, 17 apart).
 pub(super) const LIST: Rect = Rect::new(24, 257, 272, 114);
 pub(super) const ROW: i32 = 17;
@@ -137,8 +138,18 @@ fn small_icon(bytes: &[u8]) -> Icon {
 
 impl DisplayProperties {
     /// The tab's rectangle (the only one: Desktop).
-    fn xp_tab(&self, font: &Font) -> Rect {
-        Rect::new(TAB_X, TAB_Y, font.measure(Page::Desktop.title()) + 2 * TAB_PAD, TAB_H)
+    /// The tabs in a row: Desktop, and Screen Saver once the host hands the page in.
+    fn xp_tabs(&self, font: &Font) -> Vec<Rect> {
+        let mut x = TAB_X;
+        self.pages
+            .iter()
+            .map(|page| {
+                let w = font.measure(page.title()) + 2 * TAB_PAD;
+                let r = Rect::new(x, TAB_Y, w, TAB_H);
+                x += w;
+                r
+            })
+            .collect()
     }
 
     /// Every part with its rectangle, the topmost first.
@@ -151,8 +162,17 @@ impl DisplayProperties {
         }
         let (help, close) = dialog::title_button_rects(super::SIZE.0);
         parts.extend([(Part::TitleHelp, help), (Part::TitleClose, close)]);
-        let t = self.xp_tab(fonts.regular);
-        parts.push((Part::Tab(0), Rect::new(t.x - 2, t.y - 2, t.w + 4, t.h + 2)));
+        for (i, t) in self.xp_tabs(fonts.regular).into_iter().enumerate() {
+            let r = if i == self.page { Rect::new(t.x - 2, t.y - 2, t.w + 4, t.h + 2) } else { t };
+            parts.push((Part::Tab(i), r));
+        }
+        if let (Page::ScreenSaver, Some(page)) = (self.current_page(), self.saver.as_ref()) {
+            parts.extend(saver::parts(page));
+            for (part, x) in BUTTONS {
+                parts.push((part, Rect::new(x, BUTTONS_Y, 75, 23)));
+            }
+            return parts;
+        }
         let list = &self.wallpapers;
         parts.extend(list.scroll_parts(Which::Wallpaper));
         parts.extend(list.shown_rows().into_iter().map(|(i, r)| (Part::Row(Which::Wallpaper, i), r)));
@@ -205,13 +225,40 @@ impl DisplayProperties {
             close: rect(Part::TitleClose).map(|r| (r, held(Part::TitleClose))),
         };
         dialog::window_frame(fb, theme, fonts, self.era, self.title(), &buttons);
+        let tabs = self.xp_tabs(font);
+        for (i, &t) in tabs.iter().enumerate() {
+            if i != self.page {
+                crate::properties::tab(fb, c, t);
+                font.draw(fb, t.x + TAB_PAD, t.y + 3, self.pages[i].title(), c.text);
+            }
+        }
         crate::properties::page_frame(fb, c, PAGE);
-        let t = self.xp_tab(font);
-        let drawn = Rect::new(t.x - 2, t.y - 2, t.w + 4, t.h + 3);
-        crate::properties::front_tab(fb, c, drawn);
-        font.draw(fb, t.x + TAB_PAD, drawn.y + 3, Page::Desktop.title(), c.text);
-        if self.focus == Part::Tab(0) && keys {
-            dialog::focus_dots(fb, t.inset(1, 1, 1, 1), (0, 0), c.text);
+        if let Some(&t) = tabs.get(self.page) {
+            let drawn = Rect::new(t.x - 2, t.y - 2, t.w + 4, t.h + 3);
+            crate::properties::front_tab(fb, c, drawn);
+            font.draw(fb, t.x + TAB_PAD, drawn.y + 3, self.pages[self.page].title(), c.text);
+            if self.focus == Part::Tab(self.page) && keys {
+                dialog::focus_dots(fb, t.inset(1, 1, 1, 1), (0, 0), c.text);
+            }
+        }
+
+        let framed = self.default_button();
+        let button = |fb: &mut Framebuffer, part: Part, label: &str| {
+            if let Some(r) = rect(part) {
+                let focused = self.focus == part && keys;
+                dialog::push_button(fb, theme, font, r, label, framed == part, held(part), focused, self.enabled(part), keys);
+            }
+        };
+        if let (Page::ScreenSaver, Some(page)) = (self.current_page(), self.saver.as_ref()) {
+            // XP's monitor with a black screen: the host's preview child window
+            // covers it while a saver is chosen.
+            self.paint_xp_monitor(fb, MONITOR.0, MONITOR.1);
+            fb.fill(self.saver_preview_rect(), rgb(0x000000));
+            saver::paint_controls(fb, theme, font, page, self.focus, self.pressed, keys);
+            for (part, label) in [(Part::Ok, "OK"), (Part::Cancel, "Cancel"), (Part::Apply, "&Apply")] {
+                button(fb, part, label);
+            }
+            return;
         }
 
         self.paint_xp_monitor(fb, MONITOR.0, MONITOR.1);
@@ -221,13 +268,6 @@ impl DisplayProperties {
         }
         self.paint_xp_list(fb, theme, font);
 
-        let framed = self.default_button();
-        let button = |fb: &mut Framebuffer, part: Part, label: &str| {
-            if let Some(r) = rect(part) {
-                let focused = self.focus == part && keys;
-                dialog::push_button(fb, theme, font, r, label, framed == part, held(part), focused, self.enabled(part), keys);
-            }
-        };
         button(fb, Part::Browse, "&Browse...");
         button(fb, Part::CustomizeDesktop, "Customize &Desktop...");
         self.paint_xp_position(fb, theme, font);

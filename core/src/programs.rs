@@ -105,7 +105,7 @@ pub struct OwnProgram {
 
 /// Bevel95's own programs as the Programs menu lists them (the Help viewer is not one: it is
 /// opened from Help).
-pub const OWN_PROGRAMS: [OwnProgram; 9] = [
+pub const OWN_PROGRAMS: [OwnProgram; 16] = [
     OwnProgram {
         name: crate::minefield::form::TITLE,
         file: "minefield.exe",
@@ -181,6 +181,52 @@ pub const OWN_PROGRAMS: [OwnProgram; 9] = [
         folder: |_| &[ACCESSORIES],
         icon: |era| crate::paint_app::art::icon_in(era, 16),
     },
+    // Bevel Frutivia lot 2 (2026-12-16): the recreated games and classic apps, each in the
+    // places its Windows kept it. Mahjong Titans and Sticky Notes are Vista/7 programs, so no
+    // classic era lists them (`listed`); Pinball ended with XP; Task Manager is NT/2000's
+    // (95/98 had only the Close Program dialog); MSConfig arrived with 98.
+    OwnProgram {
+        name: "FreeCell",
+        file: "freecell.exe",
+        folder: |_| &[ACCESSORIES, "Games"],
+        icon: |_| crate::freecell::window::program_icon(16),
+    },
+    OwnProgram {
+        name: "Mahjong Titans",
+        file: "mahjong.exe",
+        folder: |_| &[ACCESSORIES, "Games"],
+        icon: |_| crate::mahjong::window::program_icon(16),
+    },
+    OwnProgram {
+        name: "3D Pinball",
+        file: "pinball.exe",
+        folder: |_| &[ACCESSORIES, "Games"],
+        icon: |_| crate::pinball::window::program_icon(16),
+    },
+    OwnProgram {
+        name: "Sticky Notes",
+        file: "sticky-notes.exe",
+        folder: |_| &[ACCESSORIES],
+        icon: |_| crate::sticky_notes::program_icon(16),
+    },
+    OwnProgram {
+        name: "Task Manager",
+        file: "task-manager.exe",
+        folder: |_| &[ACCESSORIES],
+        icon: |_| crate::task_manager::program_icon(16),
+    },
+    OwnProgram {
+        name: "System Configuration",
+        file: "msconfig.exe",
+        folder: |_| &[ACCESSORIES, "System Tools"],
+        icon: |_| crate::msconfig::program_icon(16),
+    },
+    OwnProgram {
+        name: "WordPad",
+        file: "wordpad.exe",
+        folder: |_| &[ACCESSORIES],
+        icon: |_| crate::wordpad::program_icon(16),
+    },
 ];
 
 /// The picture one of Bevel95's own programs (`file`, as in `OWN_PROGRAMS`) shows under the XP style
@@ -222,6 +268,17 @@ pub fn later_place(style: crate::theme::BarStyle, file: &str) -> Option<&'static
         (BarStyle::Xp | BarStyle::Vista, "hearts.exe") => Some(&["Games"]),
         // Internet Explorer and Outlook Express stood at the top of XP's All Programs.
         (BarStyle::Xp, "explorer-web.exe" | "mail.exe") => Some(&[]),
+        // Lot 2: FreeCell in every later Games folder; Mahjong Titans and Sticky Notes are
+        // Vista/7's; Pinball's last Windows was XP; WordPad under Accessories; Task Manager
+        // and MSConfig under Accessories > System Tools.
+        (BarStyle::Xp | BarStyle::Vista | BarStyle::Seven, "freecell.exe") => Some(&["Games"]),
+        (BarStyle::Vista | BarStyle::Seven, "mahjong.exe") => Some(&["Games"]),
+        (BarStyle::Xp, "pinball.exe") => Some(&["Games"]),
+        (BarStyle::Vista | BarStyle::Seven, "sticky-notes.exe") => Some(&[ACCESSORIES]),
+        (BarStyle::Xp | BarStyle::Vista | BarStyle::Seven, "wordpad.exe") => Some(&[ACCESSORIES]),
+        (BarStyle::Xp | BarStyle::Vista | BarStyle::Seven, "task-manager.exe" | "msconfig.exe") => {
+            Some(&[ACCESSORIES, "System Tools"])
+        }
         _ => None,
     }
 }
@@ -240,7 +297,17 @@ pub fn add_own_programs_later(root: &mut Folder, style: crate::theme::BarStyle, 
 
 /// Whether `era`'s Windows had the program at all: Windows 2000 had no Hearts.
 pub fn listed(program: &OwnProgram, era: Era) -> bool {
-    !(program.file == "hearts.exe" && era == Era::Win2000)
+    match program.file {
+        // Windows 2000 had no Hearts.
+        "hearts.exe" => era != Era::Win2000,
+        // Vista/7 programs: no classic era lists them.
+        "mahjong.exe" | "sticky-notes.exe" => false,
+        // Task Manager is NT/2000's; 95/98 had only the Close Program dialog.
+        "task-manager.exe" => era == Era::Win2000,
+        // MSConfig arrived with Windows 98.
+        "msconfig.exe" => era != Era::Win95,
+        _ => true,
+    }
 }
 
 /// Lists Bevel95's own programs in the Programs tree `root` where `era`'s Windows kept them:
@@ -843,10 +910,10 @@ mod tests {
             }
             folder.items.iter().map(|i| i.name.clone()).collect()
         };
-        assert_eq!(names(&xp, &[ACCESSORIES]), ["Calculator", "Notepad", "Paint", "Windows Explorer"]);
+        assert_eq!(names(&xp, &[ACCESSORIES]), ["Calculator", "Notepad", "Paint", "Windows Explorer", "WordPad"]);
         assert_eq!(
             names(&xp, &["Games"]),
-            vec!["Hearts".to_string(), "Minesweeper".to_string(), "Solitaire".to_string()]
+            vec!["3D Pinball".to_string(), "FreeCell".to_string(), "Hearts".to_string(), "Minesweeper".to_string(), "Solitaire".to_string()]
         );
         // Internet Explorer and Outlook Express stand at the top of XP's All Programs.
         let mut top: Vec<String> = xp.items.iter().map(|i| i.name.clone()).collect();
@@ -866,8 +933,10 @@ mod tests {
         let mut seven = Folder::default();
         add_own_programs_later(&mut seven, BarStyle::Seven, |p| Some(p.file.to_string()));
         seven.sort();
-        assert_eq!(names(&seven, &[ACCESSORIES]), ["Calculator", "Notepad", "Paint", "Windows Explorer"]);
-        assert_eq!(names(&seven, &["Games"]), vec!["Minesweeper".to_string(), "Solitaire".to_string()]);
+        assert_eq!(names(&seven, &[ACCESSORIES]), ["Calculator", "Notepad", "Paint", "Sticky Notes", "Windows Explorer", "WordPad"]);
+        assert_eq!(names(&seven, &["Games"]), vec!["FreeCell".to_string(), "Mahjong Titans".to_string(), "Minesweeper".to_string(), "Solitaire".to_string()]);
+        assert_eq!(later_place(BarStyle::Seven, "pinball.exe"), None, "Pinball ended with XP");
+        assert_eq!(later_place(BarStyle::Xp, "mahjong.exe"), None, "Mahjong Titans is Vista/7");
         assert_eq!(later_place(BarStyle::Classic, "calculator.exe"), None);
     }
 

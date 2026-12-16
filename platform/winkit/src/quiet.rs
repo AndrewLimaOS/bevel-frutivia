@@ -11,6 +11,9 @@
 //! Only `std` is used here: the build script includes this file as it is (`#[path]`).
 
 use std::ffi::OsStr;
+// Windows only: this file is also the build script's (`build.rs` includes it), and a build script
+// cross-compiled from Linux runs on Linux, where there is no window to hide and no such module.
+#[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::process::Command;
 
@@ -19,8 +22,10 @@ use std::process::Command;
 pub const NO_WINDOW: u32 = 0x0800_0000;
 
 /// `Command::new(program)`, started without a window.
+#[cfg_attr(not(windows), allow(unused_mut))]
 pub fn command(program: impl AsRef<OsStr>) -> Command {
     let mut command = Command::new(program);
+    #[cfg(windows)]
     command.creation_flags(NO_WINDOW);
     command
 }

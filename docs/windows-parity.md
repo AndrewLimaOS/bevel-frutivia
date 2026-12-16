@@ -207,9 +207,26 @@ for these models are the next step.
    machine) and a minimal playable table (`core/src/pinball.rs`);
    full table art, ramps and sound are the fidelity steps after.
 
+Lot 2 (2026-12-16) gave those engines their windows: playable
+FreeCell, Mahjong Titans and 3D Pinball hosts; a screen-saver host
+(/s fullscreen, /p preview, /c settings, Display page listing per
+era, opt-in user registration off by default, never replacing a
+system .scr); Sticky Notes persisting, Task Manager (7/10 styles)
+reading real processes with confirmed End Task, MSConfig reading
+and writing only the current user's Startup with explicit
+confirmation, WordPad opening/saving real RTF/txt. Menu places per
+era in `core/src/programs.rs`; package lists carry the new exes.
+Cross-check unlocked: mingw-w64 extracted under /tmp plus a
+cfg(windows) fix in winkit's quiet.rs lets every Win32 crate
+`cargo check --target x86_64-pc-windows-gnu` from Linux (GNU, not
+MSVC; recipe in the lot-2 report). Core tests: 1625 passed.
+
 Proof is core tests on Linux plus cross-checks where the toolchain
-allows; the Win32 hosts still need a real Windows run — see the
-manual checklist in the commit/PR description. Next lots, in order:
-FreeCell window + host, classic Alt-Tab, Vista/7 own desktop,
-IE 6 skin, applet screens (Mouse/Keyboard/Sounds/Accessibility),
-Sidebar gadgets, Character Map + Sticky Notes, Spider.
+allows; the Win32 hosts still need a real Windows run — open each
+new exe, play with mouse/keyboard, check persistence in
+%LOCALAPPDATA%, screen saver /s /p /c and opt-in registration
+restore, Task Manager End Task on a disposable process, MSConfig
+startup write/undo in regedit. Next lots, in order: classic
+Alt-Tab, Vista/7 own desktop, IE 6 skin + tabs, applet screens
+(Mouse/Keyboard/Sounds/Accessibility), Sidebar gadgets, Character
+Map, Spider Solitaire, Chess Titans, Purble Place.

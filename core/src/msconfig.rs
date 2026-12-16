@@ -937,3 +937,1013 @@ mod tests {
         assert_eq!(StartupMode::parse("turbo"), None);
     }
 }
+
+// ---- The window -------------------------------------------------------------------------
+//
+// The classic System Configuration window as a control kit form: General,
+// Boot, Services, Startup and Tools tabs. Only the Startup tab changes
+// anything, and even there the form only records intentions
+// ([`MsConfig::request_toggle`]): the host confirms with the person, writes
+// the current user's own `Run` key or Startup folder, and reports back
+// through [`MsConfigWindow::apply_confirmed`]. General, Boot and Services
+// are read-only display, and say so in the window.
+
+use crate::fb::{Framebuffer, Icon, Rect};
+use crate::kit::{Effect, Form, Key, Mods, Press};
+use crate::text::Fonts;
+use crate::theme::{Era, Theme, rgb};
+use crate::window::{self, ButtonLook, Frame, TitleButton};
+
+/// The window's title.
+pub const TITLE: &str = "System Configuration";
+
+const SIZE: (i32, i32) = (760, 560);
+const STATUS_H: i32 = 22;
+const BUTTON_H: i32 = 26;
+const SCROLL_W: i32 = 16;
+const ROW_H: i32 = 20;
+
+/// The parts of the window the mouse and keyboard act on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    Icon,
+    Minimize,
+    Maximize,
+    Close,
+    Tab(usize),
+    /// A row of the current tab's list (Startup, Services or Tools).
+    Row(usize),
+    /// The check box of Startup row `i`: the host confirms and writes.
+    ToggleStartup(usize),
+    /// The check box of Services row `i`: display only, the host explains.
+    ToggleService(usize),
+    HideMicrosoft,
+    EnableAll,
+    DisableAll,
+    /// Tools tab: launch the selected tool (the host runs it).
+    Launch,
+    Ok,
+    Cancel,
+    ScrollUp,
+    ScrollDown,
+    ScrollTrack,
+    ScrollThumb,
+}
+
+/// The System Configuration window.
+pub struct MsConfigWindow {
+    era: Era,
+    /// The model: the person's startup entries plus display-only state.
+    pub config: MsConfig,
+    tab: Tab,
+    selected: usize,
+    scroll: usize,
+    tab_rects: Vec<Rect>,
+    pressed: Option<Part>,
+    focus: Part,
+    active: bool,
+    keys: bool,
+    status_note: String,
+}
+
+impl MsConfigWindow {
+    pub fn new(era: Era, config: MsConfig) -> MsConfigWindow {
+        MsConfigWindow {
+            era,
+            config,
+            tab: Tab::General,
+            selected: 0,
+            scroll: 0,
+            tab_rects: Vec::new(),
+            pressed: None,
+            focus: Part::Ok,
+            active: true,
+            keys: era.always_shows_keys(),
+            status_note: String::new(),
+        }
+    }
+
+    pub fn era(&self) -> Era {
+        self.era
+    }
+
+    pub fn set_era(&mut self, era: Era) {
+        self.era = era;
+    }
+
+    pub fn tab(&self) -> Tab {
+        self.tab
+    }
+
+    pub fn set_tab(&mut self, tab: Tab) {
+        self.tab = tab;
+        self.selected = 0;
+        self.scroll = 0;
+    }
+
+    /// Replaces the model with a fresh reading (after a write, or a re-read),
+    /// keeping the tab.
+    pub fn set_config(&mut self, config: MsConfig) {
+        self.config = config;
+        self.selected = self.selected.min(self.row_count().saturating_sub(1));
+        self.scroll = self.scroll.min(self.max_scroll());
+    }
+
+    pub fn set_status_note(&mut self, note: impl Into<String>) {
+        self.status_note = note.into();
+    }
+
+    /// The Startup entry at sorted row `i`, as shown.
+    pub fn startup_at(&self, i: usize) -> Option<&StartupEntry> {
+        self.config.entries_sorted().get(i).copied()
+    }
+
+    /// The intention to flip Startup row `i` (the host confirms and writes).
+    pub fn toggle_intent(&self, i: usize) -> Option<ToggleIntent> {
+        let entry = self.startup_at(i)?;
+        self.config.request_toggle(&entry.name, entry.location)
+    }
+
+    /// The intention behind a Services check box: display only by scope.
+    pub fn service_intent(&self, i: usize) -> Option<ToggleIntent> {
+        let service = self.config.visible_services().get(i).copied()?;
+        self.config.request_service_toggle(&service.name)
+    }
+
+    /// The Tools row selected now.
+    pub fn selected_tool(&self) -> Option<&'static ToolEntry> {
+        TOOLS.get(self.selected)
+    }
+
+    /// Reports a confirmed, written intention back into the model.
+    pub fn apply_confirmed(&mut self, intent: &ToggleIntent) -> bool {
+        self.config.apply_confirmed(intent)
+    }
+
+    fn row_count(&self) -> usize {
+        match self.tab {
+            Tab::Startup => self.config.entries.len(),
+            Tab::Services => self.config.visible_services().len(),
+            Tab::Tools => TOOLS.len(),
+            Tab::General | Tab::Boot => 0,
+        }
+    }
+
+    fn tabs_y(&self) -> i32 {
+        window::CLIENT_Y + 8
+    }
+
+    fn page(&self) -> Rect {
+        let top = self.tabs_y() + 24;
+        Rect::new(10, top, SIZE.0 - 20, SIZE.1 - top - STATUS_H - BUTTON_H - 22)
+    }
+
+    fn list_area(&self) -> Rect {
+        let page = self.page();
+        let top = page.y + 34;
+        let scroll = if self.max_scroll() > 0 { SCROLL_W } else { 0 };
+        Rect::new(page.x + 10, top + 21, page.w - 20 - scroll, page.bottom() - top - 21 - 40)
+    }
+
+    fn visible_rows(&self) -> usize {
+        // From the page, not `list_area` (whose scroll bar depends on this).
+        let page = self.page();
+        ((page.bottom() - (page.y + 34) - 21 - 40) / ROW_H).max(1) as usize
+    }
+
+    fn max_scroll(&self) -> usize {
+        self.row_count().saturating_sub(self.visible_rows())
+    }
+
+    fn ok_rect(&self) -> Rect {
+        Rect::new(SIZE.0 - 188, SIZE.1 - STATUS_H - BUTTON_H - 10, 84, BUTTON_H)
+    }
+
+    fn cancel_rect(&self) -> Rect {
+        Rect::new(SIZE.0 - 96, SIZE.1 - STATUS_H - BUTTON_H - 10, 84, BUTTON_H)
+    }
+
+    fn enable_all_rect(&self) -> Rect {
+        let page = self.page();
+        Rect::new(page.right() - 196, page.bottom() - 36, 88, 24)
+    }
+
+    fn disable_all_rect(&self) -> Rect {
+        let page = self.page();
+        Rect::new(page.right() - 100, page.bottom() - 36, 88, 24)
+    }
+
+    fn launch_rect(&self) -> Rect {
+        let page = self.page();
+        Rect::new(page.right() - 100, page.bottom() - 36, 88, 24)
+    }
+
+    fn hide_microsoft_rect(&self) -> Rect {
+        let page = self.page();
+        Rect::new(page.x + 12, page.bottom() - 32, 260, 18)
+    }
+
+    fn scroll_rect(&self) -> Option<Rect> {
+        if self.max_scroll() == 0 {
+            return None;
+        }
+        let area = self.list_area();
+        Some(Rect::new(area.right(), area.y, SCROLL_W, area.h))
+    }
+
+    fn thumb_rect(&self) -> Option<Rect> {
+        let track = self.scroll_rect()?;
+        let (total, visible, max) = (self.row_count().max(1) as i32, self.visible_rows() as i32, self.max_scroll() as i32);
+        let span = (track.h - 2 * SCROLL_W).max(1);
+        let thumb_h = (span * visible / total).max(16).min(span);
+        let at = if max == 0 { 0 } else { (span - thumb_h) * self.scroll as i32 / max };
+        Some(Rect::new(track.x, track.y + SCROLL_W + at, SCROLL_W, thumb_h))
+    }
+
+    fn ensure_visible(&mut self) {
+        let visible = self.visible_rows();
+        if self.selected < self.scroll {
+            self.scroll = self.selected;
+        } else if self.selected >= self.scroll + visible {
+            self.scroll = self.selected + 1 - visible;
+        }
+        self.scroll = self.scroll.min(self.max_scroll());
+    }
+
+    fn select(&mut self, row: usize) {
+        if self.row_count() == 0 {
+            return;
+        }
+        self.selected = row.min(self.row_count() - 1);
+        self.focus = Part::Row(self.selected);
+        self.ensure_visible();
+    }
+
+    fn status_text(&self) -> String {
+        if !self.status_note.is_empty() {
+            return self.status_note.clone();
+        }
+        match self.tab {
+            Tab::Startup => format!(
+                "{} of {} startup items enabled. Only your own sign-in entries are listed or changed.",
+                self.config.enabled_count(),
+                self.config.entries.len()
+            ),
+            Tab::Services => "Services are shown for diagnosis; this tool does not change them.".to_string(),
+            Tab::Boot => "Boot settings are shown as read; this tool never writes boot configuration.".to_string(),
+            Tab::General => "Only the Startup tab writes anything, after your confirmation.".to_string(),
+            Tab::Tools => "Launch starts the selected Windows tool.".to_string(),
+        }
+    }
+}
+
+/// The program's own picture (a checklist with sliders), drawn by code.
+pub fn program_icon(size: i32) -> Icon {
+    let mut fb = Framebuffer::new(32, 32, 0);
+    let box_ = Rect::new(5, 3, 22, 26);
+    fb.fill(box_, rgb(0xFFFFFF));
+    fb.frame(box_, rgb(0x3A4652), rgb(0x3A4652));
+    for row in 0..3 {
+        let y = 8 + row * 7;
+        fb.frame(Rect::new(8, y, 6, 6), rgb(0x3A4652), rgb(0x3A4652));
+        if row != 1 {
+            for d in 0..3 {
+                fb.set(9 + d, y + 3 + d / 2, rgb(0x1E7A34));
+                fb.set(12 + d, y + 4 - d, rgb(0x1E7A34));
+            }
+        }
+        fb.hline(17, y + 2, 7, rgb(0x8A94A0));
+    }
+    scale_icon(Icon { width: 32, height: 32, pixels: fb.pixels }, size)
+}
+
+fn scale_icon(icon: Icon, size: i32) -> Icon {
+    if size == 32 {
+        icon
+    } else if size < 32 {
+        icon.downscaled(size.max(1))
+    } else {
+        let pixels = (0..size * size)
+            .map(|i| icon.pixels[((i / size) * 32 / size * 32 + (i % size) * 32 / size) as usize])
+            .collect();
+        Icon { width: size, height: size, pixels }
+    }
+}
+
+fn sunken(fb: &mut Framebuffer, theme: &Theme, r: Rect) {
+    let c = &theme.colors;
+    fb.frame(r, c.shadow, c.highlight);
+    fb.frame(r.inset(1, 1, 1, 1), c.dark_shadow, c.light);
+}
+
+fn raised(fb: &mut Framebuffer, theme: &Theme, r: Rect, pressed: bool) {
+    let c = &theme.colors;
+    fb.fill(r, c.face);
+    if pressed {
+        fb.frame(r, c.dark_shadow, c.highlight);
+        fb.frame(r.inset(1, 1, 1, 1), c.shadow, c.light);
+    } else {
+        fb.frame(r, c.highlight, c.dark_shadow);
+        fb.frame(r.inset(1, 1, 1, 1), c.light, c.shadow);
+    }
+}
+
+fn dotted(fb: &mut Framebuffer, r: Rect, color: u32) {
+    for x in r.x..r.right() {
+        if (x - r.x) % 2 == 0 {
+            fb.set(x, r.y, color);
+            fb.set(x, r.bottom() - 1, color);
+        }
+    }
+    for y in r.y..r.bottom() {
+        if (y - r.y) % 2 == 0 {
+            fb.set(r.x, y, color);
+            fb.set(r.right() - 1, y, color);
+        }
+    }
+}
+
+fn check_box(fb: &mut Framebuffer, theme: &Theme, x: i32, y: i32, checked: bool, enabled: bool) {
+    let rect = Rect::new(x, y, 13, 13);
+    fb.fill(rect, if enabled { rgb(0xFFFFFF) } else { theme.colors.face });
+    sunken(fb, theme, rect);
+    if checked {
+        let color = if enabled { rgb(0x262626) } else { theme.colors.shadow };
+        for d in 0..3 {
+            fb.set(x + 3 + d, y + 6 + d / 2, color);
+            fb.set(x + 3 + d, y + 7 + d / 2, color);
+        }
+        for d in 0..5 {
+            fb.set(x + 6 + d, y + 8 - d, color);
+            fb.set(x + 6 + d, y + 9 - d, color);
+        }
+    }
+}
+
+fn radio(fb: &mut Framebuffer, theme: &Theme, x: i32, y: i32, chosen: bool, enabled: bool) {
+    let (cx, cy) = (x + 6, y + 6);
+    for dy in -6..=6 {
+        let half = (36i32 - dy * dy).isqrt();
+        fb.hline(cx - half, cy + dy, 2 * half + 1, if enabled { rgb(0xFFFFFF) } else { theme.colors.face });
+    }
+    for dy in -6..=6 {
+        let half = (36i32 - dy * dy).isqrt();
+        fb.set(cx - half, cy + dy, theme.colors.shadow);
+        fb.set(cx + half, cy + dy, theme.colors.shadow);
+    }
+    if chosen {
+        for dy in -2..=2 {
+            let half = (4i32 - dy * dy).isqrt();
+            fb.hline(cx - half, cy + dy, 2 * half + 1, rgb(0x262626));
+        }
+    }
+}
+
+impl MsConfigWindow {
+    fn paint_button(&self, fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, rect: Rect, label: &str, part: Part) {
+        raised(fb, theme, rect, self.pressed == Some(part));
+        let enabled = self.enabled(part);
+        let x = rect.x + (rect.w - fonts.regular.measure(label)) / 2;
+        let shift = i32::from(self.pressed == Some(part));
+        let color = if enabled { theme.colors.text } else { theme.colors.shadow };
+        fonts.regular.draw(fb, x + shift, rect.y + (rect.h - fonts.regular.height) / 2 + shift, label, color);
+        if self.focus == part && self.keys {
+            dotted(fb, rect.inset(3, 3, 3, 3), theme.colors.text);
+        }
+    }
+
+    fn paint_general(&self, fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts) {
+        let page = self.page();
+        let x = page.x + 24;
+        let mut y = page.y + 24;
+        fonts.bold.draw(fb, x, y, "Startup selection", theme.colors.text);
+        y += 30;
+        for mode in StartupMode::ALL {
+            radio(fb, theme, x + 12, y, self.config.mode == mode, false);
+            let label = match mode {
+                StartupMode::Normal => "Normal startup - load all device drivers and services",
+                StartupMode::Diagnostic => "Diagnostic startup - load basic devices and services only",
+                StartupMode::Selective => "Selective startup",
+            };
+            fonts.regular.draw(fb, x + 34, y + 1, label, theme.colors.shadow);
+            y += 26;
+        }
+        y += 6;
+        for (checked, label) in [
+            (self.config.load_system_services, "Load system services"),
+            (self.config.load_startup_items, "Load startup items"),
+        ] {
+            check_box(fb, theme, x + 44, y, checked, false);
+            fonts.regular.draw(fb, x + 66, y + 1, label, theme.colors.shadow);
+            y += 26;
+        }
+        y += 18;
+        for line in [
+            "This recreation never writes boot configuration or service settings,",
+            "so the choices above are shown as they stand, not applied from here.",
+            "What it does change - only after you confirm each change - is your",
+            "own startup entries on the Startup tab: your Run key and your",
+            "Startup folder, nothing system-wide and nobody else's.",
+        ] {
+            fonts.regular.draw(fb, x, y, line, rgb(0x404040));
+            y += 18;
+        }
+    }
+
+    fn paint_boot(&self, fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts) {
+        let page = self.page();
+        let x = page.x + 24;
+        let mut y = page.y + 24;
+        fonts.bold.draw(fb, x, y, "Operating system", theme.colors.text);
+        y += 30;
+        if self.config.boot.entries.is_empty() {
+            fonts.regular.draw(fb, x + 12, y, "The boot configuration was not read.", theme.colors.shadow);
+            y += 24;
+        }
+        for entry in &self.config.boot.entries {
+            let mut label = entry.os_name.clone();
+            if entry.is_current {
+                label.push_str("  (current OS)");
+            }
+            if entry.is_default {
+                label.push_str("  (default OS)");
+            }
+            fonts.regular.draw(fb, x + 12, y, &label, theme.colors.text);
+            y += 24;
+        }
+        y += 12;
+        fonts.regular.draw(
+            fb,
+            x,
+            y,
+            &if self.config.boot.timeout_seconds == 0 {
+                "Timeout: not read (the boot configuration is not opened)".to_string()
+            } else {
+                format!("Timeout: {} seconds      Safe boot: {}", self.config.boot.timeout_seconds, if self.config.boot.safe_boot { "on" } else { "off" })
+            },
+            theme.colors.text,
+        );
+        y += 36;
+        for line in [
+            "Shown for diagnosis only. This tool never writes the boot",
+            "configuration (BCD); Windows' own System Configuration and",
+            "bcdedit remain the way to change it, with administrator rights.",
+        ] {
+            fonts.regular.draw(fb, x, y, line, rgb(0x404040));
+            y += 18;
+        }
+    }
+
+    /// One list tab (Startup, Services, Tools): header, rows, scroll bar.
+    fn paint_list(&self, fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts) {
+        let page = self.page();
+        let heading = match self.tab {
+            Tab::Startup => "Startup items that run when you sign in (yours only):",
+            Tab::Services => "Services (shown for diagnosis; not changed from here):",
+            _ => "Diagnostic tools:",
+        };
+        fonts.regular.draw(fb, page.x + 12, page.y + 12, heading, theme.colors.text);
+        let area = self.list_area();
+        let header = Rect::new(area.x, area.y - 21, area.w, 20);
+        fb.fill(Rect::new(area.x, header.y, area.w, area.h + 21), rgb(0xFFFFFF));
+        sunken(fb, theme, Rect::new(area.x, header.y, area.w, area.h + 21).inset(-2, -2, -2, -2));
+        let columns: &[(&str, i32)] = match self.tab {
+            Tab::Startup => &[("Startup Item", 210), ("Command", 300), ("Location", 190)],
+            Tab::Services => &[("Service", 260), ("Manufacturer", 220), ("Status", 120)],
+            _ => &[("Tool Name", 240), ("Description", 460)],
+        };
+        let mut x = area.x;
+        for (title, width) in columns {
+            let rect = Rect::new(x, header.y, *width, 20);
+            raised(fb, theme, rect, false);
+            fonts.regular.draw(fb, rect.x + 5, rect.y + 3, title, theme.colors.text);
+            x += width;
+        }
+        let visible = self.visible_rows();
+        for index in self.scroll..(self.scroll + visible).min(self.row_count()) {
+            let y = area.y + (index - self.scroll) as i32 * ROW_H;
+            let rect = Rect::new(area.x, y, area.w, ROW_H);
+            let selected = index == self.selected;
+            if selected {
+                fb.fill(rect, theme.colors.flash_face);
+            }
+            let color = if selected { theme.colors.flash_text } else { rgb(0x262626) };
+            let mut cells: Vec<(i32, String)> = Vec::new();
+            match self.tab {
+                Tab::Startup => {
+                    if let Some(entry) = self.startup_at(index) {
+                        check_box(fb, theme, area.x + 4, y + 3, entry.enabled, true);
+                        cells = vec![
+                            (210, entry.name.strip_suffix(".lnk").unwrap_or(&entry.name).to_string()),
+                            (300, entry.command.clone()),
+                            (190, entry.location.label().to_string()),
+                        ];
+                        // The name sits right of its check box.
+                        let shown = fonts.regular.elide(&cells[0].1, 210 - 30);
+                        fonts.regular.draw(fb, area.x + 24, y + 3, &shown, color);
+                        cells.remove(0);
+                        x = area.x + 210;
+                    }
+                }
+                Tab::Services => {
+                    if let Some(service) = self.config.visible_services().get(index).copied() {
+                        check_box(fb, theme, area.x + 4, y + 3, service.enabled, false);
+                        cells = vec![
+                            (260, service.name.clone()),
+                            (220, service.manufacturer.clone()),
+                            (120, if service.running { "Running".into() } else { "Stopped".into() }),
+                        ];
+                        let shown = fonts.regular.elide(&cells[0].1, 260 - 30);
+                        fonts.regular.draw(fb, area.x + 24, y + 3, &shown, color);
+                        cells.remove(0);
+                        x = area.x + 260;
+                    }
+                }
+                _ => {
+                    if let Some(tool) = TOOLS.get(index) {
+                        cells = vec![(240, tool.name.to_string()), (460, tool.description.to_string())];
+                        x = area.x;
+                    }
+                }
+            }
+            for (width, cell) in cells {
+                let shown = fonts.regular.elide(&cell, width - 10);
+                fonts.regular.draw(fb, x + 5, y + 3, &shown, color);
+                x += width;
+            }
+            if selected && self.keys && matches!(self.focus, Part::Row(_)) {
+                dotted(fb, rect.inset(1, 1, 1, 1), theme.colors.text);
+            }
+        }
+        if self.row_count() == 0 {
+            let note = match self.tab {
+                Tab::Startup => "No startup items in your Run key or Startup folder.",
+                Tab::Services => "No services could be read (or all are hidden).",
+                _ => "Nothing to show.",
+            };
+            fonts.regular.draw(fb, area.x + 8, area.y + 8, note, rgb(0x595959));
+        }
+        // The scroll bar.
+        if let Some(track) = self.scroll_rect() {
+            fb.fill(track, rgb(0xE8E4DC));
+            for (part, rect, up) in [
+                (Part::ScrollUp, Rect::new(track.x, track.y, SCROLL_W, SCROLL_W), true),
+                (Part::ScrollDown, Rect::new(track.x, track.bottom() - SCROLL_W, SCROLL_W, SCROLL_W), false),
+            ] {
+                raised(fb, theme, rect, self.pressed == Some(part));
+                let (cx, cy) = (rect.x + SCROLL_W / 2, rect.y + SCROLL_W / 2);
+                for d in 0..4 {
+                    let (half, y) = (d, if up { cy + 2 - d } else { cy - 2 + d });
+                    fb.hline(cx - half, y, 2 * half + 1, theme.colors.text);
+                }
+            }
+            if let Some(thumb) = self.thumb_rect() {
+                raised(fb, theme, thumb, self.pressed == Some(Part::ScrollThumb));
+            }
+        }
+        match self.tab {
+            Tab::Startup => {
+                self.paint_button(fb, theme, fonts, self.enable_all_rect(), "Enable all", Part::EnableAll);
+                self.paint_button(fb, theme, fonts, self.disable_all_rect(), "Disable all", Part::DisableAll);
+            }
+            Tab::Services => {
+                let rect = self.hide_microsoft_rect();
+                check_box(fb, theme, rect.x, rect.y + 2, self.config.hide_microsoft_services, true);
+                fonts.regular.draw(fb, rect.x + 20, rect.y + 3, "Hide all Microsoft services", theme.colors.text);
+            }
+            Tab::Tools => {
+                self.paint_button(fb, theme, fonts, self.launch_rect(), "Launch", Part::Launch);
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Form for MsConfigWindow {
+    type Part = Part;
+
+    fn title(&self) -> &str {
+        TITLE
+    }
+
+    fn size(&self) -> (i32, i32) {
+        SIZE
+    }
+
+    fn layout(&mut self, fonts: &Fonts) {
+        let mut x = 12;
+        self.tab_rects = Tab::ALL
+            .iter()
+            .map(|tab| {
+                let w = fonts.regular.measure(tab.label()) + 24;
+                let rect = Rect::new(x, self.tabs_y(), w, 22);
+                x += w + 2;
+                rect
+            })
+            .collect();
+    }
+
+    fn paint(&self, fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts) {
+        let icon = program_icon(16);
+        let buttons = [TitleButton::Minimize, TitleButton::Maximize, TitleButton::Close].map(|button| ButtonLook {
+            button,
+            rect: window::title_button_rect(SIZE.0, button),
+            pressed: self.pressed
+                == Some(match button {
+                    TitleButton::Minimize => Part::Minimize,
+                    TitleButton::Maximize => Part::Maximize,
+                    _ => Part::Close,
+                }),
+            enabled: button != TitleButton::Maximize,
+        });
+        let frame = Frame { era: self.era, title: TITLE, active: self.active, icon: Some(&icon), buttons: &buttons };
+        window::paint_frame(fb, theme, fonts, &frame);
+        // The tab strip and its page.
+        let page = self.page();
+        raised(fb, theme, page, false);
+        for (tab, rect) in Tab::ALL.iter().zip(&self.tab_rects) {
+            let front = *tab == self.tab;
+            let r = if front { Rect::new(rect.x - 2, rect.y - 2, rect.w + 4, rect.h + 2) } else { *rect };
+            raised(fb, theme, r, false);
+            if front {
+                fb.hline(r.x + 1, r.bottom() - 1, r.w - 2, theme.colors.face);
+            }
+            let x = r.x + (r.w - fonts.regular.measure(tab.label())) / 2;
+            fonts.regular.draw(fb, x, r.y + 4, tab.label(), theme.colors.text);
+        }
+        match self.tab {
+            Tab::General => self.paint_general(fb, theme, fonts),
+            Tab::Boot => self.paint_boot(fb, theme, fonts),
+            _ => self.paint_list(fb, theme, fonts),
+        }
+        self.paint_button(fb, theme, fonts, self.ok_rect(), "OK", Part::Ok);
+        self.paint_button(fb, theme, fonts, self.cancel_rect(), "Cancel", Part::Cancel);
+        let status = Rect::new(8, SIZE.1 - STATUS_H - 4, SIZE.0 - 16, STATUS_H);
+        sunken(fb, theme, status);
+        let text = fonts.regular.elide(&self.status_text(), status.w - 12);
+        fonts.regular.draw(fb, status.x + 6, status.y + 4, &text, theme.colors.text);
+    }
+
+    fn hit(&self, x: i32, y: i32) -> Option<Part> {
+        for (button, part) in [(TitleButton::Minimize, Part::Minimize), (TitleButton::Maximize, Part::Maximize), (TitleButton::Close, Part::Close)] {
+            if window::title_button_rect(SIZE.0, button).contains(x, y) {
+                return Some(part);
+            }
+        }
+        if Rect::new(5, 4, 16, 16).contains(x, y) {
+            return Some(Part::Icon);
+        }
+        if let Some(i) = self.tab_rects.iter().position(|r| r.contains(x, y)) {
+            return Some(Part::Tab(i));
+        }
+        if self.ok_rect().contains(x, y) {
+            return Some(Part::Ok);
+        }
+        if self.cancel_rect().contains(x, y) {
+            return Some(Part::Cancel);
+        }
+        match self.tab {
+            Tab::Startup => {
+                if self.enable_all_rect().contains(x, y) {
+                    return Some(Part::EnableAll);
+                }
+                if self.disable_all_rect().contains(x, y) {
+                    return Some(Part::DisableAll);
+                }
+            }
+            Tab::Services => {
+                if self.hide_microsoft_rect().contains(x, y) {
+                    return Some(Part::HideMicrosoft);
+                }
+            }
+            Tab::Tools => {
+                if self.launch_rect().contains(x, y) {
+                    return Some(Part::Launch);
+                }
+            }
+            _ => {}
+        }
+        if self.row_count() > 0 {
+            if let Some(track) = self.scroll_rect()
+                && track.contains(x, y)
+            {
+                if y < track.y + SCROLL_W {
+                    return Some(Part::ScrollUp);
+                }
+                if y >= track.bottom() - SCROLL_W {
+                    return Some(Part::ScrollDown);
+                }
+                if self.thumb_rect().is_some_and(|r| r.contains(x, y)) {
+                    return Some(Part::ScrollThumb);
+                }
+                return Some(Part::ScrollTrack);
+            }
+            let area = self.list_area();
+            if area.contains(x, y) {
+                let row = self.scroll + ((y - area.y) / ROW_H).max(0) as usize;
+                if row < self.row_count() {
+                    // The check box itself toggles; the rest of the row selects.
+                    if x < area.x + 22 {
+                        return Some(match self.tab {
+                            Tab::Startup => Part::ToggleStartup(row),
+                            Tab::Services => Part::ToggleService(row),
+                            _ => Part::Row(row),
+                        });
+                    }
+                    return Some(Part::Row(row));
+                }
+            }
+        }
+        None
+    }
+
+    fn rect(&self, part: Part) -> Option<Rect> {
+        Some(match part {
+            Part::Icon => Rect::new(5, 4, 16, 16),
+            Part::Minimize => window::title_button_rect(SIZE.0, TitleButton::Minimize),
+            Part::Maximize => window::title_button_rect(SIZE.0, TitleButton::Maximize),
+            Part::Close => window::title_button_rect(SIZE.0, TitleButton::Close),
+            Part::Tab(i) => self.tab_rects.get(i).copied()?,
+            Part::Row(i) | Part::ToggleStartup(i) | Part::ToggleService(i) => {
+                let area = self.list_area();
+                if i < self.scroll || i >= self.scroll + self.visible_rows() {
+                    return None;
+                }
+                Rect::new(area.x, area.y + (i - self.scroll) as i32 * ROW_H, area.w, ROW_H)
+            }
+            Part::HideMicrosoft => self.hide_microsoft_rect(),
+            Part::EnableAll => self.enable_all_rect(),
+            Part::DisableAll => self.disable_all_rect(),
+            Part::Launch => self.launch_rect(),
+            Part::Ok => self.ok_rect(),
+            Part::Cancel => self.cancel_rect(),
+            Part::ScrollUp => self.scroll_rect().map(|t| Rect::new(t.x, t.y, SCROLL_W, SCROLL_W))?,
+            Part::ScrollDown => self.scroll_rect().map(|t| Rect::new(t.x, t.bottom() - SCROLL_W, SCROLL_W, SCROLL_W))?,
+            Part::ScrollTrack => self.scroll_rect()?,
+            Part::ScrollThumb => self.thumb_rect()?,
+        })
+    }
+
+    fn enabled(&self, part: Part) -> bool {
+        match part {
+            Part::Maximize => false,
+            Part::EnableAll => self.config.entries.iter().any(|e| !e.enabled),
+            Part::DisableAll => self.config.entries.iter().any(|e| e.enabled),
+            Part::Launch => self.selected_tool().is_some(),
+            _ => true,
+        }
+    }
+
+    fn focus(&self) -> Part {
+        self.focus
+    }
+
+    fn set_focus(&mut self, part: Part) {
+        self.focus = part;
+        if let Part::Row(row) = part {
+            self.select(row);
+        }
+    }
+
+    fn tab_stops(&self) -> Vec<Part> {
+        let mut stops = Vec::new();
+        if self.row_count() > 0 {
+            stops.push(Part::Row(self.selected));
+        }
+        match self.tab {
+            Tab::Startup => {
+                if self.enabled(Part::EnableAll) {
+                    stops.push(Part::EnableAll);
+                }
+                if self.enabled(Part::DisableAll) {
+                    stops.push(Part::DisableAll);
+                }
+            }
+            Tab::Services => stops.push(Part::HideMicrosoft),
+            Tab::Tools => stops.push(Part::Launch),
+            _ => {}
+        }
+        stops.push(Part::Ok);
+        stops.push(Part::Cancel);
+        stops
+    }
+
+    fn set_pressed(&mut self, part: Option<Part>) {
+        self.pressed = part;
+    }
+
+    fn set_active(&mut self, active: bool) {
+        self.active = active;
+    }
+
+    fn show_keys(&mut self) {
+        self.keys = true;
+    }
+
+    fn enter(&self) -> Part {
+        Part::Ok
+    }
+
+    fn escape(&self) -> Part {
+        Part::Cancel
+    }
+
+    fn key(&mut self, key: Key, mods: Mods) -> Option<Vec<Effect<Part>>> {
+        match key {
+            Key::Tab if mods.ctrl => {
+                let at = Tab::ALL.iter().position(|t| *t == self.tab).unwrap_or(0);
+                let next = if mods.shift { (at + Tab::ALL.len() - 1) % Tab::ALL.len() } else { (at + 1) % Tab::ALL.len() };
+                self.set_tab(Tab::ALL[next]);
+            }
+            Key::Up => self.select(self.selected.saturating_sub(1)),
+            Key::Down => self.select(self.selected + 1),
+            Key::PageUp => self.select(self.selected.saturating_sub(self.visible_rows())),
+            Key::PageDown => self.select(self.selected + self.visible_rows()),
+            Key::Home => self.select(0),
+            Key::End => self.select(self.row_count().saturating_sub(1)),
+            Key::Space if matches!(self.focus, Part::Row(_)) => {
+                return Some(match self.tab {
+                    Tab::Startup => vec![Effect::Activate(Part::ToggleStartup(self.selected))],
+                    Tab::Services => vec![Effect::Activate(Part::ToggleService(self.selected))],
+                    _ => Vec::new(),
+                });
+            }
+            _ => return None,
+        }
+        Some(Vec::new())
+    }
+
+    fn typed(&mut self, _ch: char) -> Vec<Effect<Part>> {
+        Vec::new()
+    }
+
+    fn access(&mut self, _ch: char) -> Vec<Effect<Part>> {
+        Vec::new()
+    }
+
+    fn space(&mut self) -> Vec<Effect<Part>> {
+        match self.focus {
+            Part::Ok | Part::Cancel | Part::EnableAll | Part::DisableAll | Part::Launch | Part::HideMicrosoft => {
+                vec![Effect::Activate(self.focus)]
+            }
+            Part::Row(row) => match self.tab {
+                Tab::Startup => vec![Effect::Activate(Part::ToggleStartup(row))],
+                Tab::Services => vec![Effect::Activate(Part::ToggleService(row))],
+                _ => Vec::new(),
+            },
+            _ => Vec::new(),
+        }
+    }
+
+    fn press(&mut self, part: Option<Part>, _x: i32, y: i32) -> Press<Part> {
+        match part {
+            Some(
+                Part::Minimize
+                | Part::Close
+                | Part::Ok
+                | Part::Cancel
+                | Part::EnableAll
+                | Part::DisableAll
+                | Part::Launch
+                | Part::ToggleStartup(_)
+                | Part::ToggleService(_),
+            ) => Press::Hold(part.unwrap()),
+            Some(Part::Icon) => Press::Act(Part::Icon),
+            Some(Part::Tab(i)) => {
+                if let Some(tab) = Tab::ALL.get(i) {
+                    self.set_tab(*tab);
+                }
+                Press::Done
+            }
+            Some(Part::Row(row)) => {
+                self.select(row);
+                Press::Done
+            }
+            Some(Part::HideMicrosoft) => {
+                self.config.hide_microsoft_services = !self.config.hide_microsoft_services;
+                self.selected = 0;
+                self.scroll = 0;
+                Press::Done
+            }
+            Some(Part::ScrollUp) => {
+                self.scroll = self.scroll.saturating_sub(1);
+                Press::Done
+            }
+            Some(Part::ScrollDown) => {
+                self.scroll = (self.scroll + 1).min(self.max_scroll());
+                Press::Done
+            }
+            Some(Part::ScrollTrack) => {
+                let page = self.visible_rows();
+                if self.thumb_rect().is_some_and(|thumb| y < thumb.y) {
+                    self.scroll = self.scroll.saturating_sub(page);
+                } else {
+                    self.scroll = (self.scroll + page).min(self.max_scroll());
+                }
+                Press::Done
+            }
+            Some(Part::ScrollThumb) => Press::Grab(Part::ScrollThumb, self.scroll as i32),
+            _ => Press::Nothing,
+        }
+    }
+
+    fn double_click(&mut self, x: i32, y: i32) -> Option<Vec<Effect<Part>>> {
+        if let Some(Part::Row(row)) = self.hit(x, y) {
+            self.select(row);
+            return Some(match self.tab {
+                Tab::Startup => vec![Effect::Activate(Part::ToggleStartup(row))],
+                Tab::Tools => vec![Effect::Activate(Part::Launch)],
+                _ => Vec::new(),
+            });
+        }
+        None
+    }
+
+    fn drag(&mut self, part: Part, grab_y: i32, value: i32, _x: i32, y: i32) -> bool {
+        if part != Part::ScrollThumb {
+            return false;
+        }
+        let span = self.list_area().h - 2 * SCROLL_W;
+        let rows = if span > 0 { (y - grab_y) * self.row_count() as i32 / span } else { 0 };
+        let scroll = (value + rows).clamp(0, self.max_scroll() as i32) as usize;
+        let changed = scroll != self.scroll;
+        self.scroll = scroll;
+        changed
+    }
+
+    fn wheel(&mut self, notches: i32) {
+        self.scroll = (self.scroll as i32 - notches * 3).clamp(0, self.max_scroll() as i32) as usize;
+    }
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::*;
+    use crate::text::Font;
+
+    fn sample() -> MsConfig {
+        let mut config = MsConfig::new();
+        config.add_entry(StartupEntry::new("OneDrive", "\"C:\\OneDrive.exe\" /background", StartupLocation::CurrentUserRun, true).unwrap());
+        config.add_entry(StartupEntry::new("Chat", "C:\\Chat\\chat.exe", StartupLocation::CurrentUserStartupFolder, false).unwrap());
+        config.services = vec![
+            ServiceEntry { name: "Spooler".into(), manufacturer: "Microsoft Corporation".into(), running: true, enabled: true },
+            ServiceEntry { name: "Updater".into(), manufacturer: "Example Ltd".into(), running: false, enabled: true },
+        ];
+        config.boot.entries = vec![BootEntry { os_name: "Windows 11".into(), is_default: true, is_current: true }];
+        config
+    }
+
+    fn window() -> MsConfigWindow {
+        let mut form = MsConfigWindow::new(Era::Win2000, sample());
+        let regular = Font::parse(include_str!("../tests/fixtures/ms-sans-serif-11px.font")).unwrap();
+        let bold = Font::parse(include_str!("../tests/fixtures/ms-sans-serif-11px-bold.font")).unwrap();
+        form.layout(&Fonts { regular: &regular, bold: &bold });
+        form
+    }
+
+    #[test]
+    fn startup_rows_toggle_only_through_a_confirmed_intention() {
+        let mut form = window();
+        form.set_tab(Tab::Startup);
+        assert_eq!(form.row_count(), 2);
+        // Sorted: the Run entry first.
+        assert_eq!(form.startup_at(0).unwrap().name, "OneDrive");
+        let intent = form.toggle_intent(0).unwrap();
+        assert!(intent.requires_confirmation);
+        assert_eq!(intent.scope, IntentScope::CurrentUserStartup);
+        assert!(!intent.to_enabled);
+        // Nothing changed until the host confirms and writes.
+        assert!(form.config.entries[0].enabled);
+        assert!(form.apply_confirmed(&intent));
+        assert!(!form.config.entries[0].enabled);
+        assert_eq!(form.config.mode, StartupMode::Selective);
+    }
+
+    #[test]
+    fn services_are_display_only_and_hide_microsoft_filters() {
+        let mut form = window();
+        form.set_tab(Tab::Services);
+        assert_eq!(form.row_count(), 2);
+        let intent = form.service_intent(0).unwrap();
+        assert_eq!(intent.scope, IntentScope::ServiceDisplayOnly);
+        assert!(!form.apply_confirmed(&intent), "a service intention is never applied");
+        form.press(Some(Part::HideMicrosoft), 0, 0);
+        assert_eq!(form.row_count(), 1);
+        assert_eq!(form.config.visible_services()[0].name, "Updater");
+    }
+
+    #[test]
+    fn every_tab_paints() {
+        let mut form = window();
+        let regular = Font::parse(include_str!("../tests/fixtures/ms-sans-serif-11px.font")).unwrap();
+        let bold = Font::parse(include_str!("../tests/fixtures/ms-sans-serif-11px-bold.font")).unwrap();
+        let theme = crate::theme::theme(Era::Win2000);
+        for tab in Tab::ALL {
+            form.set_tab(tab);
+            form.layout(&Fonts { regular: &regular, bold: &bold });
+            let mut fb = Framebuffer::new(SIZE.0, SIZE.1, 0);
+            form.paint(&mut fb, theme, &Fonts { regular: &regular, bold: &bold });
+        }
+        assert_eq!(program_icon(16).width, 16);
+    }
+}

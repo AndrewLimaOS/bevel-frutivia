@@ -12,10 +12,12 @@
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use bevel_core::display::form::{DisplayProperties, DisplayWindow, Part};
+use bevel_core::display::form::{DisplayProperties, DisplayWindow, Page, Part};
 use bevel_core::display::items::{self, DesktopItems};
 use bevel_core::display::pattern::{self, PatternWindow};
+use bevel_core::display::saver::{self, RegAction, RegistryState, SaverChoice, SaverSettings};
 use bevel_core::display::{self, Choice, PictureId};
+use bevel_core::screensaver::{SaverEra, SaverId};
 
 use crate::{picture_file, pictures, wallpaper_browse};
 use bevel_core::theme::Era;
@@ -363,6 +365,8 @@ impl Hosted for DisplayHost {
     /// A JPEG or a person's own picture chosen in the list: asked for on its own thread; the
     /// monitor shows the ground until it has come.
     fn input_changed(&mut self) {
+        // The Screen Saver page's preview follows its selection and its page.
+        sync_saver_preview(&self.form.props);
         let Some(id) = self.form.props.to_read() else { return };
         if self.form.props.has_read(&id) {
             return;
@@ -498,6 +502,10 @@ pub fn open() {
         props.set_colors(colors);
         props.screen_size = size;
     }
+    // The Screen Saver page (2026-12-16): the look's savers, the choice in effect
+    // from screensaver.txt, registration off unless it was opted into there.
+    let saver_era = with_app(|app| SaverEra::from_look(app.era, app.bar_style)).unwrap_or(SaverEra::Win2000);
+    props.set_saver_page(saver_era, load_saver_settings().choice());
     let Some(form) = with_app(|app| DisplayWindow::new(props, &app.fonts())) else { return };
     // Near the main screen's top left, as Bevel95's other property windows (Date/Time).
     let place = |w: i32, h: i32| {
@@ -511,6 +519,12 @@ pub fn open() {
     };
     if kit::open(DisplayHost { form }, place).is_some() {
         log("opened Display Properties");
+        // Where the form stands in the window, for the saver preview's child window.
+        let geometry = with_app(|app| app.scale).map(|scale| (scale, kit::origin_of::<DisplayHost>()));
+        if let Ok(mut kept) = SAVER_GEOMETRY.lock() {
+            *kept = geometry;
+        }
+        sync_saver_preview_now();
         // The look's own picture, for the monitor: read anew if it could not be read before (the
         // drive is there now) or was let go once the desktop had made its picture (a large one).
         if let Some(id) = applied.to_read(era) {
@@ -523,6 +537,7 @@ pub fn open() {
 
 /// Closes Display Properties and its Pattern window, applying nothing.
 pub fn close() {
+    stop_saver_preview();
     // An open file window of Browse... goes too; a picture being read for it is dropped.
     wallpaper_browse::close();
     if let Ok(mut b) = BROWSED.lock() {
@@ -592,13 +607,18 @@ fn apply() {
     let mut applied = None;
     let mut icons = (Vec::new(), Vec::new());
     let mut colors = None;
+    let mut saver_applied = None;
     kit::update::<DisplayHost>(|h| {
         if h.form.props.background_changed() {
             applied = Some((h.form.props.xp, h.form.props.era, h.form.props.apply()));
         }
         icons = h.form.props.apply_icons();
         colors = h.form.props.apply_colors();
+        saver_applied = h.form.props.apply_saver();
     });
+    if let Some((choice, registration_changed)) = saver_applied {
+        apply_saver_choice(choice, registration_changed);
+    }
     // The Settings tab's colour mode: through the bar's own message, as the Bevel95 menu's Colors
     // (`bar::set_colors`: saved as `colors`, everything drawn anew). Posted, so that the window is
     // not changed under its own button's handling.
@@ -635,6 +655,11 @@ fn activate(part: Part) {
         Part::PatternButton => open_pattern(),
         Part::CustomizeDesktop => open_items(),
         Part::Browse => browse(),
+        // Settings... and Preview start the saver program beside the bar: /c for the
+        // chosen saver's settings, /s for a full-screen preview of it (the monitor's
+        // little preview is the /p child window, `sync_saver_preview`).
+        Part::SaverSettings => start_saver_program("/c"),
+        Part::SaverPreview => start_saver_program("/s"),
         _ => {}
     }
 }
@@ -670,6 +695,356 @@ fn activate_pattern(part: pattern::Part) {
         pattern::Part::TitleHelp => crate::window_list::launch("https://support.microsoft.com/windows"),
         _ => {}
     }
+}
+
+
+// ---- the Screen Saver page's host side ----
+//
+// The page itself is `bevel_core::display::saver`; here are only the things a host
+// must do: start the saver program (`programs/screensaver`, beside the bar in
+// `programs\`), keep its `/p` preview child window on the page's monitor, save the
+// choice to screensaver.txt, and — only when the person opted in on the page and
+// confirmed it — write the three screen-saver values under
+// HKCU\Control Panel\Desktop that `saver::plan_registration` decided. No system
+// `.scr` file is ever touched; turning the opt-in off restores what was there.
+
+fn saver_file() -> PathBuf {
+    data_dir().join(saver::FILE)
+}
+
+fn load_saver_settings() -> SaverSettings {
+    SaverSettings::parse(&state_file::load(&saver_file()).text().unwrap_or_default())
+}
+
+/// Changes screensaver.txt: read again, changed, written whole; a file that cannot
+/// be read is never replaced.
+fn save_saver_settings(change: impl FnOnce(&mut SaverSettings)) {
+    let path = saver_file();
+    let result = state_file::change(&path, "", |text| {
+        let mut settings = SaverSettings::parse(text);
+        change(&mut settings);
+        settings.to_text()
+    });
+    if let Err(e) = result
+        && !state_file::is_read_only(&e)
+    {
+        log(&format!("display: could not save the screen saver choice to {}: {e}", path_kind(&path)));
+    }
+}
+
+/// The saver program beside the bar (`programs\screensaver.exe` in a copy, flat in a
+/// development folder), when it is there.
+fn saver_program() -> Option<PathBuf> {
+    let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    [dir.join("programs").join("screensaver.exe"), dir.join("screensaver.exe")].into_iter().find(|path| path.is_file())
+}
+
+/// Settings... (`/c`) and Preview (`/s`) on the page: the saver program with the
+/// saver's slug, so it acts on the one selected before Apply.
+fn start_saver_program(switch: &str) {
+    let chosen = kit::with::<DisplayHost, _>(|h| h.form.props.saver.as_ref().and_then(|page| page.chosen())).flatten();
+    let Some(id) = chosen else { return };
+    let Some(program) = saver_program() else {
+        log("display: screensaver.exe is not beside the bar; Settings and Preview do nothing");
+        crate::confirm_window::message(
+            "Display Properties",
+            "The screen saver program (screensaver.exe) was not found beside Bevel95, so this cannot be opened.",
+        );
+        return;
+    };
+    match std::process::Command::new(&program).args([switch, id.slug()]).spawn() {
+        Ok(_) => log(&format!("display: screen saver {switch} for {}", bevel_core::screensaver::info(id).name)),
+        Err(e) => log(&format!("display: could not start the screen saver program: {e}")),
+    }
+}
+
+/// The preview child window and the saver program running in it.
+struct SaverPreview {
+    container: usize,
+    child: std::process::Child,
+    saver: SaverId,
+}
+
+static SAVER_PREVIEW: Mutex<Option<SaverPreview>> = Mutex::new(None);
+/// The window's scale and the form's origin in it, noted when Display Properties
+/// opened (the preview's place in screen pixels comes from these).
+static SAVER_GEOMETRY: Mutex<Option<(bevel_core::scale::Scale, (i32, i32))>> = Mutex::new(None);
+
+/// Stops the preview: the saver program first, then its container window.
+fn stop_saver_preview() {
+    let preview = SAVER_PREVIEW.lock().ok().and_then(|mut kept| kept.take());
+    if let Some(mut preview) = preview {
+        let _ = preview.child.kill();
+        let _ = preview.child.wait();
+        // SAFETY: our own child window of Display Properties.
+        unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(
+                preview.container as windows_sys::Win32::Foundation::HWND,
+            )
+        };
+    }
+}
+
+/// The preview as the page now stands, read through the kit (after opening).
+fn sync_saver_preview_now() {
+    let state = kit::with::<DisplayHost, _>(|h| {
+        (h.form.props.current_page(), h.form.props.saver.as_ref().and_then(|page| page.chosen()), h.form.props.saver_preview_rect())
+    });
+    if let Some((page, chosen, rect)) = state {
+        sync_saver_preview_to(page, chosen, rect);
+    }
+}
+
+/// The preview as the page now stands (from `input_changed`, with the window
+/// borrowed: only the child window and the saver program are touched, never the
+/// kit's own windows).
+fn sync_saver_preview(props: &DisplayProperties) {
+    let chosen = props.saver.as_ref().and_then(|page| page.chosen());
+    sync_saver_preview_to(props.current_page(), chosen, props.saver_preview_rect());
+}
+
+fn sync_saver_preview_to(page: Page, chosen: Option<SaverId>, rect: bevel_core::fb::Rect) {
+    let want = (page == Page::ScreenSaver).then_some(chosen).flatten();
+    let running = SAVER_PREVIEW.lock().ok().and_then(|kept| kept.as_ref().map(|preview| preview.saver));
+    if running == want {
+        return;
+    }
+    stop_saver_preview();
+    let Some(id) = want else { return };
+    let (Some(owner), Some(program)) = (kit::hwnd::<DisplayHost>(), saver_program()) else {
+        if saver_program().is_none() {
+            log("display: screensaver.exe is not beside the bar; the Screen Saver page has no preview");
+        }
+        return;
+    };
+    let Some((scale, origin)) = SAVER_GEOMETRY.lock().ok().and_then(|kept| *kept) else { return };
+    // The monitor's screen in the window's pixels: the form's origin plus the
+    // preview rectangle, scaled as the window is scaled.
+    let (x, y) = (scale.at(origin.0 + rect.x), scale.at(origin.1 + rect.y));
+    let (w, h) = (scale.len(rect.w), scale.len(rect.h));
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, WS_CHILD, WS_VISIBLE};
+    let class = bevel_winkit::util::wide("STATIC");
+    // SAFETY: a system window class; our own window as parent; the container is
+    // destroyed in `stop_saver_preview` (or with Display Properties itself).
+    let container = unsafe {
+        CreateWindowExW(
+            0,
+            class.as_ptr(),
+            bevel_winkit::util::wide("").as_ptr(),
+            WS_CHILD | WS_VISIBLE,
+            x,
+            y,
+            w,
+            h,
+            owner,
+            std::ptr::null_mut(),
+            windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null()),
+            std::ptr::null(),
+        )
+    };
+    if container.is_null() {
+        log("display: the screen saver preview's window could not be made");
+        return;
+    }
+    // `/p <hwnd> <slug>`: the classic preview argument, with our slug extension.
+    match std::process::Command::new(&program).args(["/p", &(container as usize).to_string(), id.slug()]).spawn() {
+        Ok(child) => {
+            if let Ok(mut kept) = SAVER_PREVIEW.lock() {
+                *kept = Some(SaverPreview { container: container as usize, child, saver: id });
+            }
+            log(&format!("display: screen saver preview of {}", bevel_core::screensaver::info(id).name));
+        }
+        Err(e) => {
+            log(&format!("display: could not start the screen saver preview: {e}"));
+            // SAFETY: our own child window, just made.
+            unsafe { windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(container) };
+        }
+    }
+}
+
+/// OK and Apply on the Screen Saver page: the choice is saved; the registration
+/// part, when it changed, is planned by the core and written here — behind an
+/// explicit confirmation when it would replace a screen saver that is not ours.
+fn apply_saver_choice(choice: SaverChoice, registration_changed: bool) {
+    save_saver_settings(|settings| {
+        settings.chosen = choice.chosen;
+        settings.wait_minutes = choice.wait_minutes;
+    });
+    log(&format!(
+        "display: screen saver {}, wait {} minutes{}",
+        choice.chosen.map_or("(None)", |id| bevel_core::screensaver::info(id).name),
+        choice.wait_minutes,
+        if choice.registered { ", registered as the Windows screen saver" } else { "" }
+    ));
+    if !registration_changed {
+        return;
+    }
+    let program = saver_program().map(|path| path.to_string_lossy().into_owned()).unwrap_or_default();
+    let current = read_saver_registry();
+    let saved = load_saver_settings().previous;
+    let plan = saver::plan_registration(choice.registered, choice.chosen, choice.wait_minutes, &program, &current, saved.as_ref());
+    if plan.needs_confirmation && !confirm_registration(choice) {
+        // The person said no: the opt-in goes back off on the page and in the file,
+        // and the registry was never touched.
+        kit::update::<DisplayHost>(|h| {
+            if let Some(page) = h.form.props.saver.as_mut() {
+                page.shown.registered = false;
+                page.applied.registered = false;
+            }
+        });
+        save_saver_settings(|settings| settings.registered = false);
+        log("display: registering the screen saver was not confirmed; nothing was changed");
+        return;
+    }
+    match write_saver_registry(&plan.actions) {
+        Ok(()) => {
+            save_saver_settings(|settings| {
+                settings.registered = plan.registered;
+                settings.previous = plan.previous.clone();
+            });
+            log(if plan.registered {
+                "display: Bevel Frutivia is now the Windows screen saver (turn it off on the Screen Saver page to undo)"
+            } else {
+                "display: the previous Windows screen saver was restored"
+            });
+        }
+        Err(e) => {
+            log(&format!("display: could not write the screen saver registration: {e}"));
+            crate::confirm_window::message(
+                "Display Properties",
+                "Windows would not let Bevel95 change the screen saver registration. Nothing was changed.",
+            );
+        }
+    }
+}
+
+/// The explicit confirmation before registration replaces the current screen saver.
+fn confirm_registration(choice: SaverChoice) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IDYES, MB_ICONQUESTION, MB_YESNO, MessageBoxW};
+    let owner = kit::hwnd::<DisplayHost>().unwrap_or(std::ptr::null_mut());
+    let name = choice.chosen.map_or("the chosen saver", |id| bevel_core::screensaver::info(id).name);
+    let text = format!(
+        "Use {name} as your Windows screen saver?\n\n\
+         Windows will start it after {} minutes without input, instead of your current screen saver. \
+         Your current screen saver is remembered: turning this off on the Screen Saver page restores it. \
+         No system file is replaced.",
+        choice.wait_minutes
+    );
+    // SAFETY: our own window (or none) and terminated strings that live through the call.
+    let answer = unsafe {
+        MessageBoxW(
+            owner,
+            bevel_winkit::util::wide(&text).as_ptr(),
+            bevel_winkit::util::wide("Display Properties").as_ptr(),
+            MB_YESNO | MB_ICONQUESTION,
+        )
+    };
+    answer == IDYES
+}
+
+/// The three screen-saver values under HKCU\Control Panel\Desktop, as they stand.
+fn read_saver_registry() -> RegistryState {
+    use std::ptr::null_mut;
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
+    let read = |name: &str| -> Option<String> {
+        let (key, value) = (bevel_winkit::util::wide("Control Panel\\Desktop"), bevel_winkit::util::wide(name));
+        let mut size = 0u32;
+        // SAFETY: valid strings; the first call only asks for the size.
+        unsafe {
+            if RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), value.as_ptr(), RRF_RT_REG_SZ, null_mut(), null_mut(), &mut size) != 0 {
+                return None;
+            }
+            let mut data = vec![0u8; size as usize];
+            if RegGetValueW(
+                HKEY_CURRENT_USER,
+                key.as_ptr(),
+                value.as_ptr(),
+                RRF_RT_REG_SZ,
+                null_mut(),
+                data.as_mut_ptr().cast(),
+                &mut size,
+            ) != 0
+            {
+                return None;
+            }
+            data.truncate(size as usize);
+            let units: Vec<u16> = data.as_chunks::<2>().0.iter().map(|&pair| u16::from_le_bytes(pair)).collect();
+            Some(String::from_utf16_lossy(&units).trim_end_matches('\0').to_string())
+        }
+    };
+    RegistryState { exe: read("SCRNSAVE.EXE"), active: read("ScreenSaveActive"), timeout: read("ScreenSaveTimeOut") }
+}
+
+/// Writes a plan's actions: only SCRNSAVE.EXE, ScreenSaveActive and
+/// ScreenSaveTimeOut under HKCU\Control Panel\Desktop, then tells Windows through
+/// the documented SystemParametersInfo so the change counts at once.
+fn write_saver_registry(actions: &[RegAction]) -> Result<(), String> {
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
+    use windows_sys::Win32::System::Registry::{
+        HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW,
+    };
+    if actions.is_empty() {
+        return Ok(());
+    }
+    let key_path = bevel_winkit::util::wide("Control Panel\\Desktop");
+    let mut key: HKEY = null_mut();
+    // SAFETY: valid strings and an out-pointer; the key is closed below.
+    let status = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, key_path.as_ptr(), 0, KEY_SET_VALUE, &mut key) };
+    if status != ERROR_SUCCESS {
+        return Err(format!("RegOpenKeyExW error {status}"));
+    }
+    let mut result = Ok(());
+    let mut active: Option<bool> = None;
+    let mut timeout: Option<u32> = None;
+    for action in actions {
+        let (name, value): (&str, Option<String>) = match action {
+            RegAction::SetExe(path) => ("SCRNSAVE.EXE", Some(path.clone())),
+            RegAction::DeleteExe => ("SCRNSAVE.EXE", None),
+            RegAction::SetActive(on) => {
+                active = Some(*on);
+                ("ScreenSaveActive", Some(if *on { "1".into() } else { "0".into() }))
+            }
+            RegAction::DeleteActive => ("ScreenSaveActive", None),
+            RegAction::SetTimeoutSecs(secs) => {
+                timeout = Some(*secs);
+                ("ScreenSaveTimeOut", Some(secs.to_string()))
+            }
+            RegAction::DeleteTimeout => ("ScreenSaveTimeOut", None),
+        };
+        let name = bevel_winkit::util::wide(name);
+        // SAFETY: `key` is open; the data is the terminated string's bytes.
+        let status = unsafe {
+            match &value {
+                Some(text) => {
+                    let data = bevel_winkit::util::wide(text);
+                    RegSetValueExW(key, name.as_ptr(), 0, REG_SZ, data.as_ptr().cast(), (data.len() * 2) as u32)
+                }
+                None => RegDeleteValueW(key, name.as_ptr()),
+            }
+        };
+        if status != ERROR_SUCCESS && status != ERROR_FILE_NOT_FOUND && result.is_ok() {
+            result = Err(format!("registry write error {status}"));
+        }
+    }
+    // SAFETY: opened above.
+    unsafe { RegCloseKey(key) };
+    result?;
+    // The documented way to make it count now, without signing out.
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SPI_SETSCREENSAVEACTIVE, SPI_SETSCREENSAVETIMEOUT, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SystemParametersInfoW,
+    };
+    // SAFETY: plain values; no pointers are read for these two actions.
+    unsafe {
+        if let Some(on) = active {
+            SystemParametersInfoW(SPI_SETSCREENSAVEACTIVE, u32::from(on), null_mut(), SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
+        }
+        if let Some(secs) = timeout {
+            SystemParametersInfoW(SPI_SETSCREENSAVETIMEOUT, secs, null_mut(), SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
+        }
+    }
+    let _ = null::<u8>();
+    Ok(())
 }
 
 /// `Bevel95.Bar.Display` (live tests, by name from a DPI-aware process): wParam 0 opens Display

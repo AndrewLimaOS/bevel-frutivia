@@ -761,3 +761,845 @@ mod tests {
         assert_eq!(unescape("\\q"), "q");
     }
 }
+
+// ---- The note window --------------------------------------------------------------------
+//
+// One floating note as a control kit form: the coloured paper, the header
+// strip with `+` (new note) and `×` (delete this note), the text with a caret
+// and selection, and a footer with the six colour swatches and the font-size
+// buttons. The host owns the collection and the state file; this form owns
+// one note's editing and tells the host, through `Part::New` / `Part::Delete`
+// / `Part::ResizeDone`, when the collection itself must change. Everything
+// else (text, colour, font size) changes in the note itself, which the host
+// reads back and saves after every input.
+//
+// The stored font size is honoured as data and nudges the line spacing; the
+// letters themselves are the look's font, so a 28 pt note does not paint
+// 28 pt letters. That is a stated limit of this form, not a silent one.
+
+use crate::fb::{Framebuffer, Icon, Rect};
+use crate::kit::{Effect, Form, Key, Mods, Pointer, Press};
+use crate::text::Fonts;
+use crate::theme::{Era, Theme, rgb};
+
+/// The program's name (the taskbar button of every note).
+pub const TITLE: &str = "Sticky Notes";
+
+const HEADER_H: i32 = 24;
+const FOOTER_H: i32 = 24;
+const PAD: i32 = 8;
+
+/// The parts of a note window the mouse and keyboard act on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    /// `+` in the header: a new note (the host opens it).
+    New,
+    /// `×` in the header: delete this note (the host confirms and closes).
+    Delete,
+    /// One of the six colour swatches in the footer.
+    Color(usize),
+    /// Font size down / up (the stored size; see the section note).
+    Smaller,
+    Bigger,
+    /// The text itself.
+    Text,
+    /// The bottom-right corner, dragged to resize the note.
+    ResizeCorner,
+    /// A corner drag finished: the host fits the window to the new size.
+    ResizeDone,
+}
+
+/// One wrapped visual line: where it starts in the text (characters), its
+/// text, and the x of every character boundary inside it, for click mapping.
+#[derive(Clone, Debug)]
+struct Line {
+    start: usize,
+    text: String,
+    xs: Vec<i32>,
+}
+
+/// A sticky note window.
+pub struct NoteWindow {
+    /// The note being edited. The host reads it back to save.
+    pub note: Note,
+    era: Era,
+    caret: usize,
+    anchor: Option<usize>,
+    pressed: Option<Part>,
+    active: bool,
+    blink_on: bool,
+    lines: Vec<Line>,
+    line_h: i32,
+    scroll: usize,
+    copy: Option<String>,
+    keys: bool,
+}
+
+impl NoteWindow {
+    pub fn new(note: Note, era: Era) -> NoteWindow {
+        let caret = note.text.chars().count();
+        NoteWindow {
+            note,
+            era,
+            caret,
+            anchor: None,
+            pressed: None,
+            active: true,
+            blink_on: true,
+            lines: Vec::new(),
+            line_h: 16,
+            scroll: 0,
+            copy: None,
+            keys: era.always_shows_keys(),
+        }
+    }
+
+    pub fn era(&self) -> Era {
+        self.era
+    }
+
+    pub fn set_era(&mut self, era: Era) {
+        self.era = era;
+    }
+
+    /// The caret, in characters from the start of the text.
+    pub fn caret(&self) -> usize {
+        self.caret
+    }
+
+    fn text_rect(&self) -> Rect {
+        let (w, h) = self.size();
+        Rect::new(PAD, HEADER_H + 6, (w - 2 * PAD).max(10), (h - HEADER_H - FOOTER_H - 12).max(10))
+    }
+
+    fn new_rect(&self) -> Rect {
+        Rect::new(4, 4, 16, 16)
+    }
+
+    fn delete_rect(&self) -> Rect {
+        Rect::new(self.size().0 - 20, 4, 16, 16)
+    }
+
+    fn swatch_rect(&self, i: usize) -> Rect {
+        let (_, h) = self.size();
+        Rect::new(PAD + i as i32 * 18, h - FOOTER_H + 5, 14, 14)
+    }
+
+    fn smaller_rect(&self) -> Rect {
+        let (w, h) = self.size();
+        Rect::new(w - 76, h - FOOTER_H + 4, 22, 16)
+    }
+
+    fn bigger_rect(&self) -> Rect {
+        let (w, h) = self.size();
+        Rect::new(w - 50, h - FOOTER_H + 4, 22, 16)
+    }
+
+    fn corner_rect(&self) -> Rect {
+        let (w, h) = self.size();
+        Rect::new(w - 14, h - 14, 14, 14)
+    }
+
+    fn char_len(&self) -> usize {
+        self.note.text.chars().count()
+    }
+
+    /// The selected range, if any (start, end) in characters.
+    pub fn selection(&self) -> Option<(usize, usize)> {
+        let anchor = self.anchor?;
+        if anchor == self.caret {
+            None
+        } else {
+            Some((anchor.min(self.caret), anchor.max(self.caret)))
+        }
+    }
+
+    fn selected_text(&self) -> Option<String> {
+        let (start, end) = self.selection()?;
+        Some(self.note.text.chars().skip(start).take(end - start).collect())
+    }
+
+    fn delete_selection(&mut self) -> bool {
+        let Some((start, end)) = self.selection() else { return false };
+        let kept: String = self
+            .note
+            .text
+            .chars()
+            .enumerate()
+            .filter(|(i, _)| *i < start || *i >= end)
+            .map(|(_, c)| c)
+            .collect();
+        self.note.text = kept;
+        self.caret = start;
+        self.anchor = None;
+        true
+    }
+
+    /// Types text at the caret, replacing any selection.
+    pub fn insert(&mut self, text: &str) {
+        self.delete_selection();
+        let at = self.caret.min(self.char_len());
+        let byte = self.note.text.char_indices().nth(at).map_or(self.note.text.len(), |(b, _)| b);
+        self.note.text.insert_str(byte, text);
+        self.caret = at + text.chars().count();
+        self.anchor = None;
+    }
+
+    fn backspace(&mut self) {
+        if self.delete_selection() || self.caret == 0 {
+            return;
+        }
+        let at = self.caret - 1;
+        let byte = self.note.text.char_indices().nth(at).map_or(0, |(b, _)| b);
+        self.note.text.remove(byte);
+        self.caret = at;
+    }
+
+    fn delete_char(&mut self) {
+        if self.delete_selection() || self.caret >= self.char_len() {
+            return;
+        }
+        let byte = self.note.text.char_indices().nth(self.caret).map_or(self.note.text.len(), |(b, _)| b);
+        if byte < self.note.text.len() {
+            self.note.text.remove(byte);
+        }
+    }
+
+    fn move_caret(&mut self, to: usize, extend: bool) {
+        let to = to.min(self.char_len());
+        if extend {
+            if self.anchor.is_none() {
+                self.anchor = Some(self.caret);
+            }
+        } else {
+            self.anchor = None;
+        }
+        self.caret = to;
+    }
+
+    /// The visual line the caret is on and its column x.
+    fn caret_line(&self) -> (usize, i32) {
+        for (i, line) in self.lines.iter().enumerate() {
+            let end = line.start + line.text.chars().count();
+            if self.caret <= end {
+                let col = self.caret - line.start;
+                return (i, line.xs.get(col).copied().unwrap_or(0));
+            }
+        }
+        (self.lines.len().saturating_sub(1), 0)
+    }
+
+    fn move_vertical(&mut self, delta: i32, extend: bool) {
+        if self.lines.is_empty() {
+            return;
+        }
+        let (row, x) = self.caret_line();
+        let row = (row as i32 + delta).clamp(0, self.lines.len() as i32 - 1) as usize;
+        let line = &self.lines[row];
+        let col = line
+            .xs
+            .iter()
+            .enumerate()
+            .min_by_key(|&(_, &lx)| (lx - x).abs())
+            .map_or(0, |(i, _)| i);
+        self.move_caret(line.start + col, extend);
+    }
+
+    fn line_bounds(&self) -> (usize, usize) {
+        if self.lines.is_empty() {
+            return (0, self.char_len());
+        }
+        let (row, _) = self.caret_line();
+        let line = &self.lines[row];
+        (line.start, line.start + line.text.chars().count())
+    }
+
+    /// Where a click in the text lands, in characters.
+    fn position_at(&self, x: i32, y: i32) -> usize {
+        if self.lines.is_empty() {
+            return self.char_len();
+        }
+        let area = self.text_rect();
+        let row = (self.scroll as i32 + (y - area.y).max(0) / self.line_h.max(1))
+            .clamp(0, self.lines.len() as i32 - 1) as usize;
+        let line = &self.lines[row];
+        let rel = x - area.x;
+        let col = line
+            .xs
+            .iter()
+            .enumerate()
+            .min_by_key(|&(_, &lx)| (lx - rel).abs())
+            .map_or(0, |(i, _)| i);
+        line.start + col
+    }
+
+    fn ensure_caret_visible(&mut self) {
+        if self.lines.is_empty() {
+            self.scroll = 0;
+            return;
+        }
+        let visible = (self.text_rect().h / self.line_h.max(1)).max(1) as usize;
+        let (row, _) = self.caret_line();
+        if row < self.scroll {
+            self.scroll = row;
+        } else if row >= self.scroll + visible {
+            self.scroll = row + 1 - visible;
+        }
+        self.scroll = self.scroll.min(self.lines.len().saturating_sub(visible));
+    }
+}
+
+/// Wraps `text` to `width` pixels with `font`, paragraph by paragraph. A word
+/// longer than the line is broken by characters, as the classic notes did.
+fn wrap_lines(font: &crate::text::Font, text: &str, width: i32) -> Vec<Line> {
+    let mut lines = Vec::new();
+    let mut start = 0usize; // character offset of the paragraph
+    for paragraph in text.split('\n') {
+        let mut line = String::new();
+        let mut line_start = start;
+        let mut offset = start;
+        for word in paragraph.split_inclusive(' ') {
+            let word_chars = word.chars().count();
+            if !line.is_empty() && font.measure(&format!("{line}{word}")) > width {
+                lines.push(make_line(font, line_start, std::mem::take(&mut line)));
+                line_start = offset;
+            }
+            // A single word wider than the note: break it by characters.
+            if line.is_empty() && font.measure(word) > width {
+                let mut piece = String::new();
+                let mut piece_start = offset;
+                for (i, ch) in word.chars().enumerate() {
+                    if !piece.is_empty() && font.measure(&format!("{piece}{ch}")) > width {
+                        lines.push(make_line(font, piece_start, std::mem::take(&mut piece)));
+                        piece_start = offset + i;
+                    }
+                    piece.push(ch);
+                }
+                line = piece;
+                line_start = piece_start;
+            } else {
+                line.push_str(word);
+            }
+            offset += word_chars;
+        }
+        lines.push(make_line(font, line_start, line));
+        start = offset + 1; // the '\n'
+    }
+    if lines.is_empty() {
+        lines.push(make_line(font, 0, String::new()));
+    }
+    lines
+}
+
+fn make_line(font: &crate::text::Font, start: usize, text: String) -> Line {
+    let mut xs = Vec::with_capacity(text.chars().count() + 1);
+    let mut prefix = String::new();
+    xs.push(0);
+    for ch in text.chars() {
+        prefix.push(ch);
+        xs.push(font.measure(&prefix));
+    }
+    Line { start, text, xs }
+}
+
+fn paper(color: NoteColor) -> u32 {
+    let (r, g, b) = color.paper_rgb();
+    rgb((u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b))
+}
+
+fn header_color(color: NoteColor) -> u32 {
+    let (r, g, b) = color.header_rgb();
+    rgb((u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b))
+}
+
+/// The program's own picture (a yellow note), drawn by code at `size` pixels.
+pub fn program_icon(size: i32) -> Icon {
+    let mut fb = Framebuffer::new(32, 32, 0);
+    let note = Rect::new(4, 3, 24, 26);
+    fb.fill(note, paper(NoteColor::Yellow));
+    fb.fill(Rect::new(4, 3, 24, 6), header_color(NoteColor::Yellow));
+    fb.frame(note, rgb(0x8A7A3A), rgb(0x8A7A3A));
+    for row in 0..4 {
+        fb.hline(8, 13 + row * 4, 16 - row * 2, rgb(0x6B5E2E));
+    }
+    // The folded corner.
+    for i in 0..5 {
+        fb.hline(23 + i, 24 + i, 5 - i, rgb(0xE8D98A));
+    }
+    scale_icon(Icon { width: 32, height: 32, pixels: fb.pixels }, size)
+}
+
+fn scale_icon(icon: Icon, size: i32) -> Icon {
+    if size == 32 {
+        icon
+    } else if size < 32 {
+        icon.downscaled(size.max(1))
+    } else {
+        let pixels = (0..size * size)
+            .map(|i| icon.pixels[((i / size) * 32 / size * 32 + (i % size) * 32 / size) as usize])
+            .collect();
+        Icon { width: size, height: size, pixels }
+    }
+}
+
+impl Form for NoteWindow {
+    type Part = Part;
+
+    fn title(&self) -> &str {
+        TITLE
+    }
+
+    fn size(&self) -> (i32, i32) {
+        (self.note.width, self.note.height)
+    }
+
+    fn layout(&mut self, fonts: &Fonts) {
+        // The stored font size nudges the spacing (see the section note).
+        let extra = (i32::from(self.note.font_size) - i32::from(DEFAULT_FONT_SIZE)).clamp(-4, 10) / 2;
+        self.line_h = fonts.regular.height + 3 + extra.max(0);
+        self.lines = wrap_lines(fonts.regular, &self.note.text, self.text_rect().w);
+        self.ensure_caret_visible();
+    }
+
+    fn paint(&self, fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts) {
+        let (w, h) = self.size();
+        let ink = rgb(0x262626);
+        fb.fill(Rect::new(0, 0, w, h), paper(self.note.color));
+        fb.fill(Rect::new(0, 0, w, HEADER_H), header_color(self.note.color));
+        fb.frame(Rect::new(0, 0, w, h), rgb(0x9A9A92), rgb(0x6E6E66));
+        // Header: + and ×, the note's first line between them.
+        for (rect, plus) in [(self.new_rect(), true), (self.delete_rect(), false)] {
+            let part = if plus { Part::New } else { Part::Delete };
+            if self.pressed == Some(part) {
+                // held: the frame alone shows it
+                fb.frame(rect, rgb(0x6E6E66), rgb(0x6E6E66));
+            }
+            let (cx, cy) = (rect.x + 8, rect.y + 8);
+            if plus {
+                fb.hline(cx - 4, cy, 9, ink);
+                fb.vline(cx, cy - 4, 9, ink);
+            } else {
+                for d in -4..=4 {
+                    fb.set(cx + d, cy + d, ink);
+                    fb.set(cx + d, cy - d, ink);
+                }
+            }
+        }
+        let heading = {
+            let title = self.note.title();
+            if title.is_empty() { "Sticky Note" } else { title }
+        };
+        let shown = fonts.bold.elide(heading, (w - 52).max(10));
+        fonts.bold.draw(fb, 26, 5, &shown, ink);
+        // The text, with the selection behind it and the caret in front.
+        let area = self.text_rect();
+        let selection = self.selection();
+        let visible = (area.h / self.line_h.max(1)).max(1) as usize;
+        for (row, line) in self.lines.iter().enumerate().skip(self.scroll).take(visible) {
+            let y = area.y + (row - self.scroll) as i32 * self.line_h;
+            if let Some((start, end)) = selection {
+                let line_end = line.start + line.text.chars().count();
+                if end > line.start && start < line_end {
+                    let from = start.max(line.start) - line.start;
+                    let to = end.min(line_end) - line.start;
+                    let x0 = area.x + line.xs.get(from).copied().unwrap_or(0);
+                    let x1 = area.x + line.xs.get(to).copied().unwrap_or(0);
+                    fb.fill(Rect::new(x0, y, (x1 - x0).max(2), fonts.regular.height + 1), theme.colors.flash_face);
+                }
+            }
+            fonts.regular.draw(fb, area.x, y, &line.text, ink);
+        }
+        if self.active && self.blink_on && self.selection().is_none() {
+            let (row, x) = self.caret_line();
+            if row >= self.scroll && row < self.scroll + visible {
+                let y = area.y + (row - self.scroll) as i32 * self.line_h;
+                fb.vline(area.x + x, y, fonts.regular.height, ink);
+            }
+        }
+        // Footer: the six colours, the font-size buttons, the word count.
+        fb.hline(0, h - FOOTER_H, w, header_color(self.note.color));
+        for (i, color) in NoteColor::ALL.iter().enumerate() {
+            let rect = self.swatch_rect(i);
+            fb.fill(rect, paper(*color));
+            let edge = if *color == self.note.color { ink } else { rgb(0x9A9A92) };
+            fb.frame(rect, edge, edge);
+            if *color == self.note.color {
+                fb.frame(rect.inset(1, 1, 1, 1), edge, edge);
+            }
+        }
+        for (rect, label, part) in [
+            (self.smaller_rect(), "A-", Part::Smaller),
+            (self.bigger_rect(), "A+", Part::Bigger),
+        ] {
+            if self.pressed == Some(part) {
+                fb.frame(rect, rgb(0x6E6E66), rgb(0x6E6E66));
+            }
+            fonts.regular.draw(fb, rect.x + 4, rect.y + 2, label, ink);
+        }
+        let words = format!("{} words", self.note.word_count());
+        let words_w = fonts.regular.measure(&words);
+        if self.smaller_rect().x - (PAD + 6 * 18) > words_w + 8 {
+            fonts.regular.draw(fb, self.smaller_rect().x - words_w - 8, h - FOOTER_H + 6, &words, rgb(0x595959));
+        }
+        // The resize corner's grip.
+        let corner = self.corner_rect();
+        for d in 0..3 {
+            fb.hline(corner.right() - 4 - d * 3, corner.bottom() - 3 - d * 3, 3 + d * 3, rgb(0x9A9A92));
+        }
+    }
+
+    fn hit(&self, x: i32, y: i32) -> Option<Part> {
+        if self.new_rect().contains(x, y) {
+            return Some(Part::New);
+        }
+        if self.delete_rect().contains(x, y) {
+            return Some(Part::Delete);
+        }
+        if self.corner_rect().contains(x, y) {
+            return Some(Part::ResizeCorner);
+        }
+        for i in 0..NoteColor::ALL.len() {
+            if self.swatch_rect(i).contains(x, y) {
+                return Some(Part::Color(i));
+            }
+        }
+        if self.smaller_rect().contains(x, y) {
+            return Some(Part::Smaller);
+        }
+        if self.bigger_rect().contains(x, y) {
+            return Some(Part::Bigger);
+        }
+        if self.text_rect().contains(x, y) {
+            return Some(Part::Text);
+        }
+        None
+    }
+
+    fn title_rows(&self) -> std::ops::Range<i32> {
+        0..HEADER_H
+    }
+
+    fn rect(&self, part: Part) -> Option<Rect> {
+        Some(match part {
+            Part::New => self.new_rect(),
+            Part::Delete => self.delete_rect(),
+            Part::Color(i) => self.swatch_rect(i),
+            Part::Smaller => self.smaller_rect(),
+            Part::Bigger => self.bigger_rect(),
+            Part::Text => self.text_rect(),
+            Part::ResizeCorner => self.corner_rect(),
+            Part::ResizeDone => return None,
+        })
+    }
+
+    fn enabled(&self, _part: Part) -> bool {
+        true
+    }
+
+    fn focus(&self) -> Part {
+        Part::Text
+    }
+
+    fn set_focus(&mut self, _part: Part) {}
+
+    fn tab_stops(&self) -> Vec<Part> {
+        vec![Part::Text]
+    }
+
+    fn set_pressed(&mut self, part: Option<Part>) {
+        self.pressed = part;
+    }
+
+    fn show_keys(&mut self) {
+        self.keys = true;
+    }
+
+    fn enter(&self) -> Part {
+        Part::Text
+    }
+
+    fn escape(&self) -> Part {
+        Part::Text
+    }
+
+    fn key(&mut self, key: Key, mods: Mods) -> Option<Vec<Effect<Part>>> {
+        if mods.ctrl {
+            return Some(match key {
+                Key::Other(0x41) => {
+                    // Ctrl+A
+                    self.anchor = Some(0);
+                    self.caret = self.char_len();
+                    Vec::new()
+                }
+                Key::Other(0x43) => {
+                    // Ctrl+C
+                    match self.selected_text() {
+                        Some(text) => {
+                            self.copy = Some(text);
+                            vec![Effect::Copy]
+                        }
+                        None => Vec::new(),
+                    }
+                }
+                Key::Other(0x58) => {
+                    // Ctrl+X
+                    match self.selected_text() {
+                        Some(text) => {
+                            self.copy = Some(text);
+                            self.delete_selection();
+                            vec![Effect::Copy]
+                        }
+                        None => Vec::new(),
+                    }
+                }
+                Key::Other(0x56) => vec![Effect::Paste], // Ctrl+V
+                Key::Other(0x4E) => vec![Effect::Activate(Part::New)], // Ctrl+N
+                Key::Left => {
+                    let to = word_left(&self.note.text, self.caret);
+                    self.move_caret(to, mods.shift);
+                    Vec::new()
+                }
+                Key::Right => {
+                    let to = word_right(&self.note.text, self.caret);
+                    self.move_caret(to, mods.shift);
+                    Vec::new()
+                }
+                _ => Vec::new(),
+            });
+        }
+        match key {
+            Key::Enter => self.insert("\n"),
+            Key::Space => self.insert(" "),
+            Key::Tab => self.insert("\t"),
+            Key::Other(0x08) => self.backspace(),
+            Key::Delete => self.delete_char(),
+            Key::Left => {
+                let to = self.caret.saturating_sub(1);
+                self.move_caret(to, mods.shift);
+            }
+            Key::Right => {
+                let to = self.caret + 1;
+                self.move_caret(to, mods.shift);
+            }
+            Key::Up => self.move_vertical(-1, mods.shift),
+            Key::Down => self.move_vertical(1, mods.shift),
+            Key::Home => {
+                let (start, _) = self.line_bounds();
+                self.move_caret(start, mods.shift);
+            }
+            Key::End => {
+                let (_, end) = self.line_bounds();
+                self.move_caret(end, mods.shift);
+            }
+            Key::PageUp => self.move_vertical(-10, mods.shift),
+            Key::PageDown => self.move_vertical(10, mods.shift),
+            Key::Escape => self.anchor = None,
+            _ => return None,
+        }
+        Some(Vec::new())
+    }
+
+    fn typed(&mut self, ch: char) -> Vec<Effect<Part>> {
+        if !ch.is_control() {
+            let mut buf = [0u8; 4];
+            self.insert(ch.encode_utf8(&mut buf));
+        }
+        Vec::new()
+    }
+
+    fn access(&mut self, ch: char) -> Vec<Effect<Part>> {
+        match ch.to_ascii_lowercase() {
+            'n' => vec![Effect::Activate(Part::New)],
+            'd' => vec![Effect::Activate(Part::Delete)],
+            _ => Vec::new(),
+        }
+    }
+
+    fn space(&mut self) -> Vec<Effect<Part>> {
+        self.insert(" ");
+        Vec::new()
+    }
+
+    fn press(&mut self, part: Option<Part>, x: i32, y: i32) -> Press<Part> {
+        match part {
+            Some(Part::New | Part::Delete) => Press::Hold(part.unwrap()),
+            Some(Part::Color(i)) => {
+                if let Some(color) = NoteColor::ALL.get(i) {
+                    self.note.color = *color;
+                }
+                Press::Done
+            }
+            Some(Part::Smaller) => {
+                let size = self.note.font_size.saturating_sub(1);
+                self.note.set_font_size(size);
+                Press::Done
+            }
+            Some(Part::Bigger) => {
+                let size = self.note.font_size.saturating_add(1);
+                self.note.set_font_size(size);
+                Press::Done
+            }
+            Some(Part::Text) => {
+                let at = self.position_at(x, y);
+                self.move_caret(at, false);
+                Press::Done
+            }
+            Some(Part::ResizeCorner) => Press::Grab(Part::ResizeCorner, self.note.width),
+            _ => Press::Nothing,
+        }
+    }
+
+    fn drag(&mut self, part: Part, _grab_y: i32, _value: i32, x: i32, y: i32) -> bool {
+        if part != Part::ResizeCorner {
+            return false;
+        }
+        let before = (self.note.width, self.note.height);
+        self.note.resize(x + 7, y + 7);
+        (self.note.width, self.note.height) != before
+    }
+
+    fn dropped(&mut self, part: Part, _x: i32, _y: i32) -> Vec<Effect<Part>> {
+        if part == Part::ResizeCorner {
+            vec![Effect::Activate(Part::ResizeDone)]
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn set_active(&mut self, active: bool) {
+        self.active = active;
+    }
+
+    fn wheel(&mut self, notches: i32) {
+        let visible = (self.text_rect().h / self.line_h.max(1)).max(1) as usize;
+        let max = self.lines.len().saturating_sub(visible);
+        self.scroll = (self.scroll as i32 - notches * 3).clamp(0, max as i32) as usize;
+    }
+
+    fn paste(&mut self, text: &str) {
+        self.insert(&text.replace("\r\n", "\n").replace('\r', "\n"));
+    }
+
+    fn take_copy(&mut self) -> Option<String> {
+        self.copy.take()
+    }
+
+    fn pointer(&self, x: i32, y: i32) -> Pointer {
+        if self.text_rect().contains(x, y) {
+            Pointer::Text
+        } else {
+            Pointer::Arrow
+        }
+    }
+
+    fn has_caret(&self) -> bool {
+        true
+    }
+
+    fn blink(&mut self, on: bool) {
+        self.blink_on = on;
+    }
+}
+
+/// The start of the word before `caret` (Ctrl+Left).
+fn word_left(text: &str, caret: usize) -> usize {
+    let chars: Vec<char> = text.chars().collect();
+    let mut at = caret.min(chars.len());
+    while at > 0 && chars[at - 1].is_whitespace() {
+        at -= 1;
+    }
+    while at > 0 && !chars[at - 1].is_whitespace() {
+        at -= 1;
+    }
+    at
+}
+
+/// The start of the word after `caret` (Ctrl+Right).
+fn word_right(text: &str, caret: usize) -> usize {
+    let chars: Vec<char> = text.chars().collect();
+    let mut at = caret.min(chars.len());
+    while at < chars.len() && !chars[at].is_whitespace() {
+        at += 1;
+    }
+    while at < chars.len() && chars[at].is_whitespace() {
+        at += 1;
+    }
+    at
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::*;
+    use crate::text::Font;
+
+    fn fonts() -> (Font, Font) {
+        (
+            Font::parse(include_str!("../tests/fixtures/ms-sans-serif-11px.font")).unwrap(),
+            Font::parse(include_str!("../tests/fixtures/ms-sans-serif-11px-bold.font")).unwrap(),
+        )
+    }
+
+    fn window(text: &str) -> NoteWindow {
+        let mut note = Note::new(1, 40, 40);
+        note.text = text.to_string();
+        let mut form = NoteWindow::new(note, Era::Win2000);
+        let (regular, bold) = fonts();
+        form.layout(&Fonts { regular: &regular, bold: &bold });
+        form
+    }
+
+    #[test]
+    fn typing_selection_and_delete_edit_the_note() {
+        let mut form = window("comprar leite");
+        form.move_caret(7, false);
+        form.insert(" pão e");
+        assert_eq!(form.note.text, "comprar pão e leite");
+        // Select "pão" and cut it.
+        form.anchor = Some(8);
+        form.caret = 11;
+        let effects = form.key(Key::Other(0x58), Mods { shift: false, ctrl: true }).unwrap();
+        assert_eq!(effects, vec![Effect::Copy]);
+        assert_eq!(form.take_copy().as_deref(), Some("pão"));
+        assert_eq!(form.note.text, "comprar  e leite");
+        form.key(Key::Other(0x08), Mods::default());
+        assert_eq!(form.note.text, "comprar e leite");
+    }
+
+    #[test]
+    fn wrap_and_click_mapping_agree() {
+        let mut form = window("uma nota bem longa que certamente quebra em varias linhas dentro do papel amarelo");
+        assert!(form.lines.len() > 1, "wrapped: {:?}", form.lines.iter().map(|l| &l.text).collect::<Vec<_>>());
+        // Clicking at the start of the second line lands at its first character.
+        let area = form.text_rect();
+        let at = form.position_at(area.x, area.y + form.line_h);
+        assert_eq!(at, form.lines[1].start);
+        form.move_caret(0, false);
+        form.move_vertical(1, false);
+        assert_eq!(form.caret, form.lines[1].start);
+    }
+
+    #[test]
+    fn colour_and_font_buttons_change_the_note() {
+        let mut form = window("oi");
+        assert_eq!(form.press(Some(Part::Color(3)), 0, 0), Press::Done);
+        assert_eq!(form.note.color, NoteColor::Pink);
+        form.press(Some(Part::Bigger), 0, 0);
+        assert_eq!(form.note.font_size, DEFAULT_FONT_SIZE + 1);
+        form.press(Some(Part::Smaller), 0, 0);
+        form.press(Some(Part::Smaller), 0, 0);
+        assert_eq!(form.note.font_size, DEFAULT_FONT_SIZE - 1);
+    }
+
+    #[test]
+    fn the_note_paints_its_paper_and_header() {
+        let form = window("lembrar do café");
+        let (regular, bold) = fonts();
+        let theme = crate::theme::theme(Era::Win2000);
+        let mut fb = Framebuffer::new(form.size().0, form.size().1, 0);
+        form.paint(&mut fb, theme, &Fonts { regular: &regular, bold: &bold });
+        assert_eq!(fb.get(2, 2), header_color(NoteColor::Yellow));
+        assert_eq!(fb.get(2, HEADER_H + 2), paper(NoteColor::Yellow));
+        assert_eq!(program_icon(16).width, 16);
+        assert_eq!(program_icon(32).height, 32);
+    }
+}

@@ -134,7 +134,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "freecell"
+version = "0.2.0"
+dependencies = [
+ "bevel-core",
+ "bevel-winkit",
+ "windows-sys",
+]
+
+[[package]]
 name = "hearts"
+version = "0.2.0"
+dependencies = [
+ "bevel-core",
+ "bevel-winkit",
+ "windows-sys",
+]
+
+[[package]]
+name = "mahjong"
 version = "0.2.0"
 dependencies = [
  "bevel-core",
@@ -181,6 +199,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "msconfig"
+version = "0.2.0"
+dependencies = [
+ "bevel-core",
+ "bevel-winkit",
+ "windows-sys",
+]
+
+[[package]]
 name = "notepad"
 version = "0.2.0"
 dependencies = [
@@ -191,6 +218,15 @@ dependencies = [
 
 [[package]]
 name = "paint"
+version = "0.2.0"
+dependencies = [
+ "bevel-core",
+ "bevel-winkit",
+ "windows-sys",
+]
+
+[[package]]
+name = "pinball"
 version = "0.2.0"
 dependencies = [
  "bevel-core",
@@ -229,6 +265,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "screensaver"
+version = "0.2.0"
+dependencies = [
+ "bevel-core",
+ "bevel-winkit",
+ "windows-sys",
+]
+
+[[package]]
 name = "simd-adler32"
 version = "0.3.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -236,6 +281,24 @@ checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
 
 [[package]]
 name = "solitaire"
+version = "0.2.0"
+dependencies = [
+ "bevel-core",
+ "bevel-winkit",
+ "windows-sys",
+]
+
+[[package]]
+name = "sticky-notes"
+version = "0.2.0"
+dependencies = [
+ "bevel-core",
+ "bevel-winkit",
+ "windows-sys",
+]
+
+[[package]]
+name = "task-manager"
 version = "0.2.0"
 dependencies = [
  "bevel-core",
@@ -256,6 +319,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
 dependencies = [
  "windows-link",
+]
+
+[[package]]
+name = "wordpad"
+version = "0.2.0"
+dependencies = [
+ "bevel-core",
+ "bevel-winkit",
+ "windows-sys",
 ]
 
 [[package]]

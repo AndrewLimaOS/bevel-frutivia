@@ -1467,3 +1467,1632 @@ mod tests {
         let _ = bold();
     }
 }
+
+// ---- The window -------------------------------------------------------------------------
+//
+// The classic WordPad window as a control kit form: menu bar, formatting
+// toolbar, the page, and a status bar, editing the [`Document`] above. The
+// host owns files (Open/Save dialogs, reading and writing RTF or plain text)
+// and the clipboard; this form owns the caret, the selection, undo and every
+// formatting command, and asks the host through `Part::Ask` for the rest.
+//
+// Painting honesty: bold, underline, strikethrough, colour, alignment and
+// lists paint as they will save. The font family, the point size and italic
+// are kept exactly in the document (and in the RTF) but paint in the look's
+// own letters at its size — the form has only the regular and bold faces the
+// host hands it. That limit is stated here rather than hidden.
+
+use crate::fb::{Framebuffer, Icon, Rect};
+use crate::kit::{Effect, Form, Key, Mods, Pointer, Press};
+use crate::paint::{Mark, Menu, MenuEntry};
+use crate::text::{Fonts, split_access_key};
+use crate::theme::{Era, Theme, rgb};
+use crate::window::{self, ButtonLook, Frame as WindowFrame, TitleButton, TitleLook};
+
+/// The menu bar's titles.
+pub const MENUS: [&str; 5] = ["&File", "&Edit", "&View", "F&ormat", "&Help"];
+/// The fonts the toolbar's font box cycles through.
+pub const FONTS: [&str; 8] = [
+    "Calibri", "Arial", "Times New Roman", "Courier New", "Verdana", "Georgia", "Comic Sans MS", "Segoe UI",
+];
+/// The sizes the toolbar's size box cycles through, in points.
+pub const SIZES: [u16; 12] = [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 36];
+/// The colours the toolbar's colour button cycles through (`None`: automatic).
+pub const COLORS: [Option<Rgb>; 8] = [
+    None,
+    Some(Rgb::BLACK),
+    Some(Rgb::RED),
+    Some(Rgb::BLUE),
+    Some(Rgb::GREEN),
+    Some(Rgb::new(128, 0, 128)),
+    Some(Rgb::new(255, 128, 0)),
+    Some(Rgb::new(128, 128, 128)),
+];
+
+const SIZE: (i32, i32) = (840, 640);
+const TOOLBAR_H: i32 = 30;
+const STATUS_H: i32 = 22;
+const SCROLL_W: i32 = 16;
+const MARGIN: i32 = 36;
+
+/// What the menus and keys ask for. Editing and formatting commands the form
+/// carries out itself ([`WordPadWindow::command`] returns true); file and
+/// clipboard commands are the host's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Command {
+    New,
+    Open,
+    Save,
+    SaveAs,
+    Exit,
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+    StatusBar,
+    Bold,
+    Italic,
+    Underline,
+    Strikethrough,
+    Bullets,
+    Numbering,
+    Align(Alignment),
+    Larger,
+    Smaller,
+    NextFont,
+    NextColor,
+    About,
+}
+
+/// Toolbar buttons, left to right.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tool {
+    Font,
+    Size,
+    Bold,
+    Italic,
+    Underline,
+    Strikethrough,
+    Color,
+    AlignLeft,
+    AlignCenter,
+    AlignRight,
+    AlignJustify,
+    Bullets,
+    Numbering,
+}
+
+impl Tool {
+    pub const ALL: [Self; 13] = [
+        Self::Font,
+        Self::Size,
+        Self::Bold,
+        Self::Italic,
+        Self::Underline,
+        Self::Strikethrough,
+        Self::Color,
+        Self::AlignLeft,
+        Self::AlignCenter,
+        Self::AlignRight,
+        Self::AlignJustify,
+        Self::Bullets,
+        Self::Numbering,
+    ];
+
+    fn command(self) -> Command {
+        match self {
+            Self::Font => Command::NextFont,
+            Self::Size => Command::Larger,
+            Self::Bold => Command::Bold,
+            Self::Italic => Command::Italic,
+            Self::Underline => Command::Underline,
+            Self::Strikethrough => Command::Strikethrough,
+            Self::Color => Command::NextColor,
+            Self::AlignLeft => Command::Align(Alignment::Left),
+            Self::AlignCenter => Command::Align(Alignment::Center),
+            Self::AlignRight => Command::Align(Alignment::Right),
+            Self::AlignJustify => Command::Align(Alignment::Justify),
+            Self::Bullets => Command::Bullets,
+            Self::Numbering => Command::Numbering,
+        }
+    }
+}
+
+/// The parts of the window the mouse and keyboard act on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    Icon,
+    Minimize,
+    Maximize,
+    Close,
+    Menu(usize),
+    Tool(usize),
+    Page,
+    ScrollUp,
+    ScrollDown,
+    ScrollTrack,
+    ScrollThumb,
+    Ask(Command),
+}
+
+#[derive(Clone, Debug)]
+struct Segment {
+    start: usize,
+    text: String,
+    format: CharFormat,
+    x: i32,
+    width: i32,
+}
+
+#[derive(Clone, Debug)]
+struct VLine {
+    start: usize,
+    end: usize,
+    alignment: Alignment,
+    marker: Option<String>,
+    indent: i32,
+    width: i32,
+    segments: Vec<Segment>,
+}
+
+/// The WordPad window.
+pub struct WordPadWindow {
+    era: Era,
+    /// The document being edited. The host reads it to save.
+    pub doc: Document,
+    caret: usize,
+    anchor: Option<usize>,
+    pending: Option<CharFormat>,
+    modified: bool,
+    file_name: Option<String>,
+    title: String,
+    undo: Vec<(Document, usize)>,
+    redo: Vec<(Document, usize)>,
+    typing_run: bool,
+    lines: Vec<VLine>,
+    line_h: i32,
+    scroll: usize,
+    status_bar: bool,
+    titles: Vec<Rect>,
+    tool_rects: Vec<Rect>,
+    chosen: Option<usize>,
+    menu_open: bool,
+    by_keyboard: bool,
+    keys: bool,
+    pressed: Option<Part>,
+    active: bool,
+    blink_on: bool,
+}
+
+impl WordPadWindow {
+    pub fn new(era: Era) -> WordPadWindow {
+        let mut form = WordPadWindow {
+            era,
+            doc: Document::new(),
+            caret: 0,
+            anchor: None,
+            pending: None,
+            modified: false,
+            file_name: None,
+            title: String::new(),
+            undo: Vec::new(),
+            redo: Vec::new(),
+            typing_run: false,
+            lines: Vec::new(),
+            line_h: 16,
+            scroll: 0,
+            status_bar: true,
+            titles: Vec::new(),
+            tool_rects: Vec::new(),
+            chosen: None,
+            menu_open: false,
+            by_keyboard: false,
+            keys: era.always_shows_keys(),
+            pressed: None,
+            active: true,
+            blink_on: true,
+        };
+        form.refresh_title();
+        form
+    }
+
+    pub fn era(&self) -> Era {
+        self.era
+    }
+
+    pub fn set_era(&mut self, era: Era) {
+        self.era = era;
+    }
+
+    pub fn modified(&self) -> bool {
+        self.modified
+    }
+
+    pub fn caret(&self) -> usize {
+        self.caret
+    }
+
+    /// A document the host read (or a fresh one), under `file_name`.
+    pub fn set_document(&mut self, doc: Document, file_name: Option<String>) {
+        self.doc = doc;
+        self.doc.normalize();
+        self.file_name = file_name;
+        self.caret = 0;
+        self.anchor = None;
+        self.pending = None;
+        self.undo.clear();
+        self.redo.clear();
+        self.scroll = 0;
+        self.modified = false;
+        self.refresh_title();
+    }
+
+    /// The host saved: the document is clean under this name now.
+    pub fn mark_saved(&mut self, file_name: Option<String>) {
+        self.file_name = file_name;
+        self.modified = false;
+        self.refresh_title();
+    }
+
+    fn refresh_title(&mut self) {
+        let name = self.file_name.as_deref().unwrap_or("Document");
+        self.title = format!("{name} - WordPad");
+    }
+
+    fn page_rect(&self) -> Rect {
+        let top = window::CLIENT_Y_WITH_MENU + TOOLBAR_H + 4;
+        let bottom = if self.status_bar { SIZE.1 - STATUS_H - 6 } else { SIZE.1 - 6 };
+        Rect::new(6, top, SIZE.0 - 12, bottom - top)
+    }
+
+    fn text_rect(&self) -> Rect {
+        let page = self.page_rect();
+        Rect::new(page.x + MARGIN, page.y + 14, page.w - 2 * MARGIN - SCROLL_W, page.h - 28)
+    }
+
+    fn selection(&self) -> Option<(usize, usize)> {
+        let anchor = self.anchor?;
+        if anchor == self.caret {
+            None
+        } else {
+            Some((anchor.min(self.caret), anchor.max(self.caret)))
+        }
+    }
+
+    /// The selected text, for Edit > Copy.
+    pub fn copy_text(&self) -> Option<String> {
+        let (start, end) = self.selection()?;
+        Some(self.doc.to_plain_text().chars().skip(start).take(end - start).collect())
+    }
+
+    /// The selected text, removed, for Edit > Cut.
+    pub fn cut_text(&mut self) -> Option<String> {
+        let text = self.copy_text()?;
+        self.push_undo(false);
+        let (start, end) = self.selection().unwrap();
+        self.caret = self.doc.delete_range(start, end);
+        self.anchor = None;
+        self.changed();
+        Some(text)
+    }
+
+    /// Clipboard text in at the caret (Edit > Paste).
+    pub fn paste_text(&mut self, text: &str) {
+        self.insert_text(text);
+    }
+
+    /// The format the toolbar shows: the pending format, the selection's, or
+    /// the caret's.
+    pub fn current_format(&self) -> CharFormat {
+        if let Some(format) = &self.pending {
+            return format.clone();
+        }
+        match self.selection() {
+            Some((start, _)) => self.doc.format_at(start + 1),
+            None => self.doc.format_at(self.caret),
+        }
+    }
+
+    fn changed(&mut self) {
+        self.modified = true;
+    }
+
+    fn push_undo(&mut self, typing: bool) {
+        if typing && self.typing_run {
+            return;
+        }
+        self.typing_run = typing;
+        self.undo.push((self.doc.clone(), self.caret));
+        if self.undo.len() > 100 {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+    }
+
+    fn insert_text(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        self.push_undo(!text.contains('\n'));
+        if let Some((start, end)) = self.selection() {
+            self.caret = self.doc.delete_range(start, end);
+            self.anchor = None;
+        }
+        self.caret = match &self.pending {
+            Some(format) => self.doc.insert_text_with_format(self.caret, text, format),
+            None => self.doc.insert_text(self.caret, text),
+        };
+        self.changed();
+    }
+
+    fn delete_backward(&mut self) {
+        self.push_undo(false);
+        if let Some((start, end)) = self.selection() {
+            self.caret = self.doc.delete_range(start, end);
+            self.anchor = None;
+        } else if self.caret > 0 {
+            self.caret = self.doc.delete_range(self.caret - 1, self.caret);
+        } else {
+            return;
+        }
+        self.changed();
+    }
+
+    fn delete_forward(&mut self) {
+        self.push_undo(false);
+        if let Some((start, end)) = self.selection() {
+            self.caret = self.doc.delete_range(start, end);
+            self.anchor = None;
+        } else if self.caret < self.doc.char_len() {
+            self.caret = self.doc.delete_range(self.caret, self.caret + 1);
+        } else {
+            return;
+        }
+        self.changed();
+    }
+
+    fn move_caret(&mut self, to: usize, extend: bool) {
+        let to = to.min(self.doc.char_len());
+        if extend {
+            if self.anchor.is_none() {
+                self.anchor = Some(self.caret);
+            }
+        } else {
+            self.anchor = None;
+            self.pending = None;
+        }
+        self.caret = to;
+        self.typing_run = false;
+    }
+
+    fn caret_line(&self) -> (usize, i32) {
+        for (i, line) in self.lines.iter().enumerate() {
+            if self.caret <= line.end {
+                return (i, self.x_at(line, self.caret));
+            }
+        }
+        (self.lines.len().saturating_sub(1), 0)
+    }
+
+    fn x_at(&self, line: &VLine, position: usize) -> i32 {
+        for segment in &line.segments {
+            let end = segment.start + segment.text.chars().count();
+            if position <= end {
+                let col = position - segment.start;
+                let prefix: String = segment.text.chars().take(col).collect();
+                // Proportional letters: the segment's width spread by characters
+                // is wrong in detail, so the layout stored each segment's width
+                // and the paint measures exactly; here a share is enough for
+                // vertical movement and the caret is painted from segments.
+                let share = if segment.text.is_empty() {
+                    0
+                } else {
+                    segment.width * prefix.chars().count() as i32 / segment.text.chars().count().max(1) as i32
+                };
+                return line.indent + segment.x + share;
+            }
+        }
+        line.indent + line.width
+    }
+
+    fn move_vertical(&mut self, delta: i32, extend: bool) {
+        if self.lines.is_empty() {
+            return;
+        }
+        let (row, x) = self.caret_line();
+        let row = (row as i32 + delta).clamp(0, self.lines.len() as i32 - 1) as usize;
+        let line = &self.lines[row];
+        // The boundary in this line nearest x.
+        let mut best = line.start;
+        let mut best_d = i32::MAX;
+        for position in line.start..=line.end {
+            let d = (self.x_at(line, position) - x).abs();
+            if d < best_d {
+                best_d = d;
+                best = position;
+            }
+        }
+        self.move_caret(best, extend);
+    }
+
+    fn position_at(&self, x: i32, y: i32) -> usize {
+        if self.lines.is_empty() {
+            return 0;
+        }
+        let area = self.text_rect();
+        let row = (self.scroll as i32 + (y - area.y).max(0) / self.line_h.max(1))
+            .clamp(0, self.lines.len() as i32 - 1) as usize;
+        let line = &self.lines[row];
+        let rel = x - area.x - self.line_offset(line);
+        let mut best = line.start;
+        let mut best_d = i32::MAX;
+        for position in line.start..=line.end {
+            let d = (self.x_at(line, position) - rel).abs();
+            if d < best_d {
+                best_d = d;
+                best = position;
+            }
+        }
+        best
+    }
+
+    /// Where a line's text starts inside the text area (alignment).
+    fn line_offset(&self, line: &VLine) -> i32 {
+        let width = self.text_rect().w;
+        match line.alignment {
+            Alignment::Center => ((width - line.indent - line.width) / 2).max(0),
+            Alignment::Right => (width - line.indent - line.width).max(0),
+            _ => 0,
+        }
+    }
+
+    fn visible_lines(&self) -> usize {
+        (self.text_rect().h / self.line_h.max(1)).max(1) as usize
+    }
+
+    fn max_scroll(&self) -> usize {
+        self.lines.len().saturating_sub(self.visible_lines())
+    }
+
+    fn ensure_caret_visible(&mut self) {
+        if self.lines.is_empty() {
+            self.scroll = 0;
+            return;
+        }
+        let visible = self.visible_lines();
+        let (row, _) = self.caret_line();
+        if row < self.scroll {
+            self.scroll = row;
+        } else if row >= self.scroll + visible {
+            self.scroll = row + 1 - visible;
+        }
+        self.scroll = self.scroll.min(self.max_scroll());
+    }
+
+    /// Applies a character-format change to the selection, or sets the
+    /// pending format typing will take.
+    fn apply_patch(&mut self, patch: FormatPatch) {
+        match self.selection() {
+            Some((start, end)) => {
+                self.push_undo(false);
+                self.doc.apply_format(start, end, &patch);
+                self.changed();
+            }
+            None => {
+                let mut format = self.current_format();
+                patch.apply(&mut format);
+                self.pending = Some(format);
+            }
+        }
+    }
+
+    /// Carries out a command the form owns. False: the host's (files,
+    /// clipboard, About).
+    pub fn command(&mut self, command: Command) -> bool {
+        match command {
+            Command::Undo => {
+                if let Some((doc, caret)) = self.undo.pop() {
+                    self.redo.push((std::mem::replace(&mut self.doc, doc), self.caret));
+                    self.caret = caret.min(self.doc.char_len());
+                    self.anchor = None;
+                    self.changed();
+                }
+            }
+            Command::Redo => {
+                if let Some((doc, caret)) = self.redo.pop() {
+                    self.undo.push((std::mem::replace(&mut self.doc, doc), self.caret));
+                    self.caret = caret.min(self.doc.char_len());
+                    self.anchor = None;
+                    self.changed();
+                }
+            }
+            Command::SelectAll => {
+                self.anchor = Some(0);
+                self.caret = self.doc.char_len();
+            }
+            Command::StatusBar => self.status_bar = !self.status_bar,
+            Command::Bold => {
+                let on = !self.current_format().bold;
+                self.apply_patch(FormatPatch::bold(on));
+            }
+            Command::Italic => {
+                let on = !self.current_format().italic;
+                self.apply_patch(FormatPatch::italic(on));
+            }
+            Command::Underline => {
+                let on = !self.current_format().underline;
+                self.apply_patch(FormatPatch::underline(on));
+            }
+            Command::Strikethrough => {
+                let on = !self.current_format().strikethrough;
+                self.apply_patch(FormatPatch { strikethrough: Some(on), ..FormatPatch::default() });
+            }
+            Command::Bullets | Command::Numbering => {
+                let kind = if command == Command::Bullets { ListKind::Bullet } else { ListKind::Number };
+                let (start, end) = self.selection().unwrap_or((self.caret, self.caret));
+                self.push_undo(false);
+                // Toggling the same list off again, as the button does.
+                let paragraph = self.paragraph_at(self.caret);
+                let now = self.doc.paragraphs.get(paragraph).map_or(ListKind::None, |p| p.list);
+                self.doc.set_list(start, end, if now == kind { ListKind::None } else { kind });
+                self.changed();
+            }
+            Command::Align(alignment) => {
+                let (start, end) = self.selection().unwrap_or((self.caret, self.caret));
+                self.push_undo(false);
+                self.doc.set_alignment(start, end, alignment);
+                self.changed();
+            }
+            Command::Larger | Command::Smaller => {
+                let points = self.current_format().size_points();
+                let next = if command == Command::Larger {
+                    SIZES.iter().copied().find(|s| f32::from(*s) > points).unwrap_or(36)
+                } else {
+                    SIZES.iter().rev().copied().find(|s| f32::from(*s) < points).unwrap_or(8)
+                };
+                self.apply_patch(FormatPatch { size_half_points: Some(next * 2), ..FormatPatch::default() });
+            }
+            Command::NextFont => {
+                let now = self.current_format().font;
+                let at = FONTS.iter().position(|f| *f == now).map_or(0, |i| (i + 1) % FONTS.len());
+                self.apply_patch(FormatPatch { font: Some(FONTS[at].to_string()), ..FormatPatch::default() });
+            }
+            Command::NextColor => {
+                let now = self.current_format().color;
+                let at = COLORS.iter().position(|c| *c == now).map_or(0, |i| (i + 1) % COLORS.len());
+                self.apply_patch(FormatPatch { color: Some(COLORS[at]), ..FormatPatch::default() });
+            }
+            Command::New
+            | Command::Open
+            | Command::Save
+            | Command::SaveAs
+            | Command::Exit
+            | Command::Cut
+            | Command::Copy
+            | Command::Paste
+            | Command::About => return false,
+        }
+        true
+    }
+
+    fn paragraph_at(&self, position: usize) -> usize {
+        let mut remaining = position;
+        for (i, paragraph) in self.doc.paragraphs.iter().enumerate() {
+            let len = paragraph.char_len();
+            if remaining <= len {
+                return i;
+            }
+            remaining -= len + 1;
+        }
+        self.doc.paragraphs.len().saturating_sub(1)
+    }
+
+    // Menus, as Calculator's form does them.
+
+    fn entries(&self, menu: usize) -> Vec<Option<(&'static str, Command)>> {
+        match menu {
+            0 => vec![
+                Some(("&New\tCtrl+N", Command::New)),
+                Some(("&Open...\tCtrl+O", Command::Open)),
+                Some(("&Save\tCtrl+S", Command::Save)),
+                Some(("Save &As...", Command::SaveAs)),
+                None,
+                Some(("E&xit", Command::Exit)),
+            ],
+            1 => vec![
+                Some(("&Undo\tCtrl+Z", Command::Undo)),
+                Some(("&Redo\tCtrl+Y", Command::Redo)),
+                None,
+                Some(("Cu&t\tCtrl+X", Command::Cut)),
+                Some(("&Copy\tCtrl+C", Command::Copy)),
+                Some(("&Paste\tCtrl+V", Command::Paste)),
+                None,
+                Some(("Select &All\tCtrl+A", Command::SelectAll)),
+            ],
+            2 => vec![Some(("&Status Bar", Command::StatusBar))],
+            3 => vec![
+                Some(("&Bold\tCtrl+B", Command::Bold)),
+                Some(("&Italic\tCtrl+I", Command::Italic)),
+                Some(("&Underline\tCtrl+U", Command::Underline)),
+                Some(("Strike&through", Command::Strikethrough)),
+                None,
+                Some(("&Bullets", Command::Bullets)),
+                Some(("&Numbering", Command::Numbering)),
+                None,
+                Some(("Align &Left", Command::Align(Alignment::Left))),
+                Some(("Align &Center", Command::Align(Alignment::Center))),
+                Some(("Align &Right", Command::Align(Alignment::Right))),
+                Some(("&Justify", Command::Align(Alignment::Justify))),
+                None,
+                Some(("Lar&ger Font", Command::Larger)),
+                Some(("S&maller Font", Command::Smaller)),
+                Some(("Next Fon&t", Command::NextFont)),
+                Some(("Next Colo&r", Command::NextColor)),
+            ],
+            _ => vec![Some(("&About WordPad", Command::About))],
+        }
+    }
+
+    pub fn command_at(&self, menu: usize, entry: usize) -> Option<Command> {
+        self.entries(menu).get(entry).copied().flatten().map(|(_, command)| command)
+    }
+
+    pub fn menu(&self, menu: usize) -> Menu {
+        let format = self.current_format();
+        let items = self
+            .entries(menu)
+            .iter()
+            .map(|entry| {
+                let Some((label, command)) = *entry else {
+                    return MenuEntry::separator();
+                };
+                let mark = match command {
+                    Command::Bold if format.bold => Some(Mark::Check),
+                    Command::Italic if format.italic => Some(Mark::Check),
+                    Command::Underline if format.underline => Some(Mark::Check),
+                    Command::Strikethrough if format.strikethrough => Some(Mark::Check),
+                    Command::StatusBar if self.status_bar => Some(Mark::Check),
+                    _ => None,
+                };
+                let disabled = match command {
+                    Command::Undo => self.undo.is_empty(),
+                    Command::Redo => self.redo.is_empty(),
+                    Command::Cut | Command::Copy => self.selection().is_none(),
+                    _ => false,
+                };
+                MenuEntry { mark, disabled, ..MenuEntry::item(label, None) }
+            })
+            .collect();
+        let mut menu = Menu::new(items);
+        menu.show_keys = self.era != Era::Win2000 || self.by_keyboard;
+        if self.by_keyboard {
+            menu.hover = Some(0);
+        }
+        menu
+    }
+
+    pub fn show_menu(&mut self, menu: Option<usize>) {
+        self.chosen = menu;
+        self.menu_open = menu.is_some();
+        if menu.is_none() {
+            self.by_keyboard = false;
+        }
+    }
+
+    pub fn back_to_bar(&mut self, menu: usize) {
+        self.chosen = Some(menu);
+        self.menu_open = false;
+        self.by_keyboard = true;
+        self.keys = true;
+    }
+
+    pub fn reached_by_keyboard(&mut self, by_keyboard: bool) {
+        self.by_keyboard = by_keyboard;
+    }
+
+    pub fn title_rect(&self, menu: usize) -> Option<Rect> {
+        self.titles.get(menu).copied()
+    }
+
+    fn menu_for(&self, ch: char) -> Option<usize> {
+        let ch = ch.to_ascii_lowercase();
+        MENUS.iter().position(|label| {
+            let (text, at) = split_access_key(label);
+            at.and_then(|k| text.chars().nth(k)).is_some_and(|c| c.to_ascii_lowercase() == ch)
+        })
+    }
+}
+
+/// Lays the document out into visual lines for `width` pixels of text.
+fn layout_lines(fonts: &Fonts, doc: &Document, width: i32) -> Vec<VLine> {
+    let mut lines = Vec::new();
+    let mut paragraph_start = 0usize;
+    for (index, paragraph) in doc.paragraphs.iter().enumerate() {
+        let indent = (paragraph.left_indent_twips / 15).clamp(0, 240);
+        let marker = match paragraph.list {
+            ListKind::Bullet => Some("•".to_string()),
+            ListKind::Number => doc.list_number(index).map(|n| format!("{n}.")),
+            ListKind::None => None,
+        };
+        let marker_w = if marker.is_some() { 24 } else { 0 };
+        let avail = (width - indent - marker_w).max(40);
+        // Pieces: words with their trailing space, and soft line breaks.
+        let mut pieces: Vec<(usize, String, CharFormat)> = Vec::new();
+        let mut at = paragraph_start;
+        for run in &paragraph.runs {
+            let mut piece = String::new();
+            let mut piece_start = at;
+            for ch in run.text.chars() {
+                if ch == '\n' {
+                    if !piece.is_empty() {
+                        pieces.push((piece_start, std::mem::take(&mut piece), run.format.clone()));
+                    }
+                    pieces.push((at, "\n".to_string(), run.format.clone()));
+                    at += 1;
+                    piece_start = at;
+                } else {
+                    if piece.is_empty() {
+                        piece_start = at;
+                    }
+                    piece.push(ch);
+                    at += 1;
+                    if ch == ' ' {
+                        pieces.push((piece_start, std::mem::take(&mut piece), run.format.clone()));
+                    }
+                }
+            }
+            if !piece.is_empty() {
+                pieces.push((piece_start, piece, run.format.clone()));
+            }
+        }
+        let measure = |text: &str, format: &CharFormat| {
+            if format.bold { fonts.bold.measure(text) } else { fonts.regular.measure(text) }
+        };
+        let mut line_segments: Vec<Segment> = Vec::new();
+        let mut line_width = 0;
+        let mut line_start = paragraph_start;
+        let mut first_line = true;
+        let finish = |lines: &mut Vec<VLine>, segments: Vec<Segment>, width: i32, start: usize, first: bool| {
+            let end = segments
+                .last()
+                .map_or(start, |s| s.start + s.text.chars().count());
+            lines.push(VLine {
+                start,
+                end,
+                alignment: paragraph.alignment,
+                marker: if first { marker.clone() } else { None },
+                indent: indent + marker_w,
+                width,
+                segments,
+            });
+        };
+        for (start, text, format) in pieces {
+            if text == "\n" {
+                finish(&mut lines, std::mem::take(&mut line_segments), line_width, line_start, first_line);
+                first_line = false;
+                line_width = 0;
+                line_start = start + 1;
+                continue;
+            }
+            let piece_width = measure(&text, &format);
+            if !line_segments.is_empty() && line_width + piece_width > avail {
+                finish(&mut lines, std::mem::take(&mut line_segments), line_width, line_start, first_line);
+                first_line = false;
+                line_width = 0;
+                line_start = start;
+            }
+            if line_segments.is_empty() && piece_width > avail {
+                // A word wider than the page: break it by characters.
+                let mut rest = text.as_str();
+                let mut rest_start = start;
+                while measure(rest, &format) > avail {
+                    let mut cut = 1;
+                    while cut < rest.chars().count()
+                        && measure(&rest.chars().take(cut + 1).collect::<String>(), &format) <= avail
+                    {
+                        cut += 1;
+                    }
+                    let head: String = rest.chars().take(cut).collect();
+                    let head_width = measure(&head, &format);
+                    finish(
+                        &mut lines,
+                        vec![Segment { start: rest_start, text: head.clone(), format: format.clone(), x: 0, width: head_width }],
+                        head_width,
+                        rest_start,
+                        first_line,
+                    );
+                    first_line = false;
+                    rest = &rest[head.len()..];
+                    rest_start += cut;
+                }
+                if !rest.is_empty() {
+                    let rest_width = measure(rest, &format);
+                    line_segments.push(Segment {
+                        start: rest_start,
+                        text: rest.to_string(),
+                        format: format.clone(),
+                        x: 0,
+                        width: rest_width,
+                    });
+                    line_width = rest_width;
+                    line_start = rest_start;
+                }
+                continue;
+            }
+            match line_segments.last_mut() {
+                Some(last) if last.format == format && last.start + last.text.chars().count() == start => {
+                    last.text.push_str(&text);
+                    last.width += piece_width;
+                }
+                _ => line_segments.push(Segment { start, text, format, x: line_width, width: piece_width }),
+            }
+            line_width += piece_width;
+        }
+        finish(&mut lines, line_segments, line_width, line_start, first_line);
+        paragraph_start += paragraph.char_len() + 1;
+    }
+    if lines.is_empty() {
+        lines.push(VLine {
+            start: 0,
+            end: 0,
+            alignment: Alignment::Left,
+            marker: None,
+            indent: 0,
+            width: 0,
+            segments: Vec::new(),
+        });
+    }
+    lines
+}
+
+/// The program's own picture (a page with writing and a pencil), drawn by code.
+pub fn program_icon(size: i32) -> Icon {
+    let mut fb = Framebuffer::new(32, 32, 0);
+    let page = Rect::new(6, 3, 19, 26);
+    fb.fill(page, rgb(0xFFFFFF));
+    fb.frame(page, rgb(0x3A4652), rgb(0x3A4652));
+    for row in 0..5 {
+        fb.hline(9, 8 + row * 4, 13 - (row % 3) * 2, rgb(0x5A6B7A));
+    }
+    // The pencil across the bottom right.
+    for i in 0..12 {
+        fb.fill(Rect::new(16 + i, 24 - i / 2, 3, 3), rgb(0xF2C230));
+    }
+    fb.fill(Rect::new(27, 17, 3, 3), rgb(0x262626));
+    scale_icon(Icon { width: 32, height: 32, pixels: fb.pixels }, size)
+}
+
+fn scale_icon(icon: Icon, size: i32) -> Icon {
+    if size == 32 {
+        icon
+    } else if size < 32 {
+        icon.downscaled(size.max(1))
+    } else {
+        let pixels = (0..size * size)
+            .map(|i| icon.pixels[((i / size) * 32 / size * 32 + (i % size) * 32 / size) as usize])
+            .collect();
+        Icon { width: size, height: size, pixels }
+    }
+}
+
+fn sunken(fb: &mut Framebuffer, theme: &Theme, r: Rect) {
+    let c = &theme.colors;
+    fb.frame(r, c.shadow, c.highlight);
+    fb.frame(r.inset(1, 1, 1, 1), c.dark_shadow, c.light);
+}
+
+fn raised(fb: &mut Framebuffer, theme: &Theme, r: Rect, pressed: bool) {
+    let c = &theme.colors;
+    fb.fill(r, c.face);
+    if pressed {
+        fb.frame(r, c.dark_shadow, c.highlight);
+        fb.frame(r.inset(1, 1, 1, 1), c.shadow, c.light);
+    } else {
+        fb.frame(r, c.highlight, c.dark_shadow);
+        fb.frame(r.inset(1, 1, 1, 1), c.light, c.shadow);
+    }
+}
+
+impl WordPadWindow {
+    fn tool_active(&self, tool: Tool) -> bool {
+        let format = self.current_format();
+        let paragraph = self.paragraph_at(self.caret);
+        let alignment = self.doc.paragraphs.get(paragraph).map_or(Alignment::Left, |p| p.alignment);
+        let list = self.doc.paragraphs.get(paragraph).map_or(ListKind::None, |p| p.list);
+        match tool {
+            Tool::Bold => format.bold,
+            Tool::Italic => format.italic,
+            Tool::Underline => format.underline,
+            Tool::Strikethrough => format.strikethrough,
+            Tool::AlignLeft => alignment == Alignment::Left,
+            Tool::AlignCenter => alignment == Alignment::Center,
+            Tool::AlignRight => alignment == Alignment::Right,
+            Tool::AlignJustify => alignment == Alignment::Justify,
+            Tool::Bullets => list == ListKind::Bullet,
+            Tool::Numbering => list == ListKind::Number,
+            _ => false,
+        }
+    }
+
+    fn paint_toolbar(&self, fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts) {
+        let format = self.current_format();
+        for (i, tool) in Tool::ALL.iter().enumerate() {
+            let Some(rect) = self.tool_rects.get(i).copied() else { continue };
+            let pressed = self.pressed == Some(Part::Tool(i)) || self.tool_active(*tool);
+            raised(fb, theme, rect, pressed);
+            let ink = theme.colors.text;
+            let cy = rect.y + (rect.h - fonts.regular.height) / 2;
+            match tool {
+                Tool::Font => {
+                    let shown = fonts.regular.elide(&format.font, rect.w - 22);
+                    fonts.regular.draw(fb, rect.x + 6, cy, &shown, ink);
+                    fonts.regular.draw(fb, rect.right() - 14, cy, "v", ink);
+                }
+                Tool::Size => {
+                    let points = format.size_points();
+                    let label = if points.fract() == 0.0 { format!("{points:.0}") } else { format!("{points}") };
+                    fonts.regular.draw(fb, rect.x + 6, cy, &label, ink);
+                    fonts.regular.draw(fb, rect.right() - 14, cy, "^", ink);
+                }
+                Tool::Bold => {
+                    fonts.bold.draw(fb, rect.x + 10, cy, "B", ink);
+                }
+                Tool::Italic => {
+                    fonts.regular.draw(fb, rect.x + 11, cy, "I", ink);
+                }
+                Tool::Underline => {
+                    fonts.regular.draw(fb, rect.x + 10, cy, "U", ink);
+                    fb.hline(rect.x + 9, cy + fonts.regular.height, 9, ink);
+                }
+                Tool::Strikethrough => {
+                    fonts.regular.draw(fb, rect.x + 9, cy, "S", ink);
+                    fb.hline(rect.x + 8, cy + fonts.regular.height / 2, 11, ink);
+                }
+                Tool::Color => {
+                    fonts.bold.draw(fb, rect.x + 10, cy - 2, "A", ink);
+                    let color = format.color.map_or(rgb(0x262626), |c| {
+                        rgb((u32::from(c.red) << 16) | (u32::from(c.green) << 8) | u32::from(c.blue))
+                    });
+                    fb.fill(Rect::new(rect.x + 7, rect.bottom() - 6, 14, 3), color);
+                }
+                Tool::AlignLeft | Tool::AlignCenter | Tool::AlignRight | Tool::AlignJustify => {
+                    for row in 0..4 {
+                        let w = if row == 3 && *tool != Tool::AlignJustify { 10 } else { 16 };
+                        let x = match tool {
+                            Tool::AlignCenter => rect.x + (rect.w - w) / 2,
+                            Tool::AlignRight => rect.right() - 6 - w,
+                            _ => rect.x + 6,
+                        };
+                        fb.hline(x, rect.y + 6 + row * 4, w, ink);
+                    }
+                }
+                Tool::Bullets | Tool::Numbering => {
+                    for row in 0..3 {
+                        let y = rect.y + 6 + row * 6;
+                        if *tool == Tool::Bullets {
+                            fb.fill(Rect::new(rect.x + 5, y + 1, 3, 3), ink);
+                        } else {
+                            fonts.regular.draw(fb, rect.x + 3, y - 2, &format!("{}", row + 1), ink);
+                        }
+                        fb.hline(rect.x + 12, y + 2, 11, ink);
+                    }
+                }
+            }
+        }
+    }
+
+    fn paint_page(&self, fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts) {
+        let page = self.page_rect();
+        fb.fill(page, rgb(0xFFFFFF));
+        sunken(fb, theme, page.inset(-2, -2, -2, -2));
+        let area = self.text_rect();
+        let selection = self.selection();
+        let visible = self.visible_lines();
+        for (row, line) in self.lines.iter().enumerate().skip(self.scroll).take(visible) {
+            let y = area.y + (row - self.scroll) as i32 * self.line_h;
+            let offset = self.line_offset(line);
+            if let Some(marker) = &line.marker {
+                fonts.regular.draw(fb, area.x + offset + line.indent - 20, y, marker, rgb(0x262626));
+            }
+            for segment in &line.segments {
+                let x = area.x + offset + line.indent + segment.x;
+                let font = if segment.format.bold { fonts.bold } else { fonts.regular };
+                if let Some((start, end)) = selection {
+                    let seg_end = segment.start + segment.text.chars().count();
+                    if end > segment.start && start < seg_end {
+                        let from = start.max(segment.start) - segment.start;
+                        let to = end.min(seg_end) - segment.start;
+                        let prefix: String = segment.text.chars().take(from).collect();
+                        let chosen: String = segment.text.chars().skip(from).take(to - from).collect();
+                        let x0 = x + font.measure(&prefix);
+                        let x1 = x0 + font.measure(&chosen);
+                        fb.fill(Rect::new(x0, y, (x1 - x0).max(2), fonts.regular.height + 1), theme.colors.flash_face);
+                    }
+                }
+                let color = segment.format.color.map_or(rgb(0x262626), |c| {
+                    rgb((u32::from(c.red) << 16) | (u32::from(c.green) << 8) | u32::from(c.blue))
+                });
+                font.draw(fb, x, y, &segment.text, color);
+                if segment.format.underline {
+                    fb.hline(x, y + fonts.regular.height, segment.width, color);
+                }
+                if segment.format.strikethrough {
+                    fb.hline(x, y + fonts.regular.height / 2, segment.width, color);
+                }
+            }
+        }
+        if self.active && self.blink_on && selection.is_none() {
+            let (row, _) = self.caret_line();
+            if row >= self.scroll && row < self.scroll + visible {
+                if let Some(line) = self.lines.get(row) {
+                    let y = area.y + (row - self.scroll) as i32 * self.line_h;
+                    // The exact caret x, measured in the segment's own letters.
+                    let mut x = area.x + self.line_offset(line) + line.indent + line.width;
+                    for segment in &line.segments {
+                        let seg_end = segment.start + segment.text.chars().count();
+                        if self.caret <= seg_end {
+                            let font = if segment.format.bold { fonts.bold } else { fonts.regular };
+                            let prefix: String =
+                                segment.text.chars().take(self.caret - segment.start).collect();
+                            x = area.x + self.line_offset(line) + line.indent + segment.x + font.measure(&prefix);
+                            break;
+                        }
+                    }
+                    fb.vline(x, y, fonts.regular.height, rgb(0x262626));
+                }
+            }
+        }
+        self.paint_scroll(fb, theme);
+    }
+
+    fn scroll_rect(&self) -> Option<Rect> {
+        if self.max_scroll() == 0 {
+            return None;
+        }
+        let page = self.page_rect();
+        Some(Rect::new(page.right() - SCROLL_W - 2, page.y + 2, SCROLL_W, page.h - 4))
+    }
+
+    fn thumb_rect(&self) -> Option<Rect> {
+        let track = self.scroll_rect()?;
+        let (total, visible, max) = (self.lines.len().max(1) as i32, self.visible_lines() as i32, self.max_scroll() as i32);
+        let span = (track.h - 2 * SCROLL_W).max(1);
+        let thumb_h = (span * visible / total).max(16).min(span);
+        let at = if max == 0 { 0 } else { (span - thumb_h) * self.scroll as i32 / max };
+        Some(Rect::new(track.x, track.y + SCROLL_W + at, SCROLL_W, thumb_h))
+    }
+
+    fn paint_scroll(&self, fb: &mut Framebuffer, theme: &Theme) {
+        let Some(track) = self.scroll_rect() else { return };
+        fb.fill(track, rgb(0xE8E4DC));
+        for (part, rect, up) in [
+            (Part::ScrollUp, Rect::new(track.x, track.y, SCROLL_W, SCROLL_W), true),
+            (Part::ScrollDown, Rect::new(track.x, track.bottom() - SCROLL_W, SCROLL_W, SCROLL_W), false),
+        ] {
+            raised(fb, theme, rect, self.pressed == Some(part));
+            let (cx, cy) = (rect.x + SCROLL_W / 2, rect.y + SCROLL_W / 2);
+            for d in 0..4 {
+                let (half, y) = (d, if up { cy + 2 - d } else { cy - 2 + d });
+                fb.hline(cx - half, y, 2 * half + 1, theme.colors.text);
+            }
+        }
+        if let Some(thumb) = self.thumb_rect() {
+            raised(fb, theme, thumb, self.pressed == Some(Part::ScrollThumb));
+        }
+    }
+}
+
+impl Form for WordPadWindow {
+    type Part = Part;
+
+    fn title(&self) -> &str {
+        &self.title
+    }
+
+    fn size(&self) -> (i32, i32) {
+        SIZE
+    }
+
+    fn layout(&mut self, fonts: &Fonts) {
+        self.titles = window::menu_bar_layout(fonts, &MENUS);
+        let y = window::CLIENT_Y_WITH_MENU + 3;
+        let mut x = 6;
+        self.tool_rects = Tool::ALL
+            .iter()
+            .map(|tool| {
+                let w = match tool {
+                    Tool::Font => 150,
+                    Tool::Size => 52,
+                    _ => 28,
+                };
+                let rect = Rect::new(x, y, w, TOOLBAR_H - 6);
+                x += w + 3;
+                rect
+            })
+            .collect();
+        self.line_h = fonts.regular.height + 4;
+        self.lines = layout_lines(fonts, &self.doc, self.text_rect().w);
+        self.ensure_caret_visible();
+    }
+
+    fn paint(&self, fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts) {
+        let icon = program_icon(16);
+        let buttons = [TitleButton::Minimize, TitleButton::Maximize, TitleButton::Close].map(|button| ButtonLook {
+            button,
+            rect: window::title_button_rect(SIZE.0, button),
+            pressed: self.pressed
+                == Some(match button {
+                    TitleButton::Minimize => Part::Minimize,
+                    TitleButton::Maximize => Part::Maximize,
+                    _ => Part::Close,
+                }),
+            enabled: button != TitleButton::Maximize,
+        });
+        let frame = WindowFrame { era: self.era, title: &self.title, active: self.active, icon: Some(&icon), buttons: &buttons };
+        window::paint_frame(fb, theme, fonts, &frame);
+        let looks: Vec<TitleLook> = (0..MENUS.len())
+            .map(|i| if self.chosen == Some(i) { TitleLook::Chosen } else { TitleLook::Plain })
+            .collect();
+        window::paint_menu_bar(fb, theme, fonts, self.era, &MENUS, &self.titles, &looks, self.keys, self.active);
+        self.paint_toolbar(fb, theme, fonts);
+        self.paint_page(fb, theme, fonts);
+        if self.status_bar {
+            let status = Rect::new(6, SIZE.1 - STATUS_H - 2, SIZE.0 - 12, STATUS_H);
+            sunken(fb, theme, status);
+            let paragraph = self.paragraph_at(self.caret);
+            let words = self.doc.to_plain_text().split_whitespace().count();
+            let format = self.current_format();
+            let text = format!(
+                "Paragraph {}   {} words   {} {} pt{}{}",
+                paragraph + 1,
+                words,
+                format.font,
+                format.size_points(),
+                if format.italic { " italic (kept in the file)" } else { "" },
+                if self.modified { "   Modified" } else { "" },
+            );
+            let shown = fonts.regular.elide(&text, status.w - 12);
+            fonts.regular.draw(fb, status.x + 6, status.y + 4, &shown, theme.colors.text);
+        }
+    }
+
+    fn hit(&self, x: i32, y: i32) -> Option<Part> {
+        for (button, part) in [(TitleButton::Minimize, Part::Minimize), (TitleButton::Maximize, Part::Maximize), (TitleButton::Close, Part::Close)] {
+            if window::title_button_rect(SIZE.0, button).contains(x, y) {
+                return Some(part);
+            }
+        }
+        if Rect::new(5, 4, 16, 16).contains(x, y) {
+            return Some(Part::Icon);
+        }
+        if let Some(i) = self.titles.iter().position(|r| r.contains(x, y)) {
+            return Some(Part::Menu(i));
+        }
+        if let Some(i) = self.tool_rects.iter().position(|r| r.contains(x, y)) {
+            return Some(Part::Tool(i));
+        }
+        if let Some(track) = self.scroll_rect()
+            && track.contains(x, y)
+        {
+            if y < track.y + SCROLL_W {
+                return Some(Part::ScrollUp);
+            }
+            if y >= track.bottom() - SCROLL_W {
+                return Some(Part::ScrollDown);
+            }
+            if self.thumb_rect().is_some_and(|r| r.contains(x, y)) {
+                return Some(Part::ScrollThumb);
+            }
+            return Some(Part::ScrollTrack);
+        }
+        if self.page_rect().contains(x, y) {
+            return Some(Part::Page);
+        }
+        None
+    }
+
+    fn rect(&self, part: Part) -> Option<Rect> {
+        Some(match part {
+            Part::Icon => Rect::new(5, 4, 16, 16),
+            Part::Minimize => window::title_button_rect(SIZE.0, TitleButton::Minimize),
+            Part::Maximize => window::title_button_rect(SIZE.0, TitleButton::Maximize),
+            Part::Close => window::title_button_rect(SIZE.0, TitleButton::Close),
+            Part::Menu(i) => self.titles.get(i).copied()?,
+            Part::Tool(i) => self.tool_rects.get(i).copied()?,
+            Part::Page => self.page_rect(),
+            Part::ScrollUp => self.scroll_rect().map(|t| Rect::new(t.x, t.y, SCROLL_W, SCROLL_W))?,
+            Part::ScrollDown => self.scroll_rect().map(|t| Rect::new(t.x, t.bottom() - SCROLL_W, SCROLL_W, SCROLL_W))?,
+            Part::ScrollTrack => self.scroll_rect()?,
+            Part::ScrollThumb => self.thumb_rect()?,
+            Part::Ask(_) => return None,
+        })
+    }
+
+    fn enabled(&self, part: Part) -> bool {
+        part != Part::Maximize
+    }
+
+    fn focus(&self) -> Part {
+        Part::Page
+    }
+
+    fn set_focus(&mut self, _part: Part) {}
+
+    fn tab_stops(&self) -> Vec<Part> {
+        vec![Part::Page]
+    }
+
+    fn set_pressed(&mut self, part: Option<Part>) {
+        self.pressed = part;
+    }
+
+    fn set_active(&mut self, active: bool) {
+        self.active = active;
+    }
+
+    fn show_keys(&mut self) {
+        self.keys = true;
+    }
+
+    fn enter(&self) -> Part {
+        Part::Page
+    }
+
+    fn escape(&self) -> Part {
+        Part::Page
+    }
+
+    fn key(&mut self, key: Key, mods: Mods) -> Option<Vec<Effect<Part>>> {
+        if self.chosen.is_some() && !self.menu_open {
+            let n = MENUS.len();
+            match key {
+                Key::Left => {
+                    if let Some(i) = self.chosen {
+                        self.chosen = Some((i + n - 1) % n);
+                    }
+                }
+                Key::Right => {
+                    if let Some(i) = self.chosen {
+                        self.chosen = Some((i + 1) % n);
+                    }
+                }
+                Key::Down | Key::Up | Key::Enter => {
+                    if let Some(i) = self.chosen {
+                        self.by_keyboard = true;
+                        self.keys = true;
+                        return Some(vec![Effect::Activate(Part::Menu(i))]);
+                    }
+                }
+                Key::Escape => {
+                    self.chosen = None;
+                    self.by_keyboard = false;
+                }
+                _ => {}
+            }
+            return Some(Vec::new());
+        }
+        if mods.ctrl {
+            let command = match key {
+                Key::Other(0x41) => Some(Command::SelectAll),
+                Key::Other(0x42) => Some(Command::Bold),
+                Key::Other(0x49) => Some(Command::Italic),
+                Key::Other(0x55) => Some(Command::Underline),
+                Key::Other(0x5A) => Some(Command::Undo),
+                Key::Other(0x59) => Some(Command::Redo),
+                Key::Other(0x43) => return Some(vec![Effect::Activate(Part::Ask(Command::Copy))]),
+                Key::Other(0x58) => return Some(vec![Effect::Activate(Part::Ask(Command::Cut))]),
+                Key::Other(0x56) => return Some(vec![Effect::Paste]),
+                Key::Other(0x53) => return Some(vec![Effect::Activate(Part::Ask(Command::Save))]),
+                Key::Other(0x4F) => return Some(vec![Effect::Activate(Part::Ask(Command::Open))]),
+                Key::Other(0x4E) => return Some(vec![Effect::Activate(Part::Ask(Command::New))]),
+                Key::Left => {
+                    let text = self.doc.to_plain_text();
+                    let to = word_left(&text, self.caret);
+                    self.move_caret(to, mods.shift);
+                    return Some(Vec::new());
+                }
+                Key::Right => {
+                    let text = self.doc.to_plain_text();
+                    let to = word_right(&text, self.caret);
+                    self.move_caret(to, mods.shift);
+                    return Some(Vec::new());
+                }
+                Key::Home => {
+                    self.move_caret(0, mods.shift);
+                    return Some(Vec::new());
+                }
+                Key::End => {
+                    self.move_caret(self.doc.char_len(), mods.shift);
+                    return Some(Vec::new());
+                }
+                _ => None,
+            };
+            if let Some(command) = command {
+                self.command(command);
+            }
+            return Some(Vec::new());
+        }
+        match key {
+            Key::Enter => self.insert_text("\n"),
+            Key::Space => self.insert_text(" "),
+            Key::Tab => self.insert_text("\t"),
+            Key::Other(0x08) => self.delete_backward(),
+            Key::Delete => self.delete_forward(),
+            Key::Left => {
+                let to = self.caret.saturating_sub(1);
+                self.move_caret(to, mods.shift);
+            }
+            Key::Right => {
+                let to = self.caret + 1;
+                self.move_caret(to, mods.shift);
+            }
+            Key::Up => self.move_vertical(-1, mods.shift),
+            Key::Down => self.move_vertical(1, mods.shift),
+            Key::Home => {
+                let (row, _) = self.caret_line();
+                let start = self.lines.get(row).map_or(0, |l| l.start);
+                self.move_caret(start, mods.shift);
+            }
+            Key::End => {
+                let (row, _) = self.caret_line();
+                let end = self.lines.get(row).map_or(0, |l| l.end);
+                self.move_caret(end, mods.shift);
+            }
+            Key::PageUp => self.move_vertical(-(self.visible_lines() as i32), mods.shift),
+            Key::PageDown => self.move_vertical(self.visible_lines() as i32, mods.shift),
+            Key::Escape => self.anchor = None,
+            _ => return None,
+        }
+        Some(Vec::new())
+    }
+
+    fn typed(&mut self, ch: char) -> Vec<Effect<Part>> {
+        if self.chosen.is_some() && !self.menu_open {
+            return match self.menu_for(ch) {
+                Some(menu) => {
+                    self.by_keyboard = true;
+                    self.keys = true;
+                    vec![Effect::Activate(Part::Menu(menu))]
+                }
+                None => Vec::new(),
+            };
+        }
+        if !ch.is_control() {
+            let mut buf = [0u8; 4];
+            self.insert_text(ch.encode_utf8(&mut buf));
+        }
+        Vec::new()
+    }
+
+    fn access(&mut self, ch: char) -> Vec<Effect<Part>> {
+        match self.menu_for(ch) {
+            Some(menu) => {
+                self.by_keyboard = true;
+                self.keys = true;
+                vec![Effect::Activate(Part::Menu(menu))]
+            }
+            None => Vec::new(),
+        }
+    }
+
+    fn menu_key(&mut self) -> Vec<Effect<Part>> {
+        if self.chosen.is_some() && !self.menu_open {
+            self.chosen = None;
+            self.by_keyboard = false;
+        } else {
+            self.chosen = Some(0);
+            self.by_keyboard = true;
+            self.keys = true;
+        }
+        Vec::new()
+    }
+
+    fn space(&mut self) -> Vec<Effect<Part>> {
+        self.insert_text(" ");
+        Vec::new()
+    }
+
+    fn press(&mut self, part: Option<Part>, x: i32, y: i32) -> Press<Part> {
+        match part {
+            Some(Part::Minimize | Part::Close) => Press::Hold(part.unwrap()),
+            Some(Part::Icon) => Press::Act(Part::Icon),
+            Some(Part::Menu(i)) => Press::Act(Part::Menu(i)),
+            Some(Part::Tool(i)) => {
+                if let Some(tool) = Tool::ALL.get(i) {
+                    self.command(tool.command());
+                }
+                Press::Done
+            }
+            Some(Part::Page) => {
+                let at = self.position_at(x, y);
+                self.move_caret(at, false);
+                Press::Done
+            }
+            Some(Part::ScrollUp) => {
+                self.scroll = self.scroll.saturating_sub(1);
+                Press::Done
+            }
+            Some(Part::ScrollDown) => {
+                self.scroll = (self.scroll + 1).min(self.max_scroll());
+                Press::Done
+            }
+            Some(Part::ScrollTrack) => {
+                let page = self.visible_lines();
+                if self.thumb_rect().is_some_and(|thumb| y < thumb.y) {
+                    self.scroll = self.scroll.saturating_sub(page);
+                } else {
+                    self.scroll = (self.scroll + page).min(self.max_scroll());
+                }
+                Press::Done
+            }
+            Some(Part::ScrollThumb) => Press::Grab(Part::ScrollThumb, self.scroll as i32),
+            _ => Press::Nothing,
+        }
+    }
+
+    fn double_click(&mut self, x: i32, y: i32) -> Option<Vec<Effect<Part>>> {
+        if self.page_rect().contains(x, y) {
+            let at = self.position_at(x, y);
+            let text = self.doc.to_plain_text();
+            self.anchor = Some(word_left(&text, at + 1));
+            self.caret = word_right(&text, at);
+            return Some(Vec::new());
+        }
+        None
+    }
+
+    fn drag(&mut self, part: Part, grab_y: i32, value: i32, _x: i32, y: i32) -> bool {
+        if part != Part::ScrollThumb {
+            return false;
+        }
+        let span = self.page_rect().h - 2 * SCROLL_W;
+        let rows = if span > 0 { (y - grab_y) * self.lines.len() as i32 / span } else { 0 };
+        let scroll = (value + rows).clamp(0, self.max_scroll() as i32) as usize;
+        let changed = scroll != self.scroll;
+        self.scroll = scroll;
+        changed
+    }
+
+    fn wheel(&mut self, notches: i32) {
+        self.scroll = (self.scroll as i32 - notches * 3).clamp(0, self.max_scroll() as i32) as usize;
+    }
+
+    fn paste(&mut self, text: &str) {
+        self.insert_text(&text.replace("\r\n", "\n").replace('\r', "\n"));
+    }
+
+    fn pointer(&self, x: i32, y: i32) -> Pointer {
+        if self.page_rect().contains(x, y) {
+            Pointer::Text
+        } else {
+            Pointer::Arrow
+        }
+    }
+
+    fn has_caret(&self) -> bool {
+        true
+    }
+
+    fn blink(&mut self, on: bool) {
+        self.blink_on = on;
+    }
+}
+
+/// The start of the word before `caret` (Ctrl+Left).
+fn word_left(text: &str, caret: usize) -> usize {
+    let chars: Vec<char> = text.chars().collect();
+    let mut at = caret.min(chars.len());
+    while at > 0 && chars[at - 1].is_whitespace() {
+        at -= 1;
+    }
+    while at > 0 && !chars[at - 1].is_whitespace() {
+        at -= 1;
+    }
+    at
+}
+
+/// The start of the word after `caret` (Ctrl+Right).
+fn word_right(text: &str, caret: usize) -> usize {
+    let chars: Vec<char> = text.chars().collect();
+    let mut at = caret.min(chars.len());
+    while at < chars.len() && !chars[at].is_whitespace() {
+        at += 1;
+    }
+    while at < chars.len() && chars[at].is_whitespace() {
+        at += 1;
+    }
+    at
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::*;
+    use crate::text::Font;
+
+    fn window() -> WordPadWindow {
+        let mut form = WordPadWindow::new(Era::Win2000);
+        let regular = Font::parse(include_str!("../tests/fixtures/ms-sans-serif-11px.font")).unwrap();
+        let bold = Font::parse(include_str!("../tests/fixtures/ms-sans-serif-11px-bold.font")).unwrap();
+        form.layout(&Fonts { regular: &regular, bold: &bold });
+        form
+    }
+
+    fn relayout(form: &mut WordPadWindow) {
+        let regular = Font::parse(include_str!("../tests/fixtures/ms-sans-serif-11px.font")).unwrap();
+        let bold = Font::parse(include_str!("../tests/fixtures/ms-sans-serif-11px-bold.font")).unwrap();
+        form.layout(&Fonts { regular: &regular, bold: &bold });
+    }
+
+    #[test]
+    fn typing_formatting_and_undo_round_trip_through_rtf() {
+        let mut form = window();
+        form.insert_text("Olá, mundo");
+        assert!(form.modified());
+        form.anchor = Some(5);
+        form.caret = 10;
+        assert!(form.command(Command::Bold));
+        assert!(form.doc.format_at(6).bold);
+        assert!(!form.doc.format_at(1).bold);
+        // The saved RTF reads back with the same text and bold run.
+        let back = Document::from_rtf(form.doc.to_rtf().as_bytes()).unwrap();
+        assert_eq!(back.to_plain_text(), "Olá, mundo");
+        assert!(back.format_at(6).bold);
+        // Undo takes the bold off, redo puts it back.
+        form.command(Command::Undo);
+        assert!(!form.doc.format_at(6).bold);
+        form.command(Command::Redo);
+        assert!(form.doc.format_at(6).bold);
+    }
+
+    #[test]
+    fn pending_format_types_in_that_format() {
+        let mut form = window();
+        form.command(Command::Bold);
+        form.command(Command::NextColor);
+        form.insert_text("vermelho");
+        let format = form.doc.format_at(2);
+        assert!(format.bold);
+        assert_eq!(format.color, Some(Rgb::BLACK));
+        form.command(Command::Align(Alignment::Center));
+        assert_eq!(form.doc.paragraphs[0].alignment, Alignment::Center);
+        form.command(Command::Bullets);
+        assert_eq!(form.doc.paragraphs[0].list, ListKind::Bullet);
+        form.command(Command::Bullets);
+        assert_eq!(form.doc.paragraphs[0].list, ListKind::None, "the button toggles off");
+    }
+
+    #[test]
+    fn wrap_click_and_selection_agree() {
+        let mut form = window();
+        form.set_document(
+            Document::from_plain_text("uma linha bem longa que certamente quebra em varias linhas dentro da pagina do WordPad classico, porque a pagina tem margem dos dois lados e a letra nao e tao pequena assim"),
+            None,
+        );
+        relayout(&mut form);
+        assert!(form.lines.len() > 1);
+        let area = form.text_rect();
+        let at = form.position_at(area.x + form.lines[1].indent, area.y + form.line_h);
+        assert_eq!(at, form.lines[1].start);
+        form.command(Command::SelectAll);
+        assert_eq!(form.copy_text().unwrap().chars().count(), form.doc.char_len());
+        let cut = form.cut_text().unwrap();
+        assert!(!cut.is_empty());
+        assert!(form.doc.is_empty());
+    }
+
+    #[test]
+    fn the_window_paints() {
+        let mut form = window();
+        form.set_document(Document::from_plain_text("Documento de teste\nsegunda linha"), Some("teste.rtf".into()));
+        relayout(&mut form);
+        assert_eq!(form.title(), "teste.rtf - WordPad");
+        let regular = Font::parse(include_str!("../tests/fixtures/ms-sans-serif-11px.font")).unwrap();
+        let bold = Font::parse(include_str!("../tests/fixtures/ms-sans-serif-11px-bold.font")).unwrap();
+        let theme = crate::theme::theme(Era::Win2000);
+        let mut fb = Framebuffer::new(SIZE.0, SIZE.1, 0);
+        form.paint(&mut fb, theme, &Fonts { regular: &regular, bold: &bold });
+        assert_eq!(program_icon(16).width, 16);
+    }
+}

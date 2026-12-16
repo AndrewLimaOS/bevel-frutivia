@@ -19,6 +19,8 @@
 use crate::desktop_icons::System;
 use crate::dialog::{self, OPTION_OFF, OPTION_ON, TitleButtons};
 use crate::display::effects::{self, Effects};
+use crate::display::saver::{self, SaverChoice, SaverPage};
+use crate::screensaver::SaverEra;
 use crate::display::{self, Choice, Show};
 use crate::fb::{Framebuffer, Rect};
 use crate::kit::{self, Effect, Key, Mods, Press};
@@ -59,6 +61,9 @@ pub(crate) fn du(origin: (i32, i32), x: i32, y: i32, w: i32, h: i32) -> Rect {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     Background,
+    /// The Screen Saver page (`saver`): the look's savers, Settings, Preview, the wait,
+    /// and the opt-in registration. Second, where every Windows put it.
+    ScreenSaver,
     Effects,
     /// XP's Desktop tab (the XP style's only page: `xp`).
     Desktop,
@@ -71,6 +76,7 @@ impl Page {
     pub fn title(self) -> &'static str {
         match self {
             Page::Background => "Background",
+            Page::ScreenSaver => "Screen Saver",
             Page::Effects => "Effects",
             Page::Desktop => "Desktop",
             Page::Settings => "Settings",
@@ -133,6 +139,17 @@ pub enum Part {
     /// (its number in `settings::MODES`).
     ColorList,
     ColorRow(usize),
+    /// The Screen Saver page: the saver list (one stop for the keyboard) and a row of it while
+    /// open, Settings... and Preview (the host starts the saver program), the wait field with
+    /// its up-down buttons, and the opt-in registration check box.
+    SaverList,
+    SaverRow(usize),
+    SaverSettings,
+    SaverPreview,
+    SaverWait,
+    SaverWaitUp,
+    SaverWaitDown,
+    SaverRegister,
     Ok,
     Cancel,
     Apply,
@@ -149,6 +166,8 @@ impl Part {
                 | Part::ShowAll
                 | Part::ColorButton
                 | Part::CustomizeDesktop
+                | Part::SaverSettings
+                | Part::SaverPreview
                 | Part::Ok
                 | Part::Cancel
                 | Part::Apply
@@ -433,6 +452,9 @@ pub struct DisplayProperties {
     pub colors_applied: Depth,
     pub color_drop: Option<usize>,
     pub screen_size: (i32, i32),
+    /// The Screen Saver page, once the host hands it the choice in effect
+    /// (`set_saver_page`); its tab stands after Background/Desktop.
+    pub saver: Option<SaverPage>,
 }
 
 const NONE: &str = "(None)";
@@ -489,6 +511,7 @@ impl DisplayProperties {
             colors_applied: Depth::TrueColor,
             color_drop: None,
             screen_size: (800, 600),
+            saver: None,
         };
         d.sync_lists();
         d.applied = d.shown.clone();
@@ -548,8 +571,9 @@ impl DisplayProperties {
         }
         self.effects = Some(Effects::new(self.era, icons));
         if !self.pages.contains(&Page::Effects) {
-            // After Background, before Settings (the last tab).
-            self.pages.insert(1, Page::Effects);
+            // After Background and Screen Saver, before Settings (the last tab).
+            let at = if self.pages.contains(&Page::ScreenSaver) { 2 } else { 1 };
+            self.pages.insert(at, Page::Effects);
         }
     }
 
@@ -563,6 +587,41 @@ impl DisplayProperties {
         if !self.pages.contains(&Page::Settings) {
             self.pages.push(Page::Settings);
         }
+    }
+
+    /// Adds the Screen Saver page for `era` (the look's generation) showing `choice`,
+    /// what is in effect: after Background (XP: after Desktop), before Effects and
+    /// Settings. The host reads screensaver.txt and hands the choice in.
+    pub fn set_saver_page(&mut self, era: SaverEra, choice: SaverChoice) {
+        self.saver = Some(SaverPage::new(era, choice));
+        if !self.pages.contains(&Page::ScreenSaver) {
+            self.pages.insert(1, Page::ScreenSaver);
+        }
+    }
+
+    /// OK or Apply on the Screen Saver page: the choice now in effect and whether its
+    /// registration part changed (the host then plans and writes the registry, behind
+    /// its confirmation), or `None` when the page shows what is already in effect.
+    pub fn apply_saver(&mut self) -> Option<(SaverChoice, bool)> {
+        let page = self.saver.as_mut()?;
+        if !page.changed() {
+            return None;
+        }
+        let registration = page.registration_changed();
+        Some((page.apply(), registration))
+    }
+
+    /// Where the Screen Saver page's preview lives, in the window's 1x pixels: the
+    /// monitor's screen. The host puts the preview child window (`screensaver /p`)
+    /// exactly there, scaled as the window is scaled.
+    pub fn saver_preview_rect(&self) -> Rect {
+        if self.xp {
+            let s = xp::SCREEN;
+            return Rect::new(xp::MONITOR.0 + s.x, xp::MONITOR.1 + s.y, s.w, s.h);
+        }
+        let (mx, my) = self.monitor_at();
+        let s = display::MONITOR_SCREEN;
+        Rect::new(mx + s.x, my + s.y, s.w, s.h)
     }
 
     /// The Settings tab's list's entries, in the look's words.
@@ -759,7 +818,10 @@ impl DisplayProperties {
 
     /// Apply is usable once a page shows something else than what is in effect.
     pub fn changed(&self) -> bool {
-        self.background_changed() || self.effects.as_ref().is_some_and(Effects::changed) || self.colors != self.colors_applied
+        self.background_changed()
+            || self.effects.as_ref().is_some_and(Effects::changed)
+            || self.colors != self.colors_applied
+            || self.saver.as_ref().is_some_and(SaverPage::changed)
     }
 
     /// OK or Apply: what the Background page shows is now in effect; returned for the host to save
@@ -839,6 +901,11 @@ impl DisplayProperties {
             Part::ColorButton => false,
             // Desktop Items: while Bevel95's XP desktop is there (it holds the icons).
             Part::CustomizeDesktop => self.xp && self.effects.is_some(),
+            // The Screen Saver page's controls (grayed at "(None)": `saver::enabled`).
+            Part::SaverList | Part::SaverRow(_) | Part::SaverSettings | Part::SaverPreview | Part::SaverWait
+            | Part::SaverWaitUp | Part::SaverWaitDown | Part::SaverRegister => {
+                self.saver.as_ref().is_some_and(|page| saver::enabled(page, part))
+            }
             _ => true,
         }
     }
@@ -855,6 +922,20 @@ impl DisplayProperties {
 
     pub fn tab_stops(&self) -> Vec<Part> {
         let mut stops = vec![Part::Tab(self.page)];
+        if self.current_page() == Page::ScreenSaver {
+            stops.extend([
+                Part::SaverList,
+                Part::SaverSettings,
+                Part::SaverPreview,
+                Part::SaverWait,
+                Part::SaverRegister,
+                Part::Ok,
+                Part::Cancel,
+                Part::Apply,
+            ]);
+            stops.retain(|&p| self.enabled(p));
+            return stops;
+        }
         if self.xp {
             // XP's template order: the list, Browse..., Position, Color, Customize Desktop...
             stops.extend([Part::List(Which::Wallpaper), Part::Browse, Part::ShowList, Part::ColorButton, Part::CustomizeDesktop]);
@@ -894,6 +975,20 @@ impl DisplayProperties {
     /// The part an access key reaches (Alt+letter, or a letter outside the lists).
     pub fn access_key(&self, ch: char) -> Option<Part> {
         let ch = ch.to_ascii_lowercase();
+        if self.current_page() == Page::ScreenSaver {
+            // "&Screen saver:", "S&ettings...", "&Preview", "&Wait:",
+            // "&Use as my Windows screen saver", "&Apply".
+            let part = match ch {
+                's' => Part::SaverList,
+                'e' => Part::SaverSettings,
+                'p' => Part::SaverPreview,
+                'w' => Part::SaverWait,
+                'u' => Part::SaverRegister,
+                'a' => Part::Apply,
+                _ => return None,
+            };
+            return self.enabled(part).then_some(part);
+        }
         if self.xp {
             // "Bac&kground:", "&Browse...", "&Position:", "&Color:", "Customize &Desktop...",
             // "&Apply" (the template's own letters).
@@ -965,6 +1060,7 @@ impl DisplayProperties {
                 self.shown.show = show;
                 changed
             }
+            Part::SaverRow(i) => self.saver.as_mut().is_some_and(|page| page.choose_row(i)),
             Part::Row(which, i) => {
                 let Some(list) = self.list_mut(which) else { return false };
                 if i >= list.rows {
@@ -1076,6 +1172,13 @@ impl DisplayProperties {
         for (i, t) in self.tabs(font).into_iter().enumerate() {
             let r = if i == self.page { Rect::new(t.x - 2, t.y - 2, t.w + 4, t.h + 2) } else { t };
             parts.push((Part::Tab(i), r));
+        }
+        if let (Page::ScreenSaver, Some(page)) = (self.current_page(), self.saver.as_ref()) {
+            parts.extend(saver::parts(page));
+            for (part, x) in BUTTONS {
+                parts.push((part, Rect::new(x, BUTTONS_Y, 75, 23)));
+            }
+            return parts;
         }
         if let (Page::Effects, Some(e)) = (self.current_page(), self.effects.as_ref()) {
             let l = effects::layout(self.era);
@@ -1199,6 +1302,19 @@ impl DisplayProperties {
             }
             if let Some(hover) = self.color_drop {
                 settings::paint_drop(fb, theme, font, self.era, hover);
+            }
+            return;
+        }
+
+        if let (Page::ScreenSaver, Some(page)) = (self.current_page(), self.saver.as_ref()) {
+            let (mx, my) = self.monitor_at();
+            // The monitor with a black screen: the host's preview child window covers
+            // it while a saver is chosen; black is what "(None)" shows.
+            display::paint_monitor_layer(fb, theme, mx, my, &Choice::plain(), None);
+            fb.fill(self.saver_preview_rect(), rgb(0x000000));
+            saver::paint_controls(fb, theme, font, page, self.focus, self.pressed, keys);
+            for (part, label) in [(Part::Ok, "OK"), (Part::Cancel, "Cancel"), (Part::Apply, "&Apply")] {
+                button(fb, part, label);
             }
             return;
         }
@@ -1478,6 +1594,74 @@ impl DisplayWindow {
         Some(Vec::new())
     }
 
+    /// A key on the Screen Saver page: the saver list as Windows' drop-down lists
+    /// (closed, the arrows choose at once and the preview follows; open, they move
+    /// the highlight, Enter takes it, Esc leaves it; F4 opens and closes), the wait
+    /// field's arrows, and Enter on its buttons.
+    fn saver_key(&mut self, key: Key) -> Option<Vec<Effect<Part>>> {
+        let p = &mut self.props;
+        let page = p.saver.as_mut()?;
+        match p.focus {
+            Part::SaverList => {
+                let n = page.entries.len();
+                match (key, page.drop) {
+                    (Key::Enter, Some(hover)) => {
+                        page.drop = None;
+                        page.choose_row(hover);
+                    }
+                    (Key::Escape, Some(_)) => page.drop = None,
+                    (Key::F4, _) => {
+                        page.drop = match page.drop {
+                            Some(_) => None,
+                            None => Some(page.sel),
+                        }
+                    }
+                    (Key::Up | Key::Down | Key::Left | Key::Right | Key::Home | Key::End | Key::PageUp | Key::PageDown, drop) => {
+                        let at = drop.unwrap_or(page.sel);
+                        let to = match key {
+                            Key::Home => 0,
+                            Key::End => n - 1,
+                            Key::Up | Key::Left | Key::PageUp => at.saturating_sub(1),
+                            _ => (at + 1).min(n - 1),
+                        };
+                        if drop.is_some() {
+                            page.drop = Some(to);
+                        } else {
+                            page.choose_row(to);
+                        }
+                    }
+                    _ => return None,
+                }
+                Some(Vec::new())
+            }
+            Part::SaverWait => match key {
+                Key::Up | Key::Right => {
+                    page.step_wait(1);
+                    Some(Vec::new())
+                }
+                Key::Down | Key::Left => {
+                    page.step_wait(-1);
+                    Some(Vec::new())
+                }
+                Key::Home => {
+                    page.set_wait(1);
+                    Some(Vec::new())
+                }
+                Key::End => {
+                    page.set_wait(999);
+                    Some(Vec::new())
+                }
+                _ => None,
+            },
+            Part::SaverRegister if key == Key::Enter => {
+                page.toggle_registered();
+                Some(Vec::new())
+            }
+            part @ (Part::SaverSettings | Part::SaverPreview) if key == Key::Enter => Some(self.act(part)),
+            _ => None,
+        }
+    }
+
     fn focused_list(&self) -> Option<Which> {
         match self.props.focus {
             Part::List(w) => Some(w),
@@ -1541,6 +1725,9 @@ impl kit::Form for DisplayWindow {
         self.props.focus = part;
         self.props.drop = None;
         self.props.color_drop = None;
+        if let Some(page) = self.props.saver.as_mut() {
+            page.drop = None;
+        }
     }
     fn tab_stops(&self) -> Vec<Part> {
         self.props.tab_stops()
@@ -1559,6 +1746,9 @@ impl kit::Form for DisplayWindow {
     }
 
     fn key(&mut self, key: Key, _mods: Mods) -> Option<Vec<Effect<Part>>> {
+        if self.props.current_page() == Page::ScreenSaver {
+            return self.saver_key(key);
+        }
         if self.props.current_page() == Page::Settings && self.props.focus == Part::ColorList {
             return self.color_key(key);
         }
@@ -1652,6 +1842,32 @@ impl kit::Form for DisplayWindow {
             return Vec::new();
         }
         self.props.show_keys = true;
+        // On the Screen Saver page: a digit in the wait field, a letter in the saver
+        // list (to the next saver that starts with it).
+        if self.props.current_page() == Page::ScreenSaver {
+            match self.props.focus {
+                Part::SaverWait if ch.is_ascii_digit() => {
+                    if let Some(page) = self.props.saver.as_mut() {
+                        page.type_wait_digit(ch as u32 - '0' as u32);
+                    }
+                    return Vec::new();
+                }
+                Part::SaverList => {
+                    if let Some(page) = self.props.saver.as_mut()
+                        && let Some(i) = page.find(ch)
+                    {
+                        match page.drop.as_mut() {
+                            Some(hover) => *hover = i,
+                            None => {
+                                page.choose_row(i);
+                            }
+                        }
+                    }
+                    return Vec::new();
+                }
+                _ => {}
+            }
+        }
         // In the colours' list a letter or digit goes to the next entry that starts with it.
         if self.props.current_page() == Page::Settings && self.props.focus == Part::ColorList {
             let names = self.props.color_choices();
@@ -1708,7 +1924,17 @@ impl kit::Form for DisplayWindow {
         let p = &mut self.props;
         p.drop = None;
         p.color_drop = None;
+        if let Some(page) = p.saver.as_mut() {
+            page.drop = None;
+        }
         match p.access_key(ch) {
+            Some(Part::SaverRegister) => {
+                p.focus = Part::SaverRegister;
+                if let Some(page) = p.saver.as_mut() {
+                    page.toggle_registered();
+                }
+            }
+            Some(part @ (Part::SaverList | Part::SaverWait)) => p.focus = part,
             Some(part @ (Part::Tile | Part::Center)) => {
                 p.focus = part;
                 p.choose(part);
@@ -1730,6 +1956,11 @@ impl kit::Form for DisplayWindow {
     fn space(&mut self) -> Vec<Effect<Part>> {
         let f = self.props.focus;
         match f {
+            Part::SaverRegister => {
+                if let Some(page) = self.props.saver.as_mut() {
+                    page.toggle_registered();
+                }
+            }
             Part::Tile | Part::Center => {
                 self.props.choose(f);
             }
@@ -1748,6 +1979,15 @@ impl kit::Form for DisplayWindow {
             }
             return Press::Done;
         }
+        // So does the saver list.
+        if let Some(page) = self.props.saver.as_mut()
+            && page.drop.take().is_some()
+        {
+            if let Some(Part::SaverRow(i)) = part {
+                page.choose_row(i);
+            }
+            return Press::Done;
+        }
         // So does the colours' list.
         if self.props.color_drop.take().is_some() {
             if let Some(Part::ColorRow(i)) = part {
@@ -1756,6 +1996,27 @@ impl kit::Form for DisplayWindow {
             return Press::Done;
         }
         match part {
+            Some(Part::SaverList) => {
+                self.props.focus = Part::SaverList;
+                if let Some(page) = self.props.saver.as_mut() {
+                    page.drop = Some(page.sel);
+                }
+            }
+            Some(Part::SaverWait) if self.props.enabled(Part::SaverWait) => {
+                self.props.focus = Part::SaverWait;
+            }
+            Some(part @ (Part::SaverWaitUp | Part::SaverWaitDown)) if self.props.enabled(part) => {
+                self.props.focus = Part::SaverWait;
+                if let Some(page) = self.props.saver.as_mut() {
+                    page.step_wait(if part == Part::SaverWaitUp { 1 } else { -1 });
+                }
+            }
+            Some(Part::SaverRegister) if self.props.enabled(Part::SaverRegister) => {
+                self.props.focus = Part::SaverRegister;
+                if let Some(page) = self.props.saver.as_mut() {
+                    page.toggle_registered();
+                }
+            }
             Some(Part::ColorList) => {
                 self.props.focus = Part::ColorList;
                 self.open_or_close_colors();
@@ -1770,6 +2031,9 @@ impl kit::Form for DisplayWindow {
                 // captures: its selected icon drawn selected); a page without icons keeps it on the tab.
                 self.props.focus = if self.props.current_page() == Page::Effects && self.props.enabled(Part::IconList) {
                     Part::IconList
+                } else if self.props.current_page() == Page::ScreenSaver {
+                    // The page comes up with the keyboard in its saver list.
+                    Part::SaverList
                 } else if self.props.current_page() == Page::Settings {
                     // The Reference PCs' captures: the list highlighted as the page came up.
                     Part::ColorList
@@ -1878,6 +2142,17 @@ impl kit::Form for DisplayWindow {
     }
 
     fn alt_key(&mut self, key: Key) -> bool {
+        if self.props.focus == Part::SaverList && matches!(key, Key::Up | Key::Down) {
+            if let Some(page) = self.props.saver.as_mut() {
+                match page.drop.take() {
+                    Some(hover) => {
+                        page.choose_row(hover);
+                    }
+                    None => page.drop = Some(page.sel),
+                }
+            }
+            return true;
+        }
         if self.props.focus == Part::ColorList && matches!(key, Key::Up | Key::Down) && self.props.current_page() == Page::Settings {
             match self.props.color_drop.take() {
                 Some(hover) => {
@@ -1900,6 +2175,17 @@ impl kit::Form for DisplayWindow {
     }
 
     fn hover(&mut self, x: i32, y: i32) -> bool {
+        if let Some(hover) = self.props.saver.as_ref().and_then(|page| page.drop) {
+            return match kit::Form::hit(self, x, y) {
+                Some(Part::SaverRow(i)) if i != hover => {
+                    if let Some(page) = self.props.saver.as_mut() {
+                        page.drop = Some(i);
+                    }
+                    true
+                }
+                _ => false,
+            };
+        }
         if let Some(hover) = self.props.color_drop {
             return match kit::Form::hit(self, x, y) {
                 Some(Part::ColorRow(i)) if i != hover => {
@@ -1923,10 +2209,26 @@ impl kit::Form for DisplayWindow {
         if !active {
             self.props.drop = None;
             self.props.color_drop = None;
+            if let Some(page) = self.props.saver.as_mut() {
+                page.drop = None;
+            }
         }
     }
 
     fn wheel(&mut self, notches: i32) {
+        if self.props.current_page() == Page::ScreenSaver {
+            if let Some(page) = self.props.saver.as_mut() {
+                match self.props.focus {
+                    Part::SaverWait => {
+                        page.step_wait(notches);
+                    }
+                    _ => {
+                        page.step(-notches);
+                    }
+                }
+            }
+            return;
+        }
         if self.props.current_page() == Page::Settings {
             return;
         }
@@ -2448,5 +2750,73 @@ mod tests {
         w.props.set_pattern(p.chosen());
         assert_eq!(w.props.shown.pattern.as_deref(), Some("Weave"));
         assert!(w.props.enabled(Part::Apply));
+    }
+
+    /// The Screen Saver page (2026-12-16): the second tab in every look (XP's too),
+    /// the look's savers with "(None)" first, Settings and Preview grayed at "(None)"
+    /// and reaching the host once a saver is chosen, the wait and the opt-in check
+    /// box waiting for Apply, and the preview rectangle on the monitor's screen.
+    #[test]
+    fn the_screen_saver_page_chooses_and_waits_for_apply() {
+        use crate::screensaver::SaverId;
+        for era in Era::ALL {
+            let mut w = window(era, Choice::plain());
+            let saver_era = SaverEra::from_look(era, crate::theme::BarStyle::Classic);
+            w.props.set_saver_page(saver_era, SaverChoice::default());
+            w.props.set_colors(Depth::TrueColor);
+            assert_eq!(w.props.pages, [Page::Background, Page::ScreenSaver, Page::Settings], "{era:?}");
+            relayout(&mut w);
+            let (x, y) = centre(&w, Part::Tab(1));
+            let mut c = Controller::default();
+            c.mouse_down(&mut w, x, y);
+            c.mouse_up(&mut w, x, y);
+            assert_eq!((w.props.current_page(), w.props.focus), (Page::ScreenSaver, Part::SaverList), "{era:?}");
+            assert!(!w.props.enabled(Part::SaverSettings) && !w.props.enabled(Part::SaverPreview));
+            assert!(!w.props.enabled(Part::Apply));
+            // Down through the closed list: a saver at once on the page, Apply usable.
+            w.key(Key::Down, Mods::default());
+            assert!(w.props.saver.as_ref().unwrap().chosen().is_some());
+            assert!(w.props.enabled(Part::SaverSettings) && w.props.enabled(Part::Apply));
+            // Settings and Preview reach the host.
+            relayout(&mut w);
+            for part in [Part::SaverSettings, Part::SaverPreview] {
+                let (x, y) = centre(&w, part);
+                c.mouse_down(&mut w, x, y);
+                assert!(c.mouse_up(&mut w, x, y).contains(&Effect::Activate(part)), "{era:?} {part:?}");
+            }
+            // The wait by its up button and by typing; the opt-in by Space.
+            let (x, y) = centre(&w, Part::SaverWaitUp);
+            c.mouse_down(&mut w, x, y);
+            c.mouse_up(&mut w, x, y);
+            assert_eq!(w.props.saver.as_ref().unwrap().shown.wait_minutes, 11);
+            w.props.focus = Part::SaverRegister;
+            w.space();
+            assert!(w.props.saver.as_ref().unwrap().shown.registered);
+            // Apply hands the choice and its registration change to the host, once.
+            let (choice, registration) = w.props.apply_saver().unwrap();
+            assert!(registration && choice.registered && choice.wait_minutes == 11);
+            assert!(w.props.apply_saver().is_none() && !w.props.enabled(Part::Apply));
+            // The preview stands on the monitor's screen.
+            let r = w.props.saver_preview_rect();
+            assert_eq!((r.w, r.h), (152, 112), "{era:?}");
+        }
+        // XP: Desktop, then Screen Saver with XP's savers.
+        let mut w = xp_window(Choice::plain());
+        w.props.set_saver_page(SaverEra::WinXp, SaverChoice { chosen: Some(SaverId::Pipes), wait_minutes: 10, registered: false });
+        assert_eq!(w.props.pages, [Page::Desktop, Page::ScreenSaver]);
+        relayout(&mut w);
+        let (x, y) = centre(&w, Part::Tab(1));
+        let mut c = Controller::default();
+        c.mouse_down(&mut w, x, y);
+        c.mouse_up(&mut w, x, y);
+        assert_eq!(w.props.current_page(), Page::ScreenSaver);
+        assert_eq!(w.props.saver.as_ref().unwrap().names(), ["(None)", "Mystify", "3D Pipes", "3D Text"]);
+        assert!(w.props.enabled(Part::SaverPreview));
+        // It paints (the page, its controls, the black monitor screen).
+        let (r, b) = fonts();
+        let mut fb = Framebuffer::new(SIZE.0, SIZE.1, 0);
+        w.paint(&mut fb, crate::theme::theme(Era::Win2000), &Fonts { regular: &r, bold: &b });
+        let preview = w.props.saver_preview_rect();
+        assert_eq!(fb.get(preview.x + 4, preview.y + 4), rgb(0x000000));
     }
 }

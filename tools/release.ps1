@@ -75,7 +75,7 @@ if (-not $Rehearsal) {
     if ((Get-Differences).Count -gt 0) { throw "Refused: the working tree changed while the programs were built; run the release again." }
 }
 $release = Join-Path $meta.target_directory "release"
-$companions = @("bevel-help.exe", "folders.exe", "minefield.exe", "solitaire.exe", "hearts.exe", "calculator.exe", "explorer-web.exe", "paint.exe", "notepad.exe", "mail.exe", "progman.exe")
+$companions = @("bevel-help.exe", "folders.exe", "minefield.exe", "solitaire.exe", "hearts.exe", "calculator.exe", "explorer-web.exe", "paint.exe", "notepad.exe", "mail.exe", "progman.exe", "control-panel.exe", "freecell.exe", "mahjong.exe", "pinball.exe", "screensaver.exe", "sticky-notes.exe", "task-manager.exe", "msconfig.exe", "wordpad.exe")
 # restore-taskbar.exe: the way back to Windows' taskbar that needs no other file of Bevel95's, beside
 # the bar in the installed folder and in the zip's root (2026-12-06).
 $files = @("bevel95.exe", "restore-taskbar.exe") + $companions | ForEach-Object { Join-Path $release $_ }
