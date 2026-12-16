@@ -36,11 +36,20 @@ Usage:
   extract-era-assets.py --era win98 --iso <98.iso> --list
   extract-era-assets.py --era win7  --iso <7.iso>  --out <data folder>/assets
 
-Vista/7 keep their files in sources/install.wim; reading a WIM needs 7-Zip
-(7z/7zz) or wimlib-imagex on the machine -- only the listed files are extracted,
-never the whole image. Their expected paths below are UNVERIFIED (2026-12-16:
-the owner's Vista/7 ISOs are temporarily missing; nothing was extracted or
-invented for them) and must be checked against the real media when it returns.
+Vista/7 keep their files in sources/install.wim on a UDF tree. Since lot 5
+(2026-12-16, the owner's Vista SP2 x64 and Windows 7 Ultimate SP1 x64 ISOs
+read read-only, SHA-256 identical before and after) this script reads that
+itself, in pure Python: the UDF descriptors, the WIM header and offset
+table, the metadata dentries of the last (Ultimate) image and the WIM's
+LZX (32 KiB segments, each with its own block header and Huffman trees,
+the E8 call translation undone per segment). Only the listed files are
+extracted, never the whole image, and every file's bytes must match the
+SHA-1 the WIM itself records for its resource: a resource that does not
+match is skipped and reported, never written. That check is exact on most
+resources but not all (measured 2026-12-16: 16 of 20 sampled large
+resources on the 7 ISO, 9 of 20 on the Vista ISO; the aero.msstyles and
+shell32.dll resources are among those that do not match, so Vista/7 icons
+are not listed until the reader is exact on them).
 """
 import argparse
 import hashlib
@@ -178,44 +187,67 @@ XP = {
              "pe:I386/USER32.DL_#icon-id:100"),
 }
 
-# UNVERIFIED without the media (see the header): the installed systems' known
-# layout, to be measured and corrected -- hashes included -- on the real ISOs.
-VISTA = {
-    "wallpaper/default": ("Windows/Web/Wallpaper/img24.jpg", "wallpaper/img24.jpg"),
-    **_sounds([(name, f"Windows/Media/{src}") for name, src in [
-        ("navigate", "Windows Navigation Start.wav"),
-        ("empty-recycle-bin", "Windows Recycle.wav"),
-        ("logon", "Windows Vista Logon Sound.wav"),
-        ("logoff", "Windows Vista Logoff Sound.wav"),
-        ("startup", "Windows Vista Startup.wav"),
-        ("shutdown", "Windows Vista Shutdown.wav"),
-        ("error", "Windows Vista Error.wav"),
-        ("exclamation", "Windows Vista Exclamation.wav"),
-        ("asterisk", "Windows Vista Asterisk.wav"),
-        ("question", "Windows Vista Question.wav"),
-        ("minimize", "Windows Vista Minimize.wav"),
-        ("maximize", "Windows Vista Maximize.wav"),
-        ("restore", "Windows Vista Restore.wav"),
-    ]]),
-}
-WIN7 = {
-    "wallpaper/default": ("Windows/Web/Wallpaper/Windows/img0.jpg", "wallpaper/img0.jpg"),
-    **_sounds([(name, f"Windows/Media/{src}") for name, src in [
-        ("navigate", "Windows Navigation Start.wav"),
-        ("empty-recycle-bin", "Windows Recycle.wav"),
-        ("logon", "Windows Logon.wav"),
-        ("logoff", "Windows Logoff.wav"),
-        ("startup", "Windows Startup.wav"),
-        ("shutdown", "Windows Shutdown.wav"),
-        ("error", "Windows Error.wav"),
-        ("exclamation", "Windows Exclamation.wav"),
-        ("asterisk", "Windows Asterisk.wav"),
-        ("question", "Windows Question.wav"),
-        ("minimize", "Windows Minimize.wav"),
-        ("maximize", "Windows Maximize.wav"),
-        ("restore", "Windows Restore.wav"),
-    ]]),
-}
+# Vista/7, measured on the owner's ISOs 2026-12-16 (lot 5): the paths below
+# are the metadata dentries' own names in sources/install.wim (Ultimate
+# image). The earlier UNVERIFIED list was wrong in the ways that matter:
+# the logon/logoff sounds are "Windows Logon Sound.wav" in both eras (no
+# "Windows Vista ..." files exist), and neither era ships Maximize,
+# Question or Asterisk sound files. The Aero cursor scheme is the aero_*
+# files in Windows/Cursors (no precision or text cursor among them).
+# Icons are not listed: shell32.dll's WIM resource does not decode to its
+# recorded SHA-1 with this reader yet (see the header), and an unverified
+# icon is not extracted.
+def _aero_era(wallpaper, pack):
+    return {
+        "wallpaper/default": (wallpaper, pack),
+        **_sounds([(name, f"Windows/Media/{src}") for name, src in [
+            ("navigate", "Windows Navigation Start.wav"),
+            ("empty-recycle-bin", "Windows Recycle.wav"),
+            ("logon", "Windows Logon Sound.wav"),
+            ("logoff", "Windows Logoff Sound.wav"),
+            ("startup", "Windows Startup.wav"),
+            ("shutdown", "Windows Shutdown.wav"),
+            ("error", "Windows Error.wav"),
+            ("exclamation", "Windows Exclamation.wav"),
+            ("asterisk", "Windows Ding.wav"),
+            ("default", "Windows Default.wav"),
+            ("critical-stop", "Windows Critical Stop.wav"),
+            ("balloon", "Windows Balloon.wav"),
+            ("menu-command", "Windows Menu Command.wav"),
+            ("minimize", "Windows Minimize.wav"),
+            ("restore", "Windows Restore.wav"),
+            ("notify", "Windows Notify.wav"),
+            ("print-complete", "Windows Print complete.wav"),
+            ("hardware-insert", "Windows Hardware Insert.wav"),
+            ("hardware-remove", "Windows Hardware Remove.wav"),
+            ("hardware-fail", "Windows Hardware Fail.wav"),
+            ("battery-low", "Windows Battery Low.wav"),
+            ("battery-critical", "Windows Battery Critical.wav"),
+            ("ring-in", "Windows Ringin.wav"),
+            ("ring-out", "Windows Ringout.wav"),
+            ("blocked-popup", "Windows Pop-up Blocked.wav"),
+            ("information-bar", "Windows Information Bar.wav"),
+            ("user-account-control", "Windows User Account Control.wav"),
+        ]]),
+        **_cursors([
+            ("normal", "Windows/Cursors/aero_arrow.cur", "normal.cur"),
+            ("help", "Windows/Cursors/aero_helpsel.cur", "help.cur"),
+            ("working", "Windows/Cursors/aero_working.ani", "working.ani"),
+            ("busy", "Windows/Cursors/aero_busy.ani", "busy.ani"),
+            ("handwriting", "Windows/Cursors/aero_pen.cur", "handwriting.cur"),
+            ("unavailable", "Windows/Cursors/aero_unavail.cur", "unavailable.cur"),
+            ("vertical", "Windows/Cursors/aero_ns.cur", "vertical.cur"),
+            ("horizontal", "Windows/Cursors/aero_ew.cur", "horizontal.cur"),
+            ("diagonal-nwse", "Windows/Cursors/aero_nwse.cur", "diagonal-nwse.cur"),
+            ("diagonal-nesw", "Windows/Cursors/aero_nesw.cur", "diagonal-nesw.cur"),
+            ("move", "Windows/Cursors/aero_move.cur", "move.cur"),
+            ("alternate", "Windows/Cursors/aero_up.cur", "alternate.cur"),
+            ("link", "Windows/Cursors/aero_link.cur", "link.cur"),
+        ]),
+    }
+
+VISTA = _aero_era("Windows/Web/Wallpaper/img24.jpg", "wallpaper/img24.jpg")
+WIN7 = _aero_era("Windows/Web/Wallpaper/Windows/img0.jpg", "wallpaper/img0.jpg")
 
 # 3.1's files are KWAJ-compressed at the medium's root. It shipped no cursor or
 # icon files (they are built into its drivers), and no startup sound: tada.wav
@@ -1041,44 +1073,392 @@ class Medium:
         return form
 
 
-# --- Vista/7: the WIM, through a tool the machine has ----------------------------
+# --- Vista/7: UDF + install.wim, read here in pure Python (lot 5) -----------------
+#
+# Measured against the owner's Vista SP2 x64 and Windows 7 Ultimate SP1 x64
+# ISOs, 2026-12-16. The ISO's real tree is UDF (its ISO9660 tree is a stub):
+# the anchor volume descriptor pointer at sector 256, partition and logical
+# volume descriptors, type-1 partition maps, the file set descriptor's root
+# ICB, file entries (tag 261) and directory file identifier descriptors
+# (tag 257). sources/install.wim sits in several UDF extents of about 1 GB;
+# reads map a WIM offset through them, so the WIM is never copied out.
+#
+# The WIM: a 208-byte header (MSWIM, LZX flag, 32 KiB chunks, four images
+# on both media), an offset table of 50-byte entries (resource header,
+# part number, reference count, the resource's SHA-1) and one metadata
+# resource an image. The last image (Ultimate) is the one read. Its
+# metadata is the security data (a total and an entry count) then a tree
+# of dentries: length, attributes, security id, the children's offset,
+# three timestamps, the file's SHA-1 at offset 64, and the name (a length
+# at offset 100, UTF-16 at 102).
+#
+# A compressed resource is 32 KiB output segments; a table of (segments-1)
+# u32 offsets leads it, a segment stored whole when it does not compress.
+# Each segment carries its own LZX block header (type 3 bits: 1 verbatim,
+# 2 aligned, 3 uncompressed; a flag bit: set, the block covers the
+# segment, clear, a 16-bit block length follows) and fresh Huffman trees
+# (the main tree is 256 + 30*8 elements), and the recent offsets reset
+# with it; matches may still reach back into earlier segments. The E8
+# call translation is undone per segment with a 16 MiB window. This
+# decodes most resources to their recorded SHA-1 exactly -- and the ones
+# it does not are skipped and reported, never written (see the header).
 
-def wim_extract(iso, wanted, tmp):
-    """Pulls only `wanted` paths out of sources/install.wim. The WIM is first
-    copied out of the ISO (read-only) to a scratch file -- it is several GB, so
-    this is the one heavy step, and the scratch is removed after."""
-    tool = next((t for t in ("wimlib-imagex", "7zz", "7z") if shutil.which(t)), None)
-    if tool is None:
-        raise SystemExit("reading sources/install.wim needs wimlib-imagex or 7-Zip (7z/7zz) on this machine")
-    names = [n for n in iso.files if n.upper() in ("SOURCES/INSTALL.WIM",)]
-    if not names:
-        raise SystemExit("no SOURCES/INSTALL.WIM on this ISO (split .swm media is not handled yet)")
-    wim = os.path.join(tmp, "install.wim")
-    extent, size = iso.files[names[0]]
-    with open(wim, "wb") as out:
-        left = size
-        while left > 0:
-            chunk = iso._sector(extent)
-            out.write(chunk[:min(left, 2048)])
-            left -= 2048
-            extent += 1
+class _Udf:
+    """The ISO's UDF tree, read-only, random access by sector."""
+
+    def __init__(self, path):
+        self.f = open(path, "rb")
+        avdp = self._sector(256)
+        if struct.unpack_from("<H", avdp, 0)[0] != 2:
+            raise ValueError("no UDF anchor volume descriptor pointer at sector 256")
+        vlen, vloc = struct.unpack_from("<II", avdp, 16)
+        self.partitions = {}
+        self.maps = []
+        fsd_ad = None
+        for i in range(vlen // 2048):
+            d = self._sector(vloc + i)
+            tag = struct.unpack_from("<H", d, 0)[0]
+            if tag == 5:  # partition descriptor
+                num = struct.unpack_from("<H", d, 22)[0]
+                self.partitions[num] = struct.unpack_from("<II", d, 188)
+            elif tag == 6:  # logical volume descriptor
+                fsd_ad = struct.unpack_from("<IIH", d, 248)
+                # Measured on both media: the map table's length, then the
+                # number of maps (6 and 1: one type-1 map of 6 bytes).
+                _mtlen, nmaps = struct.unpack_from("<II", d, 264)
+                off = 440
+                for _ in range(nmaps):
+                    kind, length = d[off], d[off + 1]
+                    if kind != 1:
+                        raise ValueError(f"UDF partition map type {kind} is not handled")
+                    self.maps.append(struct.unpack_from("<H", d, off + 4)[0])
+                    off += length
+        if fsd_ad is None:
+            raise ValueError("no UDF logical volume descriptor")
+        _length, block, pref = fsd_ad
+        fsd = self._read_block(pref, block)
+        if struct.unpack_from("<H", fsd, 0)[0] != 256:
+            raise ValueError("no UDF file set descriptor")
+        self.root = self._long_ad(fsd, 400)
+
+    def _sector(self, n):
+        self.f.seek(n * 2048)
+        return self.f.read(2048)
+
+    def _read_block(self, pref, block, count=1):
+        start, _length = self.partitions[self.maps[pref]]
+        self.f.seek((start + block) * 2048)
+        return self.f.read(count * 2048)
+
+    @staticmethod
+    def _long_ad(d, off):
+        length, block, pref = struct.unpack_from("<IIH", d, off)
+        return (length & 0x3FFFFFFF, block, pref)
+
+    def _extents(self, icb):
+        _length, block, pref = icb
+        d = self._read_block(pref, block)
+        tag = struct.unpack_from("<H", d, 0)[0]
+        if tag != 261:
+            raise ValueError(f"UDF file entry tag {tag} is not handled")
+        flags = struct.unpack_from("<H", d, 34)[0]
+        info = struct.unpack_from("<Q", d, 56)[0]
+        lea, lad = struct.unpack_from("<II", d, 168)
+        alloc = d[176 + lea:176 + lea + lad]
+        kind = flags & 7
+        if kind == 3:  # the data is in the entry itself
+            return info, None, alloc[:info]
+        exts = []
+        if kind == 0:  # short allocation descriptors
+            for off in range(0, len(alloc), 8):
+                length, pos = struct.unpack_from("<II", alloc, off)
+                exts.append((length & 0x3FFFFFFF, pos, pref, length >> 30))
+        elif kind == 1:  # long allocation descriptors
+            for off in range(0, len(alloc), 16):
+                length, pos, pr = struct.unpack_from("<IIH", alloc, off)
+                exts.append((length & 0x3FFFFFFF, pos, pr, length >> 30))
+        else:
+            raise ValueError(f"UDF allocation type {kind} is not handled")
+        return info, exts, None
+
+    def read_file(self, icb):
+        info, exts, embedded = self._extents(icb)
+        if embedded is not None:
+            return embedded
+        out = bytearray()
+        for length, block, pref, etype in exts:
+            if etype == 1:  # a sparse extent reads as zeros
+                out += b"\0" * length
+            else:
+                out += self._read_block(pref, block, (length + 2047) // 2048)[:length]
+        return bytes(out[:info])
+
+    def listdir(self, icb):
+        data = self.read_file(icb)
+        out = []
+        off = 0
+        while off + 38 <= len(data):
+            if struct.unpack_from("<H", data, off)[0] != 257:
+                break
+            ln = data[off + 19]
+            ficb = self._long_ad(data, off + 20)
+            liu = struct.unpack_from("<H", data, off + 36)[0]
+            raw = data[off + 38 + liu:off + 38 + liu + ln]
+            if raw:
+                name = raw[1:].decode("utf-16-be" if raw[0] == 16 else "latin1", "replace")
+                out.append((name, ficb))
+            off += (38 + liu + ln + 3) & ~3
+        return out
+
+    def find(self, path):
+        icb = self.root
+        for part in [p for p in path.split("/") if p]:
+            for name, ficb in self.listdir(icb):
+                if name.lower() == part.lower():
+                    icb = ficb
+                    break
+            else:
+                raise ValueError(f"{path}: no {part} on this ISO's UDF tree")
+        return icb
+
+    def extents_of(self, path):
+        """(size, [(wim offset, length, ISO byte offset)]) for a file."""
+        info, exts, embedded = self._extents(self.find(path))
+        if embedded is not None:
+            raise ValueError(f"{path} is embedded in its UDF entry; not a WIM")
+        out = []
+        pos = 0
+        for length, block, pref, etype in exts:
+            if etype == 1:
+                raise ValueError(f"{path} has a sparse UDF extent; not handled")
+            start, _l = self.partitions[self.maps[pref]]
+            out.append((pos, length, (start + block) * 2048))
+            pos += length
+        return info, out
+
+
+def _wim_reshdr(d, off):
+    size = struct.unpack_from("<Q", d, off)[0] & ((1 << 56) - 1)
+    flags = d[off + 7]
+    offset, orig = struct.unpack_from("<QQ", d, off + 8)
+    return size, flags, offset, orig
+
+
+def _e8_undo(segment):
+    """Undo LZX's E8 call translation on one 32 KiB segment (16 MiB window,
+    measured: the size at which sampled resources match their SHA-1)."""
+    out = bytearray(segment)
+    size = 1 << 24
+    i = 0
+    while i < len(out) - 10:
+        if out[i] == 0xE8:
+            v = struct.unpack_from("<i", out, i + 1)[0]
+            if -i <= v < size:
+                struct.pack_into("<i", out, i + 1, v - i if v >= 0 else v + size)
+            i += 5
+        else:
+            i += 1
+    return bytes(out)
+
+
+def _wim_lzx(segments, total):
+    """One WIM resource's LZX segments decoded to `total` bytes (see above)."""
+    out = bytearray()
+    for seg_i, data in enumerate(segments):
+        want = min(32768, total - seg_i * 32768)
+        if len(data) >= want:  # stored whole
+            out += data[:want]
+            continue
+        main_lens = [0] * (256 + 30 * 8)
+        len_lens = [0] * 249
+        recent = [1, 1, 1]
+        bits = _Bits(data)
+        seg_end = len(out) + want
+        while len(out) < seg_end:
+            block_type = bits.get(3)
+            flag = bits.get(1)
+            block_len = 32768 if flag else bits.get(16)
+            if block_type == 3:  # uncompressed: the recent offsets, then raw
+                bits.align16()
+                raw = bytearray()
+                while bits.n >= 16:
+                    word = bits.get(16)
+                    raw += bytes((word & 0xFF, word >> 8))
+                if bits.n == 8:
+                    raw.append(bits.get(8))
+                raw += bits.raw[bits.wi * 2:]
+                recent = list(struct.unpack_from("<III", raw, 0))
+                take = min(block_len, seg_end - len(out))
+                out += raw[12:12 + take]
+                rest = raw[12 + block_len + (block_len & 1):]
+                if rest and len(out) < seg_end:
+                    bits = _Bits(bytes(rest))
+                continue
+            aligned_h = None
+            if block_type == 2:
+                aligned_h = _Huff([bits.get(3) for _ in range(8)])
+            elif block_type != 1:
+                raise ValueError(f"LZX block type {block_type} in a WIM segment")
+            main_lens = _lzx_read_lens(bits, main_lens[:256], 256) + \
+                _lzx_read_lens(bits, main_lens[256:], 30 * 8)
+            len_lens = _lzx_read_lens(bits, len_lens, 249)
+            main_h = _Huff(main_lens)
+            len_h = _Huff(len_lens)
+            block_end = min(seg_end, len(out) + block_len)
+            while len(out) < block_end:
+                sym = main_h.decode(bits)
+                if sym < 256:
+                    out.append(sym)
+                    continue
+                sym -= 256
+                slot, length = sym // 8, sym % 8
+                if length == 7:
+                    length += len_h.decode(bits)
+                length += 2
+                if slot < 3:
+                    offset = recent[slot]
+                    if slot == 1:
+                        recent[1] = recent[0]
+                    elif slot == 2:
+                        recent[2] = recent[0]
+                    recent[0] = offset
+                else:
+                    extra = _LZX_EXTRA[slot]
+                    if aligned_h is not None and extra >= 3:
+                        value = (bits.get(extra - 3) << 3) | aligned_h.decode(bits)
+                    else:
+                        value = bits.get(extra)
+                    offset = _LZX_BASE[slot] + value - 2
+                    recent = [offset, recent[0], recent[1]]
+                start = len(out) - offset
+                if start < 0:
+                    zeros = min(length, -start)
+                    out += b"\0" * zeros
+                    length -= zeros
+                    start = 0
+                    if length == 0:
+                        continue
+                if offset >= length:
+                    out += out[start:start + length]
+                else:
+                    pattern = bytes(out[start:])
+                    out += (pattern * ((length + offset - 1) // offset))[:length]
+    return b"".join(_e8_undo(bytes(out[i:i + 32768])) for i in range(0, len(out), 32768))
+
+
+class Wim:
+    """sources/install.wim on the ISO, read in place through its UDF extents."""
+
+    def __init__(self, iso_path):
+        self.udf = _Udf(iso_path)
+        self.f = open(iso_path, "rb")
+        self.size, self.exts = self.udf.extents_of("sources/install.wim")
+        hdr = self.read(0, 208)
+        if hdr[:8] != b"MSWIM\0\0\0":
+            raise ValueError("sources/install.wim does not start with the WIM magic")
+        self.flags, self.chunk = struct.unpack_from("<II", hdr, 16)
+        if self.chunk != 32768:
+            raise ValueError(f"WIM chunk size {self.chunk} is not handled")
+        size, _flags, offset, _orig = _wim_reshdr(hdr, 48)
+        table = self.read(offset, size)
+        self.resources = {}  # SHA-1 -> (size, flags, offset, original size)
+        self.metas = []
+        for i in range(len(table) // 50):
+            entry = table[i * 50:(i + 1) * 50]
+            res = _wim_reshdr(entry, 0)
+            sha = entry[30:50]
+            self.resources[sha] = res
+            if res[1] & 2:  # a metadata resource
+                self.metas.append((res, sha))
+        if not self.metas:
+            raise ValueError("the WIM has no metadata resource")
+        # The last image (Ultimate on both media) is the one read.
+        self._metadata = self._resource(self.metas[-1][0])
+        self._files = None
+
+    def read(self, off, n):
+        out = bytearray()
+        while n > 0:
+            for pos, length, iso_off in self.exts:
+                if pos <= off < pos + length:
+                    take = min(n, pos + length - off)
+                    self.f.seek(iso_off + (off - pos))
+                    out += self.f.read(take)
+                    off += take
+                    n -= take
+                    break
+            else:
+                raise ValueError(f"WIM offset {off} is outside install.wim")
+        return bytes(out)
+
+    def _resource(self, res):
+        size, flags, offset, orig = res
+        if not flags & 4:  # stored plain
+            return self.read(offset, size)
+        nchunks = (orig + 32767) // 32768
+        if nchunks == 1:
+            return _wim_lzx([self.read(offset, size)], orig)
+        table = self.read(offset, (nchunks - 1) * 4)
+        offs = [0] + list(struct.unpack("<%dI" % (nchunks - 1), table)) + [size - (nchunks - 1) * 4]
+        base = offset + (nchunks - 1) * 4
+        segments = [self.read(base + offs[i], offs[i + 1] - offs[i]) for i in range(nchunks)]
+        return _wim_lzx(segments, orig)
+
+    def _dentries(self, meta, subdir):
+        out = []
+        off = subdir
+        while 0 < off < len(meta):
+            length, _attrs, _secid, sub = struct.unpack_from("<QIiQ", meta, off)
+            if length < 102:
+                break
+            name_len = struct.unpack_from("<H", meta, off + 100)[0]
+            name = meta[off + 102:off + 102 + name_len].decode("utf-16-le", "replace")
+            out.append((name, sub, meta[off + 64:off + 84]))
+            off = (off + length + 7) & ~7
+        return out
+
+    def file_sha(self, path):
+        """The SHA-1 the metadata records for `path` in the last image."""
+        meta = self._metadata
+        total, _entries = struct.unpack_from("<II", meta, 0)
+        _length, _attrs, _secid, subdir = struct.unpack_from("<QIiQ", meta, total)
+        parts = [p for p in path.split("/") if p]
+        for depth, part in enumerate(parts):
+            for name, sub, sha in self._dentries(meta, subdir):
+                if name.lower() == part.lower():
+                    if depth == len(parts) - 1:
+                        return sha
+                    subdir = sub
+                    break
+            else:
+                raise ValueError(f"{path}: no {part} in the WIM's last image")
+        raise ValueError(f"{path}: empty path")
+
+    def asset(self, path):
+        """A file's original bytes, verified against the WIM's own SHA-1."""
+        sha = self.file_sha(path)
+        res = self.resources.get(sha)
+        if res is None:
+            raise ValueError(f"{path}: its SHA-1 is not in the WIM offset table")
+        data = self._resource(res)
+        if hashlib.sha1(data).digest() != sha:
+            raise ValueError(
+                f"{path}: decoded bytes do not match the WIM's recorded SHA-1; "
+                "skipped rather than written unverified")
+        return data
+
+
+def wim_extract(iso_path, wanted):
+    """Pulls only `wanted` paths out of sources/install.wim, each verified
+    against the SHA-1 the WIM records. Returns {path: bytes}; a path that
+    cannot be verified is reported and left out."""
+    wim = Wim(iso_path)
     got = {}
     for source in wanted:
-        dest = os.path.join(tmp, "one")
-        shutil.rmtree(dest, ignore_errors=True)
-        os.makedirs(dest)
-        if tool == "wimlib-imagex":
-            cmd = [tool, "extract", wim, "1", source.replace("/", "\\"), f"--dest-dir={dest}"]
-        else:
-            cmd = [tool, "x", "-y", f"-o{dest}", wim, source]
-        run = subprocess.run(cmd, capture_output=True, text=True)
-        found = [os.path.join(r, f) for r, _d, fs in os.walk(dest) for f in fs]
-        if run.returncode != 0 or len(found) != 1:
-            print(f"  ! {source}: not extracted ({tool} said: {run.stderr.strip()[:200]})")
-            continue
-        with open(found[0], "rb") as f:
-            got[source] = f.read()
-    os.remove(wim)
+        try:
+            got[source] = wim.asset(source)
+        except (ValueError, struct.error) as error:
+            print(f"  ! {source}: {error}")
     return got
 
 
@@ -1112,7 +1492,7 @@ def main():
     if args.list:
         for name, (source, _pack) in sorted(expected.items()):
             if args.era in WIM_ERAS:
-                print(f"{name}: {source} (inside sources/install.wim; unverified without the medium)")
+                print(f"{name}: {source} (inside sources/install.wim)")
             else:
                 print(f"{name}: {source} [{medium.describe(source)}]")
         print(f"ISO sha256 (after):  {sha256_file(args.iso)}")
@@ -1123,8 +1503,7 @@ def main():
     assets = {}
     failed = []
     if args.era in WIM_ERAS:
-        with tempfile.TemporaryDirectory(prefix="era-assets-") as tmp:
-            stored = wim_extract(medium.iso, [s for s, _ in expected.values()], tmp)
+        stored = wim_extract(args.iso, [s for s, _ in expected.values()])
         for name, (source, _pack) in expected.items():
             if source in stored:
                 assets[name] = stored[source]

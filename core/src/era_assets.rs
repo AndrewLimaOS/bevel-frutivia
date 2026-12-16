@@ -287,9 +287,10 @@ pub const CURSOR_HORIZONTAL: &str = "cursors/horizontal";
 
 /// Every name the extractor looks for in an era's medium, mirroring
 /// `tools/dev/extract-era-assets.py` (measured on the owner's 3.1/95/98 SE/XP
-/// SP3 ISOs, 2026-12-16; Vista/7's lists are the extractor's UNVERIFIED ones,
-/// their ISOs temporarily missing, and no Vista/7 asset is used until the
-/// media return and the paths are checked). Win2000 has no medium in the
+/// SP3 ISOs, and on the Vista SP2/Windows 7 SP1 ISOs' install.wim metadata
+/// in lot 5, all 2026-12-16; Vista/7 icons are not listed yet -- shell32's
+/// WIM resource does not decode to its recorded SHA-1 with the extractor's
+/// reader, and nothing unverified is extracted). Win2000 has no medium in the
 /// owner's set, so no catalog: its look uses the neutral fallback, or a pack
 /// the person assembled by hand under these same well-known names.
 pub fn expected_names(era: PackEra) -> &'static [&'static str] {
@@ -352,16 +353,30 @@ pub fn expected_names(era: PackEra) -> &'static [&'static str] {
         "wallpaper/wind", "wallpaper/windows-xp", "wallpaper/winter",
         ],
         PackEra::Vista => &[
-        "sounds/asterisk", "sounds/empty-recycle-bin", "sounds/error", "sounds/exclamation",
-        "sounds/logoff", "sounds/logon", "sounds/maximize", "sounds/minimize",
-        "sounds/navigate", "sounds/question", "sounds/restore", "sounds/shutdown",
-        "sounds/startup", "wallpaper/default",
+        "cursors/alternate", "cursors/busy", "cursors/diagonal-nesw", "cursors/diagonal-nwse",
+        "cursors/handwriting", "cursors/help", "cursors/horizontal", "cursors/link",
+        "cursors/move", "cursors/normal", "cursors/unavailable", "cursors/vertical",
+        "cursors/working", "sounds/asterisk", "sounds/balloon", "sounds/battery-critical",
+        "sounds/battery-low", "sounds/blocked-popup", "sounds/critical-stop", "sounds/default",
+        "sounds/empty-recycle-bin", "sounds/error", "sounds/exclamation",
+        "sounds/hardware-fail", "sounds/hardware-insert", "sounds/hardware-remove",
+        "sounds/information-bar", "sounds/logoff", "sounds/logon", "sounds/menu-command",
+        "sounds/minimize", "sounds/navigate", "sounds/notify", "sounds/print-complete",
+        "sounds/restore", "sounds/ring-in", "sounds/ring-out", "sounds/shutdown",
+        "sounds/startup", "sounds/user-account-control", "wallpaper/default",
         ],
         PackEra::Seven => &[
-        "sounds/asterisk", "sounds/empty-recycle-bin", "sounds/error", "sounds/exclamation",
-        "sounds/logoff", "sounds/logon", "sounds/maximize", "sounds/minimize",
-        "sounds/navigate", "sounds/question", "sounds/restore", "sounds/shutdown",
-        "sounds/startup", "wallpaper/default",
+        "cursors/alternate", "cursors/busy", "cursors/diagonal-nesw", "cursors/diagonal-nwse",
+        "cursors/handwriting", "cursors/help", "cursors/horizontal", "cursors/link",
+        "cursors/move", "cursors/normal", "cursors/unavailable", "cursors/vertical",
+        "cursors/working", "sounds/asterisk", "sounds/balloon", "sounds/battery-critical",
+        "sounds/battery-low", "sounds/blocked-popup", "sounds/critical-stop", "sounds/default",
+        "sounds/empty-recycle-bin", "sounds/error", "sounds/exclamation",
+        "sounds/hardware-fail", "sounds/hardware-insert", "sounds/hardware-remove",
+        "sounds/information-bar", "sounds/logoff", "sounds/logon", "sounds/menu-command",
+        "sounds/minimize", "sounds/navigate", "sounds/notify", "sounds/print-complete",
+        "sounds/restore", "sounds/ring-in", "sounds/ring-out", "sounds/shutdown",
+        "sounds/startup", "sounds/user-account-control", "wallpaper/default",
         ],
     }
 }
@@ -628,8 +643,8 @@ mod tests {
             (PackEra::Win98, 52),
             (PackEra::Win2000, 0),
             (PackEra::Xp, 75),
-            (PackEra::Vista, 14),
-            (PackEra::Seven, 14),
+            (PackEra::Vista, 41),
+            (PackEra::Seven, 41),
         ] {
             let names = expected_names(era);
             assert_eq!(names.len(), count, "{}", era.dir());

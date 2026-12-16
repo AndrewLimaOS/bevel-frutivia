@@ -14,8 +14,10 @@ weeks, L = month+ / high risk. Audited 2026-12-16 against the code.
 > Structural fact that conditions everything: only three eras are real
 > in the core (`Era::{Win95, Win98, Win2000}`). XP, Vista and 7 are bar
 > styles (`BarStyle::{Xp, Vista, Seven}`) over the 2000 look, so most
-> own programs still draw a 95/98/2000 window under them. Vista is
-> Basic only (no Aero glass); 7 has switchable Aero. Fidelity of the
+> own programs still draw a 95/98/2000 window under them. Vista's bar
+> is Basic; 7 has switchable Aero; the Aero window frame for own
+> programs is measured and drawn in the core (`core/src/aero_frame.rs`,
+> lot 5) but the window host does not compose it yet (see below). Fidelity of the
 > generic flavors also still depends on the generic art pack, which is
 > not GPL — recreating that art is the hidden cost of XP/Vista/7.
 
@@ -42,7 +44,9 @@ read from the host.
 ## Window behavior of applications
 
 Only Bevel95's own windows wear the era's frame today (classic
-95/98/2000, Luna under XP, Aero/Basic glass on 7 property sheets).
+95/98/2000, Luna under XP, Aero/Basic glass on 7 property sheets;
+the general Vista/7 Aero frame is in the core, host composition
+pending).
 Third-party windows are never touched: no subclassing, no injected
 hooks, no overlay frame. That is deliberate — an overlay frame or a
 global hook would be fragile (mixed DPI, UWP captions, fullscreen),
@@ -285,13 +289,10 @@ playback/display happens only in memory at runtime. Recreated art
 is drawn by code from measurements, never AI-generated imagery;
 the Frutivia flavor keeps its own identity. Extractor proven
 locally on the XP and 98 SE ISOs (list + MSZIP pipeline); XP/98
-cabinet members need expand.exe/cabextract, WIM (Vista/7) needs
-wimlib/7z. **The Vista SP2 x64 and Windows 7 SP1 x64 ISOs are
-currently missing from the work folder** (gone ~15:20 on
-2026-12-16, likely a quota cleanup by other work; recorded hashes
-kept), so Vista/7 pack paths in the extractor are documented
-UNVERIFIED and those looks use the neutral code-drawn fallback
-until the media return and are measured.
+cabinet members need expand.exe/cabextract. The Vista SP2 x64 and
+Windows 7 SP1 x64 ISOs went missing from the work folder on
+2026-12-16 and were recovered the same night with SHA-256
+identical to the recorded hashes; lot 5 measured them (below).
 
 Release rule (2026-12-16): public GitHub release and Internet
 Archive item only when Bevel Frutivia is complete; branch pushes
@@ -300,7 +301,8 @@ IE 3, IE 6's own toolbar pictures, a web view per tab, Explorer
 Bars, Find/Print/Save, applet screens System/Fonts and Add/Remove
 under XP/7, Character Map, Spider Solitaire, Chess Titans, Purble
 Place, Internet games vs local AI, Flip 3D decision, Vista/7 pack
-measurement once ISOs return, real-Windows proof of every host.
+completion (reader exactness, icons), Aero frame host
+composition, real-Windows proof of every host.
 
 Amplification after lot 3 (2026-12-16): the extractor now reads
 the real containers — LZX in pure Python (XP, 98), MSZIP/stored/
@@ -312,8 +314,8 @@ recorded hash, every file hash-verified against the manifest, no
 asset committed. Pack wallpaper/navigation sound/cursors load
 where wired (hash verified, conversion in memory only); Luna
 geometry verified against the XP media's luna.msstyles and pinned
-by tests, classic geometry likewise; Vista/7 frames stay classic
-until their ISOs return. Login screens per era (`core/src/logon.rs`,
+by tests, classic geometry likewise; Vista/7 frames stayed classic
+until their ISOs returned (lot 5, below). Login screens per era (`core/src/logon.rs`,
 `docs/logon-screens.md`): own welcome/lock curtain on Windows
 after the real logon/unlock, system lock for real password,
 never collecting a password; Linux greeter themes for SDDM and
@@ -335,3 +337,49 @@ engine view, Organize/History windows and their saves, the
 dropdown lists, applet screens reading and writing the person's
 values with the confirmation, and IE 6-8 metrics against the real
 browsers. Still no release/tag/Archive until complete.
+
+Lot 5 (2026-12-16): Vista/7 skins measured from the recovered ISOs.
+The extractor now reads Vista/7 itself in pure Python -- the UDF
+tree, `sources/install.wim` in place through its UDF extents, the
+last (Ultimate) image's metadata dentries and the WIM's LZX
+(32 KiB segments, own block header and Huffman trees a segment,
+E8 translation undone a segment) -- no wimlib/7z needed. Every
+extracted file must match the SHA-1 the WIM records for its
+resource; one that does not is skipped and reported, never
+written. The Vista/7 pack lists are the dentries' own paths
+(41 names an era: default wallpaper, 27 sounds, 13 Aero cursors);
+the old UNVERIFIED list was wrong about the logon/logoff file
+names and listed Maximize/Question/Asterisk sounds neither era
+ships. Proof extractions to a scratch pack, deleted after, ISO
+SHA-256 identical before/after and matching the recorded hash:
+Windows 7 29 of 41 files verified, Vista 28 of 41 (its img24
+wallpaper among the unverified). The reader is exact on most
+resources, not all (sampled large resources: 16/20 on the 7 ISO,
+9/20 on Vista), so Vista/7 icons are not listed yet --
+shell32.dll's resource is among the unverified -- and completing
+the reader is named remaining work. No Microsoft asset committed.
+
+Measured in both ISOs' `aero.msstyles` (PE resources; the files
+themselves decoded without matching their WIM SHA-1, so only
+resource dimensions were taken, no pixel copied): the Window
+Basic caption picture 66x58 (two states of 29 rows; Vista IMAGE
+813, 7 IMAGE 934), frame sides 8 wide (Vista 820/821, 7 941/942),
+bottom 5x6 tiled (Vista 819, 7 940), caption glyphs 13 square in
+eight states (Vista 816, 7 937), the DWM atlas STREAM 850 (Vista)
+and 971 (7, 1357x780). With the frame thickness and Windows 7's
+close button measured earlier on the contributor's VM (border 8,
+top 30, close 49x21 at 6 from the right), `core/src/aero_frame.rs`
+now draws the Vista and 7 Aero frame for own programs by code:
+simulated glass gradient, edge lines, icon, title on its white
+glow, minimize/maximize/restore/close with hot and held states,
+hit-testing, geometry pinned by tests. PROVISIONAL: Vista's
+caption buttons (28/28/45x19) and 7's minimize/maximize widths
+(29x21) -- the theme VARIANT resource's ATLASRECT table was
+located but not decoded, and no running Vista/7 desktop measured
+them in this lot. The window host (`bevel_winkit::kit`) does not
+compose the frame yet: its Luna composition displaces the classic
+picture only down, and the Aero frame is 5 pixels wider a side,
+so the kit needs a horizontal displacement too; until then
+Vista/7 own windows keep the classic frame in the host. Proof
+pending on real Windows, as for every host. Still no
+release/tag/Archive until complete.

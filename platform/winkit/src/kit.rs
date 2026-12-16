@@ -238,8 +238,11 @@ fn scrub(fb: &mut Framebuffer) {
 /// Whether XP's frame goes around `form` painted with `look`, and the frame it paints: a dry
 /// painting at 1x, recorded (`luna::record`). Only the XP style gets a frame of
 /// its own here: under Vista/7 our own windows keep the classic (2000) frame
-/// for now -- their ISOs are temporarily missing from the owner's media
-/// (2026-12-16), so no Aero frame is measured or invented until they return.
+/// for now. The Aero frame itself is measured and drawn in the core
+/// (`bevel_core::aero_frame`, lot 5, 2026-12-16, from the owner's Vista/7
+/// ISOs); composing it here needs this kit to displace the classic picture
+/// sideways as well as down (the Aero border is 8, the classic frame 3),
+/// which the Luna-only `dy` below does not do yet.
 fn luna_of<F: Form>(form: &F, look: &Look, secret: bool) -> Option<bevel_core::luna::Record> {
     if look.theme.bar_style != bevel_core::theme::BarStyle::Xp {
         return None;

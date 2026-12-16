@@ -1,0 +1,316 @@
+//! Windows Vista's and Windows 7's Aero window frame for Bevel95's own
+//! programs, drawn by code from measurements (lot 5, 2026-12-16).
+//!
+//! Where the numbers come from. The owner's Vista SP2 x64 and Windows 7
+//! Ultimate SP1 x64 ISOs were read read-only (SHA-256 identical before and
+//! after): the UDF tree, `sources/install.wim` and its LZX resources were
+//! decoded by the pure-Python reader in `tools/dev/extract-era-assets.py`,
+//! and `Windows/Resources/Themes/aero/aero.msstyles` was measured as a PE
+//! resource file. Its Window (Basic, no DWM) parts measure, in both eras:
+//! the caption picture 66x58 (two states of 29 rows; Vista IMAGE 813,
+//! Windows 7 IMAGE 934), the frame's left and right pictures 8 wide
+//! (Vista 820/821, 7 941/942), the bottom picture 5x6 tiled (Vista 819,
+//! 7 940) and the caption glyphs 13 square in eight states (Vista 816,
+//! 7 937). The DWM atlas is STREAM 850 on Vista and STREAM 971
+//! (1357x780) on Windows 7. The frame's thickness (8 each side and below,
+//! 30 rows above the client) and Windows 7's close button (49x21, 6 from
+//! the right) were measured earlier on the contributor's Windows 7 VM
+//! (`aero_controls::BORDER`/`TOP`/`close_button`, docs/theme-spec.md).
+//!
+//! PROVISIONAL, and marked as such wherever used: Vista's caption buttons
+//! (minimize/maximize 28x19, close 45x19) and Windows 7's minimize and
+//! maximize widths (29x21) were not measured on a running Vista/7 desktop
+//! in this lot -- the DWM atlas's ATLASRECT table in the theme's VARIANT
+//! resource was located but not decoded, and the aero.msstyles resources
+//! themselves decoded without their WIM SHA-1 matching (the reader is
+//! exact on most resources; see the extractor), so no pixel of them is
+//! copied or trusted here. The glass is therefore simulated by code: a
+//! vertical gradient of the colorization colour with the frame's dark and
+//! light edge lines, never a Microsoft picture. The title is Segoe UI
+//! 9 pt black on a white glow, as `aero_controls::frame` draws it for
+//! property sheets.
+//!
+//! The window host (`bevel_winkit::kit`) does not compose this frame yet:
+//! its Luna composition only displaces the classic picture down, and the
+//! Aero frame is 5 pixels wider each side than the classic one, so the
+//! kit needs a horizontal displacement too. Until then Vista/7 own
+//! windows keep the classic frame in the host, and this module is the
+//! measured geometry, painting and hit-testing it will compose.
+
+use crate::fb::{Framebuffer, Icon, Rect};
+
+/// Which era's frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Era {
+    Vista,
+    Seven,
+}
+
+/// A caption button.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Button {
+    Minimize,
+    Maximize,
+    Restore,
+    Close,
+}
+
+/// The frame's thickness left, right and below, at 96 DPI (measured on the
+/// contributor's Windows 7 VM; the msstyles frame pictures are 8 wide in
+/// both eras).
+pub const BORDER: i32 = 8;
+/// The rows above the client (frame and caption), at 96 DPI (measured as
+/// above; the Basic caption picture's state is 29 rows in both eras).
+pub const TOP: i32 = 30;
+/// The Basic caption picture's height a state (66x58, two states, measured
+/// in both ISOs' aero.msstyles).
+pub const BASIC_CAPTION_H: i32 = 29;
+/// The caption glyphs' size (13 square, eight states, measured as above).
+pub const GLYPH: i32 = 13;
+/// The title's place: after the 16-pixel icon at (8, 7), ink from x 29,
+/// capitals on rows 10 to 18 (measured on the contributor's VM).
+pub const TITLE_X: i32 = 29;
+pub const TITLE_Y: i32 = 7;
+pub const ICON_AT: (i32, i32) = (8, 7);
+
+impl Era {
+    /// A caption button's size: Windows 7's close is measured (49x21);
+    /// the rest is PROVISIONAL (see the module note).
+    pub const fn button_size(self, button: Button) -> (i32, i32) {
+        match (self, button) {
+            (Era::Seven, Button::Close) => (49, 21),
+            (Era::Seven, _) => (29, 21),
+            (Era::Vista, Button::Close) => (45, 19),
+            (Era::Vista, _) => (28, 19),
+        }
+    }
+
+    /// The close button's distance from the window's right edge: 6 on
+    /// Windows 7 (measured); Vista's is PROVISIONAL.
+    pub const fn close_right(self) -> i32 {
+        match self {
+            Era::Seven => 6,
+            Era::Vista => 6,
+        }
+    }
+}
+
+/// The client inside a window `w` x `h`.
+pub const fn client(w: i32, h: i32) -> Rect {
+    Rect::new(BORDER, TOP, w - 2 * BORDER, h - TOP - BORDER)
+}
+
+/// The caption buttons of a window `width` wide, left to right, for the
+/// buttons present (`minimize`, `maximize`/`restore`, always close).
+/// Buttons touch each other, as DWM lays them.
+pub fn buttons(era: Era, width: i32, minimize: bool, maximize: Option<Button>) -> Vec<(Button, Rect)> {
+    let mut present: Vec<Button> = Vec::new();
+    if minimize {
+        present.push(Button::Minimize);
+    }
+    if let Some(b) = maximize {
+        present.push(b);
+    }
+    present.push(Button::Close);
+    let total: i32 = present.iter().map(|b| era.button_size(*b).0).sum();
+    let mut x = width - era.close_right() - total;
+    present
+        .into_iter()
+        .map(|b| {
+            let (w, h) = era.button_size(b);
+            let r = Rect::new(x, 0, w, h);
+            x += w;
+            (b, r)
+        })
+        .collect()
+}
+
+/// The caption button at `(x, y)` in a window `width` wide, if any.
+pub fn button_at(era: Era, width: i32, minimize: bool, maximize: Option<Button>, x: i32, y: i32) -> Option<Button> {
+    buttons(era, width, minimize, maximize).into_iter().find(|(_, r)| r.contains(x, y)).map(|(b, _)| b)
+}
+
+/// Whether `(x, y)` is on the caption (for dragging) in a window `width`
+/// wide: the rows above the client, outside the caption buttons.
+pub fn in_caption(era: Era, width: i32, minimize: bool, maximize: Option<Button>, x: i32, y: i32) -> bool {
+    y >= 0 && y < TOP && button_at(era, width, minimize, maximize, x, y).is_none()
+}
+
+fn mix(a: u32, b: u32, num: i32, den: i32) -> u32 {
+    let ch = |s: u32| {
+        let (x, y) = (((a >> s) & 255) as i32, ((b >> s) & 255) as i32);
+        ((x + (y - x) * num / den.max(1)).clamp(0, 255) as u32) << s
+    };
+    0xFF00_0000 | ch(16) | ch(8) | ch(0)
+}
+
+/// Paints the Aero frame round the client already in `fb` (the whole
+/// window): the simulated glass (a gradient of `glass`, the colorization
+/// colour already made opaque by the caller), its edge lines, the icon,
+/// the title on its glow and the caption buttons with `hot` under the
+/// pointer and `held` pressed. Vista's glass is darker and its buttons
+/// shorter; a window not in front (`active` false) is paler throughout.
+#[allow(clippy::too_many_arguments)]
+pub fn paint(
+    fb: &mut Framebuffer,
+    era: Era,
+    title: &str,
+    icon: Option<&Icon>,
+    active: bool,
+    minimize: bool,
+    maximize: Option<Button>,
+    hot: Option<Button>,
+    held: Option<Button>,
+    glass: u32,
+) {
+    let (w, h) = (fb.width, fb.height);
+    let inside = client(w, h);
+    // The glass: lighter at the top, the colour itself through the
+    // caption, a little darker down the sides. Vista's is the darker of
+    // the two eras' at the same colour.
+    let base = if active { glass } else { mix(glass, 0xFFF2_F2F2, 3, 5) };
+    let top = mix(base, 0xFFFF_FFFF, if era == Era::Vista { 1 } else { 2 }, 5);
+    for y in 0..h {
+        let row = if y < TOP { mix(top, base, y, TOP) } else { mix(base, 0xFF00_0000, 1, 12) };
+        for x in 0..w {
+            if !inside.contains(x, y) {
+                fb.set(x, y, row);
+            }
+        }
+    }
+    // The frame's edge lines: a dark line outside, a light line inside it,
+    // and a light line where the glass meets the client (the flyout
+    // frame's measured order, `seven::flyout`).
+    let dark = mix(base, 0xFF00_0000, 3, 5);
+    let light = mix(base, 0xFFFF_FFFF, 4, 5);
+    fb.frame(Rect::new(0, 0, w, h), dark, dark);
+    fb.frame(Rect::new(1, 1, w - 2, h - 2), light, light);
+    fb.frame(Rect::new(inside.x - 1, inside.y - 1, inside.w + 2, inside.h + 2), light, light);
+    if let Some(icon) = icon {
+        fb.draw_icon(icon, ICON_AT.0, ICON_AT.1);
+    }
+    // The title: black on a white glow (the glow drawn as the title in
+    // white at the eight neighbouring places, then the title itself).
+    let font = crate::text::segoe_caption();
+    let room = buttons(era, w, minimize, maximize).first().map_or(w - BORDER, |(_, r)| r.x) - TITLE_X - 4;
+    let mut shown = title.to_string();
+    while font.measure(&shown) > room && shown.len() > 1 {
+        shown.pop();
+    }
+    for dy in -1..=1 {
+        for dx in -1..=1 {
+            if dx != 0 || dy != 0 {
+                font.draw(fb, TITLE_X + dx, TITLE_Y + dy, &shown, 0xFFFF_FFFF);
+            }
+        }
+    }
+    font.draw(fb, TITLE_X, TITLE_Y, &shown, if active { 0xFF00_0000 } else { 0xFF43_4E54 });
+    for (button, r) in buttons(era, w, minimize, maximize) {
+        paint_button(fb, era, button, r, active, hot == Some(button), held == Some(button), base);
+    }
+}
+
+/// One caption button: a glassy plate (red for a hot or held close), its
+/// edge lines and its glyph drawn by code at the measured 13-pixel size.
+fn paint_button(fb: &mut Framebuffer, _era: Era, button: Button, r: Rect, active: bool, hot: bool, held: bool, glass: u32) {
+    let face = match (button, hot || held) {
+        (Button::Close, true) if held => 0xFFB4_2A1E,
+        (Button::Close, true) => 0xFFD8_4632,
+        (_, true) if held => mix(glass, 0xFF00_0000, 1, 4),
+        (_, true) => mix(glass, 0xFFFF_FFFF, 1, 3),
+        _ if active => mix(glass, 0xFFFF_FFFF, 1, 6),
+        _ => mix(glass, 0xFFFF_FFFF, 2, 5),
+    };
+    for y in r.y..r.bottom() {
+        let row = mix(mix(face, 0xFFFF_FFFF, 1, 4), face, y - r.y, r.h.max(1));
+        fb.hline(r.x, y, r.w, row);
+    }
+    let edge = mix(face, 0xFF00_0000, 2, 5);
+    fb.frame(r, edge, edge);
+    let ink = if button == Button::Close && (hot || held) { 0xFFFF_FFFF } else { 0xFF1A_1A1A };
+    let (gx, gy) = (r.x + (r.w - GLYPH) / 2, r.y + (r.h - GLYPH) / 2);
+    match button {
+        Button::Minimize => {
+            fb.fill(Rect::new(gx + 1, gy + GLYPH - 4, GLYPH - 2, 3), ink);
+        }
+        Button::Maximize => {
+            fb.frame(Rect::new(gx + 1, gy + 1, GLYPH - 2, GLYPH - 2), ink, ink);
+            fb.hline(gx + 1, gy + 2, GLYPH - 2, ink);
+            fb.hline(gx + 1, gy + 3, GLYPH - 2, ink);
+        }
+        Button::Restore => {
+            fb.frame(Rect::new(gx + 4, gy + 1, GLYPH - 5, GLYPH - 5), ink, ink);
+            fb.hline(gx + 4, gy + 2, GLYPH - 5, ink);
+            fb.frame(Rect::new(gx + 1, gy + 4, GLYPH - 5, GLYPH - 5), ink, ink);
+            fb.hline(gx + 1, gy + 5, GLYPH - 5, ink);
+        }
+        Button::Close => {
+            for i in 0..GLYPH - 2 {
+                for d in 0..2 {
+                    fb.set(gx + 1 + i, gy + 1 + i + d - 1, ink);
+                    fb.set(gx + GLYPH - 2 - i, gy + 1 + i + d - 1, ink);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The measured geometry, pinned as Luna's was: the frame's thickness
+    /// and Windows 7's close button from the contributor's VM, the Basic
+    /// caption and glyph sizes from both ISOs' aero.msstyles (2026-12-16).
+    #[test]
+    fn aero_geometry_matches_the_measurements() {
+        assert_eq!((BORDER, TOP), (8, 30));
+        assert_eq!(BASIC_CAPTION_H, 29);
+        assert_eq!(GLYPH, 13);
+        assert_eq!(Era::Seven.button_size(Button::Close), (49, 21));
+        assert_eq!(Era::Seven.close_right(), 6);
+        assert_eq!(client(414, 461), Rect::new(8, 30, 398, 423));
+        let all = buttons(Era::Seven, 414, true, Some(Button::Maximize));
+        assert_eq!(all.last().unwrap().1, Rect::new(414 - 55, 0, 49, 21));
+        // The buttons touch, left to right, close last.
+        for pair in all.windows(2) {
+            assert_eq!(pair[0].1.right(), pair[1].1.x);
+        }
+        assert_eq!(all[0].0, Button::Minimize);
+        // Vista's buttons are the shorter ones (PROVISIONAL sizes).
+        assert_eq!(Era::Vista.button_size(Button::Close).1, 19);
+        assert!(Era::Vista.button_size(Button::Close).0 < Era::Seven.button_size(Button::Close).0);
+    }
+
+    #[test]
+    fn hit_testing_follows_the_buttons() {
+        let all = buttons(Era::Seven, 400, true, Some(Button::Restore));
+        for (button, r) in &all {
+            assert_eq!(button_at(Era::Seven, 400, true, Some(Button::Restore), r.x + r.w / 2, r.y + r.h / 2), Some(*button));
+            assert!(!in_caption(Era::Seven, 400, true, Some(Button::Restore), r.x + 1, r.y + 1));
+        }
+        assert!(in_caption(Era::Seven, 400, true, Some(Button::Restore), 100, 10));
+        assert!(!in_caption(Era::Seven, 400, true, Some(Button::Restore), 100, TOP));
+        // Close alone sits where the measured sheet's X sits.
+        assert_eq!(buttons(Era::Seven, 414, false, None), vec![(Button::Close, Rect::new(359, 0, 49, 21))]);
+    }
+
+    #[test]
+    fn painting_draws_glass_title_and_a_red_hot_close() {
+        let mut fb = Framebuffer::new(320, 200, 0xFFFF_FFFF);
+        paint(&mut fb, Era::Seven, "Untitled", None, true, true, Some(Button::Maximize), None, None, 0xFF6B_B8FC);
+        // The client is untouched, the caption is glass, not white.
+        assert_eq!(fb.get(160, 100), 0xFFFF_FFFF);
+        assert_ne!(fb.get(160, 15), 0xFFFF_FFFF);
+        let close = buttons(Era::Seven, 320, true, Some(Button::Maximize)).last().unwrap().1;
+        let cold = fb.get(close.x + 2, close.y + 2);
+        paint(&mut fb, Era::Seven, "Untitled", None, true, true, Some(Button::Maximize), Some(Button::Close), None, 0xFF6B_B8FC);
+        let hot = fb.get(close.x + 2, close.y + 2);
+        assert_ne!(cold, hot);
+        assert!((hot >> 16) & 255 > (hot >> 8) & 255, "a hot close is red: {hot:08X}");
+        // Vista paints too, and a window behind is paler than one in front.
+        let mut vista = Framebuffer::new(320, 200, 0xFFFF_FFFF);
+        paint(&mut vista, Era::Vista, "Untitled", None, false, true, Some(Button::Maximize), None, None, 0xFF6B_B8FC);
+        assert_ne!(vista.get(160, 15), fb.get(160, 15));
+    }
+}
