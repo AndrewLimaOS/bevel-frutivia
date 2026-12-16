@@ -14,18 +14,21 @@ only shows the pixels and feeds the bar its data:
   installer in Frutivia OS. It is not in the prototype yet, and its art pack stays
   separate from the generic one, so the Frutivia ISO never carries Microsoft art.
 
-This is prototype v2: real data. The Start menu lists the system's real
-programs (`.desktop` files, `src/apps.rs`) and choosing one launches it; the
-Programs / All Programs entry opens a cascade with every program. The task
-buttons are the window manager's real windows, read the EWMH way
+This is prototype v3: real data, real tray, real program icons. The Start
+menu lists the system's real programs (`.desktop` files, `src/apps.rs`) with
+each program's own icon from the icon theme (freedesktop lookup + PNG
+decoding, `src/icons.rs`; the core's generic picture stands in when the
+theme has no PNG, SVG-only icons included), and choosing one launches it;
+the Programs / All Programs entry opens a cascade with every program. The
+task buttons are the window manager's real windows, read the EWMH way
 (`_NET_CLIENT_LIST`, `_NET_WM_NAME`, `_NET_ACTIVE_WINDOW`, `_NET_WM_STATE`,
 `_NET_WM_ICON`); clicking a task activates its window or iconifies it when
-already active. The clock is the system's and ticks once a minute. What is
-still demo data is the tray (network/power/volume pictures and names,
-`src/demo.rs`): StatusNotifier over D-Bus is the next step, designed below.
-Program pictures in the menu are the core's generic ones for now; each app's
-`Icon=` name is parsed and carried, but icon-theme lookup plus PNG/SVG
-decoding is its own step.
+already active. The clock is the system's and ticks once a minute. The tray
+is the session's real StatusNotifier items over D-Bus (`src/tray.rs`, over a
+hand-rolled D-Bus client, `src/dbus.rs` — no crate): the bar is a host, and
+when no watcher owns `org.kde.StatusNotifierWatcher` it takes the watcher
+role too. The demo tray (network/power/volume, `src/demo.rs`) stands only
+when there is no session bus or no item, and the log says so.
 
 ## Build and run
 
@@ -48,16 +51,18 @@ xvfb-run -a -s "-screen 0 1280x720x24" \
   cargo run -p bevel-linux -- --x11 --era 7 --seconds 1 --screenshot /tmp/x11-win7.png
 
 # The real-data proof: synthetic XTest clicks drive the real event path
-# (open the menu, hover Programs to open the cascade, launch the test program
-# from it, prove its window stands on the bar, minimize and re-activate it
-# from its task button, reopen with Super, close with Esc), screenshotting
-# each step. Xvfb has no window manager, so in selftest mode only the bar
-# also plays a minimal EWMH window manager (client list, active window,
-# iconify) and the launched program is this binary's own --test-window,
-# reached through a real .desktop file the selftest writes to a scratch
-# folder: the parsing, launching, reading and activation paths are the
-# production ones.
-xvfb-run -a -s "-screen 0 1280x720x24" \
+# (a fake StatusNotifier item registers, stands on the bar, takes a click
+# and leaves when stopped; open the menu, hover Programs to open the
+# cascade, launch the test program from it, prove its window stands on the
+# bar, minimize and re-activate it from its task button, reopen with
+# Super, close with Esc), screenshotting each step. Xvfb has no window
+# manager, so in selftest mode only the bar also plays a minimal EWMH
+# window manager (client list, active window, iconify) and the launched
+# program is this binary's own --test-window, reached through a real
+# .desktop file the selftest writes to a scratch folder: the parsing,
+# launching, reading and activation paths are the production ones. The
+# tray steps need a session bus; without one they are skipped and said so.
+dbus-run-session -- xvfb-run -a -s "-screen 0 1280x720x24" \
   cargo run -p bevel-linux -- --selftest /tmp/bevel-linux --era win95 --scale 2
 ```
 
@@ -73,8 +78,11 @@ log when there is none. Up/Down move the highlight, Right opens the cascade,
 Left/Esc closes it first, Enter chooses, Esc/Super/Start again/a click
 outside closes. Task buttons are the real windows: click activates, click
 again while active iconifies. On the 7 style the pinned slots are the first
-real programs and launch on click, until pinning is a setting. Tray, clock
-and Show-desktop clicks are logged (the tray is still demo data). Hover glow is the XP/Vista/7 styles' own
+real programs (with their real icons) and launch on click, until pinning is
+a setting. Tray clicks go to the item (`Activate`, middle
+`SecondaryActivate`, right `ContextMenu`, screen coordinates); Passive
+items and overflow past eight hide behind the XP/7 arrow, which opens them
+out. Clock and Show-desktop clicks are logged. Hover glow is the XP/Vista/7 styles' own
 (`Bar::pointer`); the classic looks do not light up under the pointer, as the
 originals did not. Super is grabbed on the root window; a desktop that already
 owns it refuses the grab (counted X error, no crash) and Start still opens by
@@ -137,6 +145,17 @@ field-code expansion; no crate was added. The window list is read from the
 root's EWMH properties and refreshed on `PropertyNotify` plus a 500 ms poll
 (title/state changes do not always touch the root); a window's own
 `_NET_WM_ICON` is used when it offers one, else the core's generic picture.
+`src/icons.rs` resolves an `Icon=`/`IconName` through the icon-theme
+folders (`$BEVEL_LINUX_ICON_THEME` and its `Inherits=` chain, then
+`hicolor`, then any installed theme; closest size wins, symbolic last),
+decodes the PNG and fits it (nearest for the classic looks, bilinear/area
+for XP and later), cached by name and size. `src/dbus.rs` is a small
+hand-rolled D-Bus wire client (auth, hello, calls, replies, signals,
+properties; the types StatusNotifier uses) and `src/tray.rs` the
+StatusNotifier host/watcher over it: registration both ways, property
+reads, `NewIcon`/`NewStatus` refreshes, `NameOwnerChanged` removal,
+attention blinking, and the fake item (`--fake-tray-item`, `--own-watcher`
+to also play watcher) the selftest proves it against.
 
 ## Next steps
 
@@ -144,18 +163,12 @@ root's EWMH properties and refreshed on `PropertyNotify` plus a 500 ms poll
    Wayland `wlr-layer-shell` for Plasma/wlroots, which is where Frutivia's
    Principal/Gaming editions live), multi-monitor, bar on any edge
    (`bevel_core::bar_place` already lays that out).
-2. **The tray, for real**: StatusNotifierItem/Watcher over D-Bus, designed
-   but not built: own `org.kde.StatusNotifierWatcher` on the session bus,
-   track `RegisterStatusNotifierItem`/`Unregister...`, read each item's
-   `IconName`/`IconPixmap`, `Title`, `Status` and `ToolTip`, forward clicks
-   as `Activate`/`SecondaryActivate`/`ContextMenu` with screen coordinates,
-   and listen for `NewIcon`/`NewStatus`. It needs a D-Bus client: either a
-   small hand-rolled wire-protocol subset (auth, hello, method calls,
-   signals: a few hundred lines, no crate) or a light crate decision made
-   with the same care as the rest. Plus the legacy XEmbed tray on X11,
-   network/battery/volume from the system (NetworkManager/UPower/PipeWire
-   are also D-Bus), and real program icons (icon-theme lookup + PNG decode;
-   SVG needs a renderer or a cache of rendered sizes).
+2. **The tray, deeper**: the legacy XEmbed tray on X11, the item's own
+   D-Bus menu (`com.canonical.dbusmenu`) behind `ContextMenu`, tooltips on
+   hover, network/battery/volume from the system (NetworkManager/UPower/
+   PipeWire are also D-Bus) as system icons beside the items, asking the
+   desktop which icon theme it uses instead of `$BEVEL_LINUX_ICON_THEME`,
+   and SVG icons (a renderer, or a cache of rendered sizes).
 3. **Deeper input**: the other cascades (Documents, Settings, Find and the
    right-column fold-outs still log), right-click menus (the bar's own, a
    task's, the tray's), dragging task buttons, tooltips, the 7 style's

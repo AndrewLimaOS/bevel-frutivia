@@ -1,4 +1,4 @@
-//! Bevel Frutivia on Linux, prototype v2: the classic taskbar painted by `bevel-core`
+//! Bevel Frutivia on Linux, prototype v3: the classic taskbar painted by `bevel-core`
 //! (the same platform-independent core the Windows bar uses), shown two ways:
 //!
 //!   bevel-linux --png <folder> [--era <look>|all] [--width 1280] [--scale 2]
@@ -20,9 +20,12 @@
 //! the prototype yet. See README.md in this folder.
 
 mod apps;
+mod dbus;
 mod demo;
+mod icons;
 mod shell;
 mod startmenu;
+mod tray;
 mod x11;
 
 use std::path::{Path, PathBuf};
@@ -89,8 +92,21 @@ fn fonts_of(theme: &Theme) -> (Font, Font) {
 /// Paints one look's bar at 1x, `width` pixels wide, with the demo data, then enlarges
 /// it by the whole-number `scale` the way the Windows bar enlarges its 1x painting
 /// (nearest pixels: whole sizes stay pixel-exact).
-pub fn render_bar(look: Look, width: i32, scale_factor: i32) -> Framebuffer {
-    render_bar_state(look, width, scale_factor, &demo::bar(look)).0
+pub fn render_bar(look: Look, width: i32, scale_factor: i32, apps: &[apps::DesktopApp], tray_items: &[tray::TrayItem]) -> Framebuffer {
+    let mut bar = demo::bar(look);
+    // The 7 style's pinned slots are the first real programs, as live.
+    if look.style == BarStyle::Seven && !apps.is_empty() {
+        bar.pinned = apps
+            .iter()
+            .take(3)
+            .map(|app| paint::Pinned {
+                icon: icons::program_icon(app.icon.as_deref(), 32, true),
+                task: None,
+            })
+            .collect();
+    }
+    tray::apply(&mut bar, look, tray_items, false, true);
+    render_bar_state(look, width, scale_factor, &bar).0
 }
 
 /// Paints `bar` (the caller's live state: Start pressed while its menu is open,
@@ -262,6 +278,8 @@ enum Mode {
     Png(PathBuf),
     X11,
     Selftest(PathBuf),
+    /// The selftest's fake StatusNotifier item (see `tray::fake_item`).
+    FakeTrayItem(PathBuf, bool),
     /// A plain X11 window with a title and an icon, for the selftest to
     /// launch from the menu and find on the bar (no xterm/xclock is assumed
     /// to exist on the machine running the proof).
@@ -286,6 +304,15 @@ fn parse_args() -> Result<Options, String> {
             "--selftest" => {
                 options.mode = Mode::Selftest(PathBuf::from(value("--selftest")?));
                 mode_chosen = true;
+            }
+            "--fake-tray-item" => {
+                options.mode = Mode::FakeTrayItem(PathBuf::from(value("--fake-tray-item")?), false);
+                mode_chosen = true;
+            }
+            "--own-watcher" => {
+                if let Mode::FakeTrayItem(_, own) = &mut options.mode {
+                    *own = true;
+                }
             }
             "--test-window" => {
                 options.mode = Mode::TestWindow(value("--test-window")?);
@@ -355,16 +382,35 @@ fn run() -> Result<(), String> {
     if let Mode::TestWindow(title) = &options.mode {
         return x11::test_window(title);
     }
+    if let Mode::FakeTrayItem(log, own_watcher) = &options.mode {
+        return tray::fake_item(log, *own_watcher);
+    }
     println!("{}", install_art()?);
     match &options.mode {
         Mode::Png(folder) => {
             std::fs::create_dir_all(folder).map_err(|e| format!("cannot make {}: {e}", folder.display()))?;
             let apps = load_apps(&[]);
+            // The real tray, given a moment to settle: with an item standing
+            // the pictures show it in place of the demo tray.
+            let mut tray = tray::Tray::new();
+            let settle = std::time::Instant::now();
+            while settle.elapsed() < std::time::Duration::from_millis(1500) {
+                tray.poll();
+                if tray.items().iter().any(|i| !i.title.is_empty()) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            println!(
+                "tray: {} item(s) on the session bus{}",
+                tray.items().len(),
+                if tray.items().is_empty() { " (demo tray in the pictures)" } else { "" }
+            );
             let looks: Vec<Look> = options.era.map_or_else(|| LOOKS.to_vec(), |look| vec![look]);
             // The width asked for is the picture's; the bar is painted at 1x and enlarged.
             let paint_width = options.width / options.scale;
             for look in looks {
-                let fb = render_bar(look, paint_width, options.scale);
+                let fb = render_bar(look, paint_width, options.scale, &apps, tray.items());
                 let path = folder.join(format!("bevel-linux-{}-{}x{}.png", look.slug, fb.width, fb.height));
                 write_png(&fb, &path)?;
                 println!("{} ({}): {}x{} -> {}", look.title(), look.slug, fb.width, fb.height, path.display());
@@ -415,7 +461,7 @@ fn run() -> Result<(), String> {
             let apps = load_apps(&[extra]);
             x11::run(look, options.scale, 0, None, Some(folder), apps)
         }
-        Mode::TestWindow(_) => unreachable!("handled above"),
+        Mode::TestWindow(_) | Mode::FakeTrayItem(_, _) => unreachable!("handled above"),
     }
 }
 

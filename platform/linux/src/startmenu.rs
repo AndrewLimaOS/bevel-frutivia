@@ -7,10 +7,10 @@
 //! the core's own `item_at`/`entry_at` answers, so the mapping cannot drift
 //! from the painting.
 //!
-//! Program pictures are the core's generic folder/program pictures for now:
-//! reading each app's real icon means an icon-theme lookup plus PNG/SVG
-//! decoding, which is its own step (see README). The app's `Icon=` name is
-//! already parsed and carried for it.
+//! Program pictures are each app's real icon (freedesktop icon-theme
+//! lookup + PNG decoding, `crate::icons`), with the core's generic
+//! folder/program picture standing in when the theme has no PNG for it
+//! (SVG-only icons included; see README).
 
 use bevel_core::config::StartOptions;
 use bevel_core::fb::Icon;
@@ -49,8 +49,13 @@ const XP_PINNED: usize = 2;
 /// at all. Scrolling/search is the honest later answer (README).
 const CASCADE_MAX: usize = 60;
 
-/// A real program's picture at `size`, the core's generic one for the look.
-fn program_icon(look: Look, size: i32) -> Option<Icon> {
+/// A real program's picture at `size`: its own icon from the theme when
+/// there is one, else the core's generic one for the look. The classic
+/// looks scale by nearest pixel, XP and later smoothly.
+fn program_icon(look: Look, app: &DesktopApp, size: i32) -> Option<Icon> {
+    if let Some(icon) = crate::icons::program_icon(app.icon.as_deref(), size, look.style != BarStyle::Classic) {
+        return Some(icon);
+    }
     Some(match look.style {
         BarStyle::Classic => {
             if size > 16 {
@@ -66,7 +71,7 @@ fn program_icon(look: Look, size: i32) -> Option<Icon> {
 }
 
 fn named(look: Look, apps: &[DesktopApp], size: i32) -> Vec<(String, Option<Icon>)> {
-    apps.iter().map(|a| (escape_access_keys(&a.name), program_icon(look, size))).collect()
+    apps.iter().map(|a| (escape_access_keys(&a.name), program_icon(look, a, size))).collect()
 }
 
 /// The root Start menu for `look` with the real programs in it, its style,
@@ -139,7 +144,7 @@ pub fn programs_menu(look: Look, apps: &[DesktopApp]) -> (Menu, MenuStyle, Vec<M
     let mut entries = Vec::new();
     let mut actions = Vec::new();
     for (i, app) in apps.iter().take(CASCADE_MAX).enumerate() {
-        entries.push(MenuEntry::item(&escape_access_keys(&app.name), program_icon(look, 16)));
+        entries.push(MenuEntry::item(&escape_access_keys(&app.name), program_icon(look, app, 16)));
         actions.push(MenuAction::Launch(i));
     }
     if apps.len() > CASCADE_MAX {

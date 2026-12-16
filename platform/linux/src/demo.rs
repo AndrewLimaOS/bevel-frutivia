@@ -1,9 +1,9 @@
-//! What still stands in for host data in v2: the tray (StatusNotifier over
-//! D-Bus is the next step, see README) and, for the offscreen pictures, demo
-//! tasks. Real programs come from `.desktop` files (`apps`), real windows
+//! What still stands in for host data: the demo tray, shown only while no
+//! StatusNotifier item stands (`tray` replaces it the moment one does),
+//! and, for the offscreen pictures, demo tasks. Real programs come from
+//! `.desktop` files (`apps`) with their real icons (`icons`), real windows
 //! from the window manager (`x11`'s EWMH reading), and the clock is the
-//! system's, ticking once a minute. The pictures are the core's own, as the
-//! Windows bar hands them over.
+//! system's, ticking once a minute.
 
 use bevel_core::icons;
 use bevel_core::paint::{Bar, Pinned, Task, TaskState};
@@ -74,7 +74,8 @@ pub fn clock_and_date() -> (String, String) {
     )
 }
 
-/// The bar's frame for `look`: clock, date and the (still demo) tray, with
+/// The bar's frame for `look`: clock, date and the demo tray (replaced by
+/// the real items in `tray::apply` when any stand), with
 /// no tasks yet. The X11 host fills the tasks from the window manager; the
 /// offscreen pictures fill them with the demo ones below.
 fn base_bar(look: Look) -> Bar {

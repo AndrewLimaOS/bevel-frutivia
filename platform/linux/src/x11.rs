@@ -12,8 +12,11 @@
 //! `_NET_ACTIVE_WINDOW`, `_NET_WM_STATE`, `_NET_WM_ICON`), refreshed on
 //! `PropertyNotify` and a slow poll; clicking a task activates its window
 //! (a `_NET_ACTIVE_WINDOW` client message) or iconifies it when already
-//! active. The clock ticks once a minute. The tray is still demo data:
-//! StatusNotifier over D-Bus is the next step (README has the design).
+//! active. The clock ticks once a minute. The tray is the session's real
+//! StatusNotifier items over D-Bus (`tray`), the bar acting as watcher
+//! when nobody else does; the demo tray stands only with no bus or no
+//! items, and says so in the log. Program pictures are the apps' real
+//! icons from the icon theme (`icons`).
 //!
 //! Input: real mouse motion/button and keyboard events. Hover lights the
 //! XP/Vista/7 parts the core tracks (`Bar::pointer`); the classic looks do
@@ -47,7 +50,8 @@ use bevel_core::window_icons::ClassicWindow;
 use crate::apps::{self, DesktopApp};
 use crate::shell::{clean_label, hit_bar, pointer_part, step_hover, BarHit};
 use crate::startmenu::MenuAction;
-use crate::{demo, render_bar_state, render_cascade, render_menu, write_png, Look, MenuRender};
+use crate::tray::{Tray, TrayClick};
+use crate::{demo, icons, render_bar_state, render_cascade, render_menu, tray, write_png, Look, MenuRender};
 
 type Display = c_void;
 type Window = c_ulong;
@@ -730,6 +734,14 @@ struct Shell {
     /// The last program launched from the menu and its pid (the selftest
     /// asserts it is alive; the log names it).
     last_launch: Option<(String, u32)>,
+    /// The real notification area (StatusNotifier host/watcher).
+    tray: Tray,
+    /// Which tray items stand on the bar now, left to right (indices into
+    /// `tray.items()`), for click routing; empty while the demo tray shows.
+    tray_visible: Vec<usize>,
+    /// The attention blink's phase, flipped by the loop while an item
+    /// needs attention.
+    attention_phase: bool,
 }
 
 impl Shell {
@@ -818,7 +830,11 @@ impl Shell {
             .apps
             .iter()
             .take(3)
-            .map(|_| Pinned { icon: Some(sp::seven_window(ClassicWindow::Folder, 32)), task: None })
+            .map(|app| Pinned {
+                icon: icons::program_icon(app.icon.as_deref(), 32, true)
+                    .or_else(|| Some(sp::seven_window(ClassicWindow::Folder, 32))),
+                task: None,
+            })
             .collect();
         let (start_pressed, pointer, pointer_down, tray_box_open) =
             (self.bar.start_pressed, self.bar.pointer, self.bar.pointer_down, self.bar.tray_box_open);
@@ -827,6 +843,18 @@ impl Shell {
         self.bar.pointer = pointer;
         self.bar.pointer_down = pointer_down;
         self.bar.tray_box_open = tray_box_open;
+        // The real tray replaces the demo pictures the moment an item
+        // stands; the arrow/box state doubles as the overflow expansion.
+        self.tray_visible = tray::apply(&mut self.bar, self.look, self.tray.items(), tray_box_open, self.attention_phase);
+    }
+
+    /// Drives the tray connection; repaints when its visible state changes.
+    unsafe fn poll_tray(&mut self, display: *mut Display, visual: *mut Visual, depth: i32) {
+        if self.tray.poll() {
+            self.rebuild_bar();
+            // SAFETY: as `paint_bar`.
+            unsafe { self.paint_bar(display, visual, depth) };
+        }
     }
 
     /// Re-reads the window list; repaints only when it actually changed.
@@ -1037,9 +1065,11 @@ impl Shell {
         }
     }
 
-    /// A left-button press on the bar at bar-local point (x, y) in screen
+    /// A button press on the bar at bar-local point (x, y) in screen
     /// pixels (the caller converts from root coordinates when needed).
-    unsafe fn bar_press(&mut self, display: *mut Display, root: Window, atoms: &Atoms, visual: *mut Visual, depth: i32, x: i32, y: i32) {
+    /// `button` is the X button: 1 left, 2 middle, 3 right — the tray
+    /// forwards all three; the rest of the bar answers the left one.
+    unsafe fn bar_press(&mut self, display: *mut Display, root: Window, atoms: &Atoms, visual: *mut Visual, depth: i32, x: i32, y: i32, button: u32) {
         let hit = hit_bar(&self.layout, x / self.scale, y / self.scale);
         if !self.menus.is_empty() {
             // SAFETY: as `close_menus`/`open_menu`.
@@ -1050,6 +1080,10 @@ impl Shell {
                 }
                 self.close_menus(display, visual, depth, "clicked on the bar");
             }
+        }
+        if button != 1 && !matches!(hit, BarHit::Tray(_)) {
+            println!("bar button {button} on {hit:?} (only the tray answers it yet)");
+            return;
         }
         match hit {
             BarHit::Start => {
@@ -1082,12 +1116,23 @@ impl Shell {
                 }
             }
             BarHit::Tray(i) => {
-                let name = demo::tray_names(self.look).get(i).copied().unwrap_or("tray icon");
-                println!("tray icon {name:?} clicked (demo tray; StatusNotifier is the next step)");
+                if let Some(&item_at) = self.tray_visible.get(i) {
+                    let click = match button {
+                        2 => TrayClick::SecondaryActivate,
+                        3 => TrayClick::ContextMenu,
+                        _ => TrayClick::Activate,
+                    };
+                    // Screen coordinates, as the protocol asks.
+                    self.tray.click(item_at, click, x, self.screen_h - self.bar_h + y);
+                } else {
+                    let name = demo::tray_names(self.look).get(i).copied().unwrap_or("tray icon");
+                    println!("tray icon {name:?} clicked (demo tray: no StatusNotifier item stands)");
+                }
             }
             BarHit::TrayArrow => {
                 self.bar.tray_box_open = !self.bar.tray_box_open;
-                println!("hidden-icons arrow clicked; tray box {}", if self.bar.tray_box_open { "open" } else { "closed" });
+                println!("hidden-icons arrow clicked; tray overflow {}", if self.bar.tray_box_open { "open" } else { "closed" });
+                self.rebuild_bar();
                 // SAFETY: as `paint_bar`.
                 unsafe { self.paint_bar(display, visual, depth) };
             }
@@ -1315,6 +1360,14 @@ enum Step {
     AssertMenu(bool, &'static str),
     /// The launched window stands on the bar and its process is alive.
     AssertTaskPresent,
+    /// A real StatusNotifier item stands on the bar (or none does).
+    AssertTray(bool, &'static str),
+    /// Click the first tray icon.
+    ClickTray,
+    /// The fake item's log contains this line's start.
+    AssertTrayLog(&'static str),
+    /// Stop the fake tray item; it must leave the bar.
+    KillFakeTray,
     /// Click the launched window's task button.
     ClickTask,
     AssertActive(bool, &'static str),
@@ -1369,6 +1422,9 @@ pub fn run(
             apps,
             windows: Vec::new(),
             last_launch: None,
+            tray: Tray::new(),
+            tray_visible: Vec::new(),
+            attention_phase: false,
         };
         shell.windows = read_windows(display, root, &atoms, &[]);
         shell.rebuild_bar();
@@ -1441,7 +1497,16 @@ pub fn run(
         }
 
         if let Some(path) = screenshot {
-            std::thread::sleep(Duration::from_millis(300));
+            // Give the tray a moment to settle so the picture shows the
+            // real items, not the demo tray it started with.
+            let settle = Instant::now();
+            while settle.elapsed() < Duration::from_millis(2000) {
+                shell.poll_tray(display, visual, depth);
+                if shell.tray.items().iter().any(|i| !i.title.is_empty()) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
             shell.refresh_windows(display, root, &atoms, visual, depth);
             shell.paint_bar(display, visual, depth);
             XSync(display, 0);
@@ -1454,8 +1519,51 @@ pub fn run(
         // launch the test program from the cascade, prove its window stands
         // on the bar, minimize it from its task button, bring it back,
         // reopen with Super, close with Esc. Screenshots at each step.
-        let steps: Vec<(u64, Step)> = if selftest.is_some() {
+        // The fake StatusNotifier item, when a session bus exists to meet
+        // on: it registers with the bar's watcher, stands on the bar,
+        // takes a click, then is stopped and must leave. Without a bus
+        // the tray steps are skipped and said so, never silently passed.
+        let mut fake_tray: Option<std::process::Child> = None;
+        let tray_steps = if let Some(folder) = selftest {
+            if shell.tray.connected() {
+                let log = folder.join("tray-fake.log");
+                let _ = std::fs::remove_file(&log);
+                match std::env::current_exe().and_then(|exe| {
+                    std::process::Command::new(exe).arg("--fake-tray-item").arg(&log).spawn()
+                }) {
+                    Ok(child) => {
+                        println!("selftest: fake tray item started (pid {})", child.id());
+                        fake_tray = Some(child);
+                        true
+                    }
+                    Err(e) => {
+                        println!("selftest: cannot start the fake tray item: {e}; tray steps skipped");
+                        false
+                    }
+                }
+            } else {
+                println!("selftest: no session bus; tray steps skipped (run under dbus-run-session to prove them)");
+                false
+            }
+        } else {
+            false
+        };
+        let tray_offset: u64 = if tray_steps { 5700 } else { 0 };
+        let mut steps: Vec<(u64, Step)> = if tray_steps {
             vec![
+                (2500, Step::AssertTray(true, "fake StatusNotifier item stands on the bar")),
+                (2600, Step::Screenshot("tray-item")),
+                (3100, Step::ClickTray),
+                (3600, Step::AssertTrayLog("Activate")),
+                (4100, Step::KillFakeTray),
+                (5100, Step::AssertTray(false, "item left the bar when its program exited")),
+                (5200, Step::Screenshot("tray-gone")),
+            ]
+        } else {
+            Vec::new()
+        };
+        if selftest.is_some() {
+            steps.extend(vec![
                 (500, Step::ClickStart),
                 (1000, Step::AssertMenu(true, "menu opened by clicking Start")),
                 (1100, Step::Screenshot("menu-open")),
@@ -1479,14 +1587,13 @@ pub fn run(
                 (8600, Step::AssertMenu(false, "menu closed by Esc")),
                 (8700, Step::Screenshot("menu-closed")),
                 (9200, Step::Finish),
-            ]
-        } else {
-            Vec::new()
-        };
+            ].into_iter().map(|(at, step)| (at + tray_offset, step)));
+        }
         let started = Instant::now();
         let mut next_step = 0usize;
         let mut failures: Vec<String> = Vec::new();
         let mut last_poll = Instant::now();
+        let mut last_blink = Instant::now();
 
         let deadline = (seconds > 0).then(|| Instant::now() + Duration::from_secs(seconds));
         'events: loop {
@@ -1626,6 +1733,48 @@ pub fn run(
                             println!("SELFTEST FAIL: {what}");
                         }
                     }
+                    Step::AssertTray(want, what) => {
+                        shell.poll_tray(display, visual, depth);
+                        let present = !shell.tray_visible.is_empty();
+                        if present == *want {
+                            println!("SELFTEST PASS: {what}");
+                        } else {
+                            failures.push((*what).to_string());
+                            println!("SELFTEST FAIL: {what} (visible={}, items={})", shell.tray_visible.len(), shell.tray.items().len());
+                        }
+                    }
+                    Step::ClickTray => {
+                        shell.poll_tray(display, visual, depth);
+                        shell.rebuild_bar();
+                        shell.paint_bar(display, visual, depth);
+                        match shell.layout.tray.first().copied() {
+                            Some(r) => {
+                                let (x, y) = centre(r, &shell);
+                                println!("selftest: clicking the tray icon at ({x}, {y})");
+                                click_at(display, x, y);
+                            }
+                            None => {
+                                failures.push("no tray icon to click".into());
+                                println!("SELFTEST FAIL: no tray icon to click");
+                            }
+                        }
+                    }
+                    Step::AssertTrayLog(want) => {
+                        let log = selftest.map(|f| f.join("tray-fake.log"));
+                        let text = log.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+                        if text.lines().any(|line| line.starts_with(want)) {
+                            println!("SELFTEST PASS: fake tray item received {want}");
+                        } else {
+                            failures.push(format!("fake tray item log has no {want:?}: {text:?}"));
+                            println!("SELFTEST FAIL: fake tray item log has no {want:?}");
+                        }
+                    }
+                    Step::KillFakeTray => {
+                        if let Some(child) = &mut fake_tray {
+                            println!("selftest: stopping the fake tray item (pid {})", child.id());
+                            kill(child.id() as i32, 15);
+                        }
+                    }
                     Step::Finish => break 'events,
                 }
             }
@@ -1724,7 +1873,7 @@ pub fn run(
                             shell.paint_bar(display, visual, depth);
                         }
                     }
-                    BUTTON_PRESS if event.code == 1 => {
+                    BUTTON_PRESS if event.code == 1 || (on_bar && shell.menus.is_empty() && (event.code == 2 || event.code == 3)) => {
                         if !shell.menus.is_empty() {
                             let (x, y) = (event.x_root, event.y_root);
                             if shell.menus.len() > 1 && shell.menus[1].contains(x, y) {
@@ -1745,7 +1894,7 @@ pub fn run(
                                     shell.close_menus(display, visual, depth, "Start clicked again");
                                 } else {
                                     shell.close_menus(display, visual, depth, "clicked on the bar");
-                                    shell.bar_press(display, root, &atoms, visual, depth, x, bar_y);
+                                    shell.bar_press(display, root, &atoms, visual, depth, x, bar_y, 1);
                                 }
                             } else {
                                 // The grab reports clicks outside the menu here.
@@ -1753,7 +1902,7 @@ pub fn run(
                             }
                         } else if on_bar {
                             shell.bar.pointer_down = true;
-                            shell.bar_press(display, root, &atoms, visual, depth, event.x, event.y);
+                            shell.bar_press(display, root, &atoms, visual, depth, event.x, event.y, event.code);
                             shell.bar.pointer_down = false;
                         }
                     }
@@ -1817,6 +1966,13 @@ pub fn run(
             // the fast path; the poll catches window managers that change
             // titles or state without touching the root properties we watch).
             shell.tick_clock(display, visual, depth);
+            shell.poll_tray(display, visual, depth);
+            if shell.tray.items().iter().any(|i| i.needs_attention()) && last_blink.elapsed() >= Duration::from_millis(700) {
+                last_blink = Instant::now();
+                shell.attention_phase = !shell.attention_phase;
+                shell.rebuild_bar();
+                shell.paint_bar(display, visual, depth);
+            }
             if last_poll.elapsed() >= Duration::from_millis(500) {
                 last_poll = Instant::now();
                 shell.refresh_windows(display, root, &atoms, visual, depth);
@@ -1831,6 +1987,10 @@ pub fn run(
         }
         // The selftest's launched program is the proof's own; do not leave
         // it standing on the screen after the proof.
+        if let Some(child) = &mut fake_tray {
+            kill(child.id() as i32, 15);
+            let _ = child.wait();
+        }
         if selftest.is_some() {
             if let Some((name, pid)) = &shell.last_launch {
                 if kill(*pid as i32, 15) == 0 {
