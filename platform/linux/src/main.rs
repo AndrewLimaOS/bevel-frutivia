@@ -1,14 +1,22 @@
-//! Bevel Frutivia on Linux, prototype v3: the classic taskbar painted by `bevel-core`
-//! (the same platform-independent core the Windows bar uses), shown two ways:
+//! Bevel Frutivia on Linux, prototype v4: the classic taskbar painted by `bevel-core`
+//! (the same platform-independent core the Windows bar uses), resident as a
+//! real panel (EWMH strut on X11, layer-shell exclusive zone on Wayland):
 //!
 //!   bevel-linux --png <folder> [--era <look>|all] [--width 1280] [--scale 2]
 //!       Paint the bar and its open Start menu offscreen, one PNG each per look
 //!       (no display needed).
-//!   bevel-linux --x11 [--era <look>] [--scale 2] [--seconds N] [--screenshot <file.png>]
-//!       Open the bar as an X11 dock window along the bottom of the screen, with
-//!       mouse and keyboard input and real data: the Start menu lists the
-//!       system's `.desktop` programs and launches them, the task buttons are
-//!       the window manager's windows (EWMH), the clock ticks each minute.
+//!   bevel-linux --x11|--wayland|--backend auto|x11|wayland [--era <look>]
+//!               [--scale 2] [--monitor <index|name|primary>] [--no-strut]
+//!               [--seconds N] [--screenshot <file.png>]
+//!       Open the bar as a resident panel along the bottom of a monitor,
+//!       reserving its strip (strut on X11, exclusive zone on Wayland;
+//!       --no-strut floats it), with mouse and keyboard input and real
+//!       data: the Start menu lists the system's `.desktop` programs and
+//!       launches them, the task buttons are the window manager's windows
+//!       (EWMH on X11; Wayland's window list is a later step), the clock
+//!       ticks each minute. `auto` picks Wayland when $WAYLAND_DISPLAY is
+//!       set and falls back to X11 when the compositor has no layer-shell
+//!       (GNOME), saying so in the log.
 //!   bevel-linux --selftest <folder> [--era <look>] [--scale 2]
 //!       The X11 window driven by synthetic XTest clicks (open the menu, hover,
 //!       Esc, reopen, choose an entry), screenshotting each step: the input
@@ -25,7 +33,9 @@ mod demo;
 mod icons;
 mod shell;
 mod startmenu;
+mod strut;
 mod tray;
+mod wayland;
 mod x11;
 
 use std::path::{Path, PathBuf};
@@ -272,11 +282,22 @@ struct Options {
     scale: i32,
     seconds: u64,
     screenshot: Option<PathBuf>,
+    backend: Backend,
+    monitor: Option<String>,
+    no_strut: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Backend {
+    Auto,
+    X11,
+    Wayland,
 }
 
 enum Mode {
     Png(PathBuf),
-    X11,
+    /// The resident bar; the backend picks X11 or Wayland.
+    Bar,
     Selftest(PathBuf),
     /// The selftest's fake StatusNotifier item (see `tray::fake_item`).
     FakeTrayItem(PathBuf, bool),
@@ -287,7 +308,17 @@ enum Mode {
 }
 
 fn parse_args() -> Result<Options, String> {
-    let mut options = Options { mode: Mode::Png(PathBuf::from(".")), era: None, width: 1280, scale: 2, seconds: 0, screenshot: None };
+    let mut options = Options {
+        mode: Mode::Png(PathBuf::from(".")),
+        era: None,
+        width: 1280,
+        scale: 2,
+        seconds: 0,
+        screenshot: None,
+        backend: Backend::Auto,
+        monitor: None,
+        no_strut: false,
+    };
     let mut mode_chosen = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -298,9 +329,28 @@ fn parse_args() -> Result<Options, String> {
                 mode_chosen = true;
             }
             "--x11" => {
-                options.mode = Mode::X11;
+                options.mode = Mode::Bar;
+                options.backend = Backend::X11;
                 mode_chosen = true;
             }
+            "--wayland" => {
+                options.mode = Mode::Bar;
+                options.backend = Backend::Wayland;
+                mode_chosen = true;
+            }
+            "--backend" => {
+                let word = value("--backend")?;
+                options.backend = match word.as_str() {
+                    "auto" => Backend::Auto,
+                    "x11" => Backend::X11,
+                    "wayland" => Backend::Wayland,
+                    other => return Err(format!("unknown backend {other:?} (auto, x11, wayland)\n{}", usage())),
+                };
+                options.mode = Mode::Bar;
+                mode_chosen = true;
+            }
+            "--monitor" => options.monitor = Some(value("--monitor")?),
+            "--no-strut" => options.no_strut = true,
             "--selftest" => {
                 options.mode = Mode::Selftest(PathBuf::from(value("--selftest")?));
                 mode_chosen = true;
@@ -347,7 +397,7 @@ fn parse_args() -> Result<Options, String> {
 }
 
 fn usage() -> String {
-    "usage:\n  bevel-linux --png <folder> [--era win95|win98|win2000|xp|vista|7|all] [--width 1280] [--scale 2]\n  bevel-linux --x11 [--era <look>] [--scale 2] [--seconds N] [--screenshot <file.png>]\n  bevel-linux --selftest <folder> [--era <look>] [--scale 2]"
+    "usage:\n  bevel-linux --png <folder> [--era win95|win98|win2000|xp|vista|7|all] [--width 1280] [--scale 2]\n  bevel-linux --x11|--wayland|--backend auto|x11|wayland [--era <look>] [--scale 2] [--monitor <index|name|primary>] [--no-strut] [--seconds N] [--screenshot <file.png>]\n  bevel-linux --selftest <folder> [--era <look>] [--scale 2]"
         .into()
 }
 
@@ -449,17 +499,56 @@ fn run() -> Result<(), String> {
             }
             Ok(())
         }
-        Mode::X11 => {
+        Mode::Bar => {
             let look = options.era.unwrap_or(LOOKS[0]);
             let apps = load_apps(&[]);
-            x11::run(look, options.scale, options.seconds, options.screenshot.as_deref(), None, apps)
+            let monitor = options.monitor.as_deref();
+            let run_x11 = |apps: Vec<apps::DesktopApp>| {
+                println!("backend: X11 (EWMH strut panel)");
+                x11::run(look, options.scale, options.seconds, options.screenshot.as_deref(), None, apps, monitor, options.no_strut)
+            };
+            match options.backend {
+                Backend::X11 => run_x11(apps),
+                Backend::Wayland => {
+                    println!("backend: Wayland (layer-shell panel)");
+                    if options.screenshot.is_some() {
+                        println!("note: --screenshot reads the X11 root window; on Wayland use grim or the compositor's own capture");
+                    }
+                    wayland::run(look, options.scale, options.seconds, apps, monitor, options.no_strut)
+                        .map_err(|e| e.strip_prefix(wayland::NO_LAYER_SHELL).map(str::to_string).unwrap_or(e))
+                }
+                Backend::Auto => {
+                    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+                        println!("backend: auto -> Wayland ($WAYLAND_DISPLAY is set)");
+                        match wayland::run(look, options.scale, options.seconds, apps.clone(), monitor, options.no_strut) {
+                            Ok(()) => Ok(()),
+                            Err(e) if e.starts_with(wayland::NO_LAYER_SHELL) => {
+                                println!("backend: {}", e.strip_prefix(wayland::NO_LAYER_SHELL).unwrap_or(&e));
+                                if std::env::var_os("DISPLAY").is_some() {
+                                    println!("backend: falling back to X11 (XWayland), where the strut still reserves the strip");
+                                    run_x11(apps)
+                                } else {
+                                    Err(format!(
+                                        "{}; and $DISPLAY is not set, so there is no XWayland to fall back to",
+                                        e.strip_prefix(wayland::NO_LAYER_SHELL).unwrap_or(&e)
+                                    ))
+                                }
+                            }
+                            Err(e) => Err(e),
+                        }
+                    } else {
+                        println!("backend: auto -> X11 (no $WAYLAND_DISPLAY)");
+                        run_x11(apps)
+                    }
+                }
+            }
         }
         Mode::Selftest(folder) => {
             std::fs::create_dir_all(folder).map_err(|e| format!("cannot make {}: {e}", folder.display()))?;
             let look = options.era.unwrap_or(LOOKS[0]);
             let extra = selftest_apps_dir(folder)?;
             let apps = load_apps(&[extra]);
-            x11::run(look, options.scale, 0, None, Some(folder), apps)
+            x11::run(look, options.scale, 0, None, Some(folder), apps, options.monitor.as_deref(), options.no_strut)
         }
         Mode::TestWindow(_) | Mode::FakeTrayItem(_, _) => unreachable!("handled above"),
     }

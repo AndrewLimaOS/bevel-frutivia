@@ -14,7 +14,23 @@ only shows the pixels and feeds the bar its data:
   installer in Frutivia OS. It is not in the prototype yet, and its art pack stays
   separate from the generic one, so the Frutivia ISO never carries Microsoft art.
 
-This is prototype v3: real data, real tray, real program icons. The Start
+This is prototype v4: a resident panel. On X11 it reserves its strip
+with the EWMH strut (`_NET_WM_STRUT_PARTIAL` plus the legacy
+`_NET_WM_STRUT`, dock type, all desktops, skip-taskbar/pager, sticky)
+on the monitor `--monitor` names, so maximized windows stop above it;
+on Wayland it is a `zwlr_layer_shell_v1` surface anchored to the
+bottom edge with an exclusive zone, which is how a panel lives on
+KWin (Plasma — Frutivia Basic/Gaming) and wlroots compositors.
+`--backend auto` picks Wayland when `$WAYLAND_DISPLAY` is set and
+falls back to the X11 panel (XWayland) when the compositor offers no
+layer-shell — GNOME/Mutter today, and Cinnamon's experimental Wayland
+session (Muffin) likewise — saying so in the log instead of crashing.
+`--no-strut` floats the bar without reserving the strip on either
+backend. Cinnamon's X11 session (Muffin) is a first-class home:
+`packaging/cinnamon/` carries a control applet (start/stop, era,
+scale, monitor) and an autostart entry; the applet only runs this
+binary, which is the bar. Under it, real data, real tray, real
+program icons: The Start
 menu lists the system's real programs (`.desktop` files, `src/apps.rs`) with
 each program's own icon from the icon theme (freedesktop lookup + PNG
 decoding, `src/icons.rs`; the core's generic picture stands in when the
@@ -43,8 +59,13 @@ cargo run -p bevel-linux -- --png /tmp/bevel-linux --era all --width 1280 --scal
 # One look, pixel-exact at 1x:
 cargo run -p bevel-linux -- --png /tmp/bevel-linux --era win95 --width 1280 --scale 1
 
-# The bar as an X11 dock window along the bottom of the screen:
-cargo run -p bevel-linux -- --x11 --era win95 --scale 2
+# The bar as a resident panel (auto backend: Wayland layer-shell when
+# $WAYLAND_DISPLAY is set, else the X11 strut panel; --x11/--wayland
+# force one). --monitor takes an index, a name, or primary; --no-strut
+# floats it without reserving the strip:
+cargo run -p bevel-linux -- --backend auto --era win95 --scale 2
+cargo run -p bevel-linux -- --x11 --era 7 --monitor DP-1
+cargo run -p bevel-linux -- --wayland --era xp
 
 # Headless X11 (as in CI), with a screenshot read back from the root window:
 xvfb-run -a -s "-screen 0 1280x720x24" \
@@ -126,8 +147,28 @@ The minimal API the Windows bar uses, and this prototype reuses unchanged:
   flavor, instead of embedding the pictures.
 
 The X11 layer (`src/x11.rs`) is a `_NET_WM_WINDOW_TYPE_DOCK` bar window along
-the bottom edge and an override-redirect `_NET_WM_WINDOW_TYPE_POPUP_MENU`
-window for the Start menu, both `XPutImage`d from the core's painting. While
+its monitor's bottom edge (monitors from XRandR, loaded at run time;
+the whole screen when there is no libXrandr to ask) and an
+override-redirect `_NET_WM_WINDOW_TYPE_POPUP_MENU` window for the
+Start menu, both `XPutImage`d from the core's painting. Residence is
+set before mapping: all desktops, skip-taskbar/pager, sticky, and the
+strut partial/legacy pair as CARDINALs (a window manager that checks
+the property type — Muffin does — ignores an ATOM-typed strut, which
+the Muffin proof caught). The strut arithmetic is `src/strut.rs`,
+unit-tested for side-by-side and stacked monitors. The Wayland layer
+(`src/wayland.rs`) speaks the wire protocol by hand over the
+compositor socket, like `src/dbus.rs` speaks D-Bus: registry, shm
+buffers painted from the core's framebuffer, seat pointer/keyboard
+(objects created only as capabilities appear), outputs, and the
+layer shell — bar anchored bottom/left/right with its height as
+exclusive zone, menu and cascade as overlay surfaces with exclusive
+keyboard while open. No crate and no libwayland link, so the binary
+runs the same with no Wayland libraries installed. What Wayland does
+not give it yet is the window list (`wlr-foreign-toplevel-management`
+is a later step), so task buttons wait there while pinned programs,
+tray, clock and menu are real; and a click on another program does
+not reach a layer surface, so the menu closes on keyboard-focus loss,
+Esc, Super when the compositor passes it, or Start/the bar. While
 the menu is open the pointer and keyboard are grabbed, as real menus do, so
 clicks outside and Esc reach it. Input routing that needs no X11 types — which
 part of the bar a point is over, from the `BarLayout` `paint_bar` returns, and
@@ -159,10 +200,10 @@ to also play watcher) the selftest proves it against.
 
 ## Next steps
 
-1. **A real panel**: reserve the strip (`_NET_WM_STRUT_PARTIAL` on X11;
-   Wayland `wlr-layer-shell` for Plasma/wlroots, which is where Frutivia's
-   Principal/Gaming editions live), multi-monitor, bar on any edge
-   (`bevel_core::bar_place` already lays that out).
+1. **Residence, deeper**: bar on any edge (`bevel_core::bar_place`
+   already lays that out), one bar per monitor, following monitor
+   hotplug and output changes live, fractional scale on Wayland, and
+   the window list there (`wlr-foreign-toplevel-management`).
 2. **The tray, deeper**: the legacy XEmbed tray on X11, the item's own
    D-Bus menu (`com.canonical.dbusmenu`) behind `ContextMenu`, tooltips on
    hover, network/battery/volume from the system (NetworkManager/UPower/

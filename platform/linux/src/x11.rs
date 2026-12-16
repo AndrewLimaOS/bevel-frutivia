@@ -27,6 +27,13 @@
 //! menu is open the pointer and keyboard are grabbed, the way real menus do
 //! it, so a click anywhere else reaches the menu and closes it.
 //!
+//! Residence (v4): the bar reserves its strip the EWMH way
+//! (`_NET_WM_STRUT_PARTIAL` plus the legacy `_NET_WM_STRUT`, on all desktops,
+//! skip-taskbar/pager, sticky), on the monitor `--monitor` names (XRandR,
+//! loaded at run time; the whole screen when XRandR is not there to ask),
+//! so maximized windows stop above it. `--no-strut` turns the reservation
+//! off. The strut arithmetic itself is `src/strut.rs`, unit-tested.
+//!
 //! `--selftest` drives the same event path with synthetic XTest input and
 //! screenshots each step, which is how input is proved under Xvfb. Xvfb has
 //! no window manager, so nobody maintains `_NET_CLIENT_LIST` there: in
@@ -51,7 +58,8 @@ use crate::apps::{self, DesktopApp};
 use crate::shell::{clean_label, hit_bar, pointer_part, step_hover, BarHit};
 use crate::startmenu::MenuAction;
 use crate::tray::{Tray, TrayClick};
-use crate::{demo, icons, render_bar_state, render_cascade, render_menu, tray, write_png, Look, MenuRender};
+use crate::strut::Monitor;
+use crate::{demo, icons, render_bar_state, render_cascade, render_menu, strut, tray, write_png, Look, MenuRender};
 
 type Display = c_void;
 type Window = c_ulong;
@@ -248,6 +256,7 @@ unsafe extern "C" {
     ) -> c_int;
     fn XSetInputFocus(display: *mut Display, focus: Window, revert_to: c_int, time: c_ulong) -> c_int;
     fn XKeysymToKeycode(display: *mut Display, keysym: c_ulong) -> c_uchar;
+    fn XGetAtomName(display: *mut Display, atom: Atom) -> *mut c_char;
     fn XLookupKeysym(event: *mut [u8; 192], index: c_int) -> c_ulong;
     fn XSetErrorHandler(handler: Option<extern "C" fn(*mut Display, *mut c_void) -> c_int>) -> Option<extern "C" fn(*mut Display, *mut c_void) -> c_int>;
 }
@@ -295,6 +304,77 @@ fn load_xtest() -> Result<XTest, String> {
     }
 }
 
+// Monitors for the strut: libXrandr is loaded at run time (dlopen), like
+// libXtst, so a machine without it still runs the bar (on the whole
+// screen as one monitor, and the log says so).
+/// libXrandr's `XRRMonitorInfo`.
+#[repr(C)]
+struct XrrMonitorInfo {
+    name: Atom,
+    primary: c_int,
+    automatic: c_int,
+    noutput: c_int,
+    x: c_int,
+    y: c_int,
+    width: c_int,
+    height: c_int,
+    mwidth: c_int,
+    mheight: c_int,
+    outputs: *mut c_ulong,
+}
+
+type GetMonitors = unsafe extern "C" fn(*mut Display, Window, c_int, *mut c_int) -> *mut XrrMonitorInfo;
+type FreeMonitors = unsafe extern "C" fn(*mut XrrMonitorInfo);
+
+/// The monitors XRandR reports, or `None` when libXrandr is missing or
+/// answers nothing (the caller falls back to the whole screen).
+unsafe fn randr_monitors(display: *mut Display, root: Window) -> Option<Vec<Monitor>> {
+    // SAFETY: plain dlopen/dlsym; the library stays loaded for the process,
+    // the monitor array is libXrandr's and freed with its own free, and
+    // each name string is libX11's, freed with XFree after copying out.
+    unsafe {
+        let handle = dlopen(c"libXrandr.so.2".as_ptr(), 1); // RTLD_LAZY
+        if handle.is_null() {
+            return None;
+        }
+        let get: GetMonitors = std::mem::transmute(dlsym(handle, c"XRRGetMonitors".as_ptr()));
+        let free: FreeMonitors = std::mem::transmute(dlsym(handle, c"XRRFreeMonitors".as_ptr()));
+        if get as usize == 0 || free as usize == 0 {
+            return None;
+        }
+        let mut count: c_int = 0;
+        let infos = get(display, root, 1, &mut count);
+        if infos.is_null() || count <= 0 {
+            return None;
+        }
+        let mut monitors = Vec::new();
+        for i in 0..count as isize {
+            let info = &*infos.offset(i);
+            if info.width <= 0 || info.height <= 0 {
+                continue;
+            }
+            let name_ptr = XGetAtomName(display, info.name);
+            let name = if name_ptr.is_null() {
+                format!("monitor-{i}")
+            } else {
+                let name = std::ffi::CStr::from_ptr(name_ptr).to_string_lossy().into_owned();
+                XFree(name_ptr as *mut c_void);
+                name
+            };
+            monitors.push(Monitor {
+                name,
+                x: info.x,
+                y: info.y,
+                width: info.width,
+                height: info.height,
+                primary: info.primary != 0,
+            });
+        }
+        free(infos);
+        (!monitors.is_empty()).then_some(monitors)
+    }
+}
+
 const Z_PIXMAP: c_int = 2;
 const KEY_PRESS_MASK: i64 = 1 << 0;
 const BUTTON_PRESS_MASK: i64 = 1 << 2;
@@ -308,6 +388,8 @@ const SUBSTRUCTURE_NOTIFY_MASK: i64 = 1 << 19;
 const SUBSTRUCTURE_REDIRECT_MASK: i64 = 1 << 20;
 const PROPERTY_CHANGE_MASK: i64 = 1 << 22;
 const XA_ATOM: Atom = 4;
+const XA_CARDINAL: Atom = 6;
+const XA_WINDOW: Atom = 33;
 const XA_STRING: Atom = 31;
 const XA_WM_NAME: Atom = 39;
 const XA_WM_CLASS: Atom = 67;
@@ -402,6 +484,11 @@ struct Atoms {
     type_desktop: Atom,
     type_normal: Atom,
     type_popup_menu: Atom,
+    strut_partial: Atom,
+    strut: Atom,
+    wm_desktop: Atom,
+    state_skip_pager: Atom,
+    state_sticky: Atom,
     wm_change_state: Atom,
     wm_delete_window: Atom,
     wm_protocols: Atom,
@@ -427,6 +514,11 @@ impl Atoms {
                 type_desktop: one(c"_NET_WM_WINDOW_TYPE_DESKTOP"),
                 type_normal: one(c"_NET_WM_WINDOW_TYPE_NORMAL"),
                 type_popup_menu: one(c"_NET_WM_WINDOW_TYPE_POPUP_MENU"),
+                strut_partial: one(c"_NET_WM_STRUT_PARTIAL"),
+                strut: one(c"_NET_WM_STRUT"),
+                wm_desktop: one(c"_NET_WM_DESKTOP"),
+                state_skip_pager: one(c"_NET_WM_STATE_SKIP_PAGER"),
+                state_sticky: one(c"_NET_WM_STATE_STICKY"),
                 wm_change_state: one(c"WM_CHANGE_STATE"),
                 wm_delete_window: one(c"WM_DELETE_WINDOW"),
                 wm_protocols: one(c"WM_PROTOCOLS"),
@@ -723,6 +815,10 @@ struct Shell {
     screen_h: i32,
     bar_window: Window,
     bar_gc: Gc,
+    /// Where the bar stands on the screen (its monitor's bottom edge).
+    bar_x: i32,
+    bar_y: i32,
+    bar_w: i32,
     bar_h: i32,
     bar: Bar,
     layout: BarLayout,
@@ -748,7 +844,7 @@ impl Shell {
     /// Repaints the bar from its live state and refreshes the layout input
     /// hit-tests against.
     unsafe fn paint_bar(&mut self, display: *mut Display, visual: *mut Visual, depth: i32) {
-        let (fb, layout) = render_bar_state(self.look, self.screen_w / self.scale, self.scale, &self.bar);
+        let (fb, layout) = render_bar_state(self.look, self.bar_w / self.scale, self.scale, &self.bar);
         self.layout = layout;
         // SAFETY: the bar window and GC are live for the whole run.
         unsafe { present(display, self.bar_window, self.bar_gc, visual, depth, &fb) };
@@ -758,7 +854,7 @@ impl Shell {
     /// its Programs entry highlighted while the cascade stands, as the
     /// originals did.
     unsafe fn paint_menus(&mut self, display: *mut Display, visual: *mut Visual, depth: i32) {
-        let room = (self.screen_h - self.bar_h) / self.scale;
+        let room = self.bar_y / self.scale;
         for depth_at in 0..self.menus.len() {
             let (window, gc, hover, from) = {
                 let m = &self.menus[depth_at];
@@ -921,11 +1017,11 @@ impl Shell {
         if !self.menus.is_empty() {
             return;
         }
-        let room = (self.screen_h - self.bar_h) / self.scale;
+        let room = self.bar_y / self.scale;
         let render = render_menu(self.look, &self.apps, room, None, self.scale);
         let (w, h) = (render.fb.width, render.fb.height);
-        let x = (self.layout.start.x * self.scale).clamp(0, (self.screen_w - w).max(0));
-        let y = (self.screen_h - self.bar_h - h).max(0);
+        let x = (self.bar_x + self.layout.start.x * self.scale).clamp(0, (self.screen_w - w).max(0));
+        let y = (self.bar_y - h).max(0);
         // SAFETY: plain libX11 calls; the grab is released in `close_menus`.
         unsafe {
             let menu = self.menu_window(display, root, render, x, y, None, atoms);
@@ -1123,7 +1219,7 @@ impl Shell {
                         _ => TrayClick::Activate,
                     };
                     // Screen coordinates, as the protocol asks.
-                    self.tray.click(item_at, click, x, self.screen_h - self.bar_h + y);
+                    self.tray.click(item_at, click, self.bar_x + x, self.bar_y + y);
                 } else {
                     let name = demo::tray_names(self.look).get(i).copied().unwrap_or("tray icon");
                     println!("tray icon {name:?} clicked (demo tray: no StatusNotifier item stands)");
@@ -1154,12 +1250,12 @@ struct WmStub {
 impl WmStub {
     unsafe fn publish(&self, display: *mut Display, root: Window, atoms: &Atoms) {
         // SAFETY: plain property writes on the live display.
-        unsafe { set_longs(display, root, atoms.client_list, XA_ATOM, &self.clients) };
+        unsafe { set_longs(display, root, atoms.client_list, XA_WINDOW, &self.clients) };
     }
 
     unsafe fn set_active(&self, display: *mut Display, root: Window, atoms: &Atoms, window: Window) {
         // SAFETY: as `publish`.
-        unsafe { set_longs(display, root, atoms.active_window, XA_ATOM, &[window]) };
+        unsafe { set_longs(display, root, atoms.active_window, XA_WINDOW, &[window]) };
     }
 
     unsafe fn activate(&mut self, display: *mut Display, root: Window, atoms: &Atoms, window: Window) {
@@ -1360,6 +1456,8 @@ enum Step {
     AssertMenu(bool, &'static str),
     /// The launched window stands on the bar and its process is alive.
     AssertTaskPresent,
+    /// The bar window carries its residence properties, read back.
+    AssertResidence,
     /// A real StatusNotifier item stands on the bar (or none does).
     AssertTray(bool, &'static str),
     /// Click the first tray icon.
@@ -1382,6 +1480,8 @@ pub fn run(
     screenshot: Option<&Path>,
     selftest: Option<&Path>,
     apps: Vec<DesktopApp>,
+    monitor_want: Option<&str>,
+    no_strut: bool,
 ) -> Result<(), String> {
     // SAFETY: every call below is a plain libX11/XTest call on the display opened
     // here; pointers handed over are to live locals/buffers for the call's
@@ -1407,6 +1507,29 @@ pub fn run(
         }
         let (screen_w, screen_h, depth, visual) = (attrs.width, attrs.height, attrs.depth, attrs.visual);
 
+        // Which monitor the bar stands on: XRandR's answer, or the whole
+        // screen when there is no XRandR to ask.
+        let monitors = randr_monitors(display, root);
+        let (monitor, monitor_note) = match &monitors {
+            Some(list) => {
+                let names: Vec<String> = list
+                    .iter()
+                    .map(|m| format!("{} {}x{}+{}+{}{}", m.name, m.width, m.height, m.x, m.y, if m.primary { " (primary)" } else { "" }))
+                    .collect();
+                println!("monitors (XRandR): {}", names.join(", "));
+                let (chosen, note) = strut::choose(list, monitor_want);
+                (chosen.clone(), note)
+            }
+            None => {
+                println!("monitors: libXrandr not available; the whole screen is one monitor");
+                (Monitor::whole_screen(screen_w, screen_h), None)
+            }
+        };
+        if let Some(note) = monitor_note {
+            println!("monitor: {note}");
+        }
+        println!("bar monitor: {} ({}x{} at {},{})", monitor.name, monitor.width, monitor.height, monitor.x, monitor.y);
+
         // The bar's first painting already carries the real window list.
         let mut shell = Shell {
             look,
@@ -1415,6 +1538,9 @@ pub fn run(
             screen_h,
             bar_window: 0,
             bar_gc: std::ptr::null_mut(),
+            bar_x: monitor.x,
+            bar_y: 0,
+            bar_w: monitor.width,
             bar_h: 0,
             bar: demo::bar(look),
             layout: render_bar_state(look, screen_w / scale, scale, &demo::bar(look)).1,
@@ -1428,18 +1554,43 @@ pub fn run(
         };
         shell.windows = read_windows(display, root, &atoms, &[]);
         shell.rebuild_bar();
-        let (fb, layout) = render_bar_state(look, screen_w / scale, scale, &shell.bar);
+        let (fb, layout) = render_bar_state(look, monitor.width / scale, scale, &shell.bar);
         shell.layout = layout;
-        let (bar_w, bar_h) = (fb.width.min(screen_w), fb.height);
+        let (bar_w, bar_h) = (fb.width.min(monitor.width), fb.height);
+        shell.bar_w = bar_w;
         shell.bar_h = bar_h;
-        let window = XCreateSimpleWindow(display, root, 0, screen_h - bar_h, bar_w as c_uint, bar_h as c_uint, 0, 0, 0);
+        shell.bar_y = monitor.bottom() - bar_h;
+        let window = XCreateSimpleWindow(display, root, shell.bar_x, shell.bar_y, bar_w as c_uint, bar_h as c_uint, 0, 0, 0);
         shell.bar_window = window;
         let title = CString::new(format!("Bevel Frutivia ({})", look.title())).unwrap();
         XStoreName(display, window, title.as_ptr());
-        // _NET_WM_WINDOW_TYPE_DOCK: a panel, not a normal window, to any window
-        // manager that asks. (Reserving the strip with _NET_WM_STRUT_PARTIAL is a
-        // next step; under Xvfb there is no window manager to honor either.)
-        XChangeProperty(display, window, atoms.window_type, XA_ATOM, 32, PROP_MODE_REPLACE, &atoms.type_dock as *const Atom as *const c_uchar, 1);
+        // Residence, set before mapping so the window manager sees it whole:
+        // a dock on all desktops, out of the taskbar and pager, sticky, and
+        // reserving its strip with _NET_WM_STRUT_PARTIAL (plus the legacy
+        // _NET_WM_STRUT for window managers that only read that), so
+        // maximized windows stop above the bar. --no-strut leaves the strip
+        // unreserved (the bar then floats over maximized windows).
+        set_longs(display, window, atoms.window_type, XA_ATOM, &[atoms.type_dock]);
+        set_longs(display, window, atoms.wm_desktop, XA_CARDINAL, &[0xFFFF_FFFF]);
+        set_longs(
+            display,
+            window,
+            atoms.wm_state,
+            XA_ATOM,
+            &[atoms.state_skip_taskbar, atoms.state_skip_pager, atoms.state_sticky],
+        );
+        if no_strut {
+            println!("strut: off (--no-strut); the strip is not reserved");
+        } else {
+            let partial = strut::strut_partial(screen_h, &monitor, bar_h);
+            let legacy = strut::strut_legacy(screen_h, &monitor, bar_h);
+            set_longs(display, window, atoms.strut_partial, XA_CARDINAL, &partial.map(u64::from));
+            set_longs(display, window, atoms.strut, XA_CARDINAL, &legacy.map(u64::from));
+            println!(
+                "strut: _NET_WM_STRUT_PARTIAL bottom={} over x {}..={} (legacy bottom={}); maximized windows stop above the bar",
+                partial[3], partial[10], partial[11], legacy[3]
+            );
+        }
         XSelectInput(
             display,
             window,
@@ -1468,10 +1619,13 @@ pub fn run(
         present(display, window, gc, visual, depth, &fb);
         XSync(display, 0);
         println!(
-            "{} bar on X11: {}x{} dock at the bottom of a {}x{} screen (depth {}), {} real programs, {} window(s) on the bar; click Start, or press Super",
+            "{} bar on X11: {}x{} dock at ({}, {}) on monitor {} of a {}x{} screen (depth {}), {} real programs, {} window(s) on the bar; click Start, or press Super",
             look.title(),
             bar_w,
             bar_h,
+            shell.bar_x,
+            shell.bar_y,
+            monitor.name,
             screen_w,
             screen_h,
             depth,
@@ -1564,6 +1718,7 @@ pub fn run(
         };
         if selftest.is_some() {
             steps.extend(vec![
+                (300, Step::AssertResidence),
                 (500, Step::ClickStart),
                 (1000, Step::AssertMenu(true, "menu opened by clicking Start")),
                 (1100, Step::Screenshot("menu-open")),
@@ -1602,7 +1757,7 @@ pub fn run(
                 let step = &steps[next_step].1;
                 next_step += 1;
                 let centre = |r: Rect, shell: &Shell| {
-                    ((r.x + r.w / 2) * shell.scale, shell.screen_h - shell.bar_h + (r.y + r.h / 2) * shell.scale)
+                    (shell.bar_x + (r.x + r.w / 2) * shell.scale, shell.bar_y + (r.y + r.h / 2) * shell.scale)
                 };
                 let click_at = |display: *mut Display, x: i32, y: i32| {
                     (xtest.as_ref().unwrap().motion)(display, screen, x, y, 0);
@@ -1611,6 +1766,34 @@ pub fn run(
                     XFlush(display);
                 };
                 match step {
+                    Step::AssertResidence => {
+                        let partial_type = get_property(display, shell.bar_window, atoms.strut_partial).map(|(t, _, _)| t);
+                        let partial = get_longs(display, shell.bar_window, atoms.strut_partial);
+                        let legacy = get_longs(display, shell.bar_window, atoms.strut);
+                        let desktop = get_longs(display, shell.bar_window, atoms.wm_desktop);
+                        let state = get_longs(display, shell.bar_window, atoms.wm_state);
+                        let kinds = get_longs(display, shell.bar_window, atoms.window_type);
+                        let want_partial: Vec<u64> =
+                            strut::strut_partial(screen_h, &monitor, shell.bar_h).map(u64::from).to_vec();
+                        let ok = partial_type == Some(XA_CARDINAL) && partial == want_partial
+                            && legacy == strut::strut_legacy(screen_h, &monitor, shell.bar_h).map(u64::from).to_vec()
+                            && desktop.len() == 1 && desktop[0] as u32 == 0xFFFF_FFFF // format-32 reads sign-extend
+                            && state.contains(&atoms.state_skip_taskbar)
+                            && state.contains(&atoms.state_skip_pager)
+                            && state.contains(&atoms.state_sticky)
+                            && kinds.contains(&atoms.type_dock);
+                        if ok {
+                            println!(
+                                "SELFTEST PASS: residence properties read back (strut partial bottom={} x {}..={}, all desktops, skip-taskbar/pager, sticky, dock)",
+                                partial[3], partial[10], partial[11]
+                            );
+                        } else {
+                            failures.push(format!(
+                                "residence properties: partial={partial:?} want={want_partial:?} legacy={legacy:?} desktop={desktop:?} state={state:?} type={kinds:?}"
+                            ));
+                            println!("SELFTEST FAIL: residence properties read back: partial={partial:?} want={want_partial:?} legacy={legacy:?} desktop={desktop:?} state={state:?} type={kinds:?}");
+                        }
+                    }
                     Step::ClickStart => {
                         let (x, y) = centre(shell.layout.start, &shell);
                         println!("selftest: clicking Start at ({x}, {y})");
@@ -1884,17 +2067,17 @@ pub fn run(
                                 if let Some(i) = shell.menus[0].hit(x, y, scale) {
                                     shell.choose(display, root, &atoms, visual, depth, 0, i);
                                 }
-                            } else if y >= shell.screen_h - shell.bar_h {
+                            } else if y >= shell.bar_y && x >= shell.bar_x && x < shell.bar_x + shell.bar_w {
                                 // A click on the bar while the menu is open:
                                 // Start toggles shut, anything else closes the
                                 // menu and then acts, as the originals did.
-                                let bar_y = y - (shell.screen_h - shell.bar_h);
-                                let hit = hit_bar(&shell.layout, x / scale, bar_y / scale);
+                                let (bar_x, bar_y) = (x - shell.bar_x, y - shell.bar_y);
+                                let hit = hit_bar(&shell.layout, bar_x / scale, bar_y / scale);
                                 if hit == BarHit::Start {
                                     shell.close_menus(display, visual, depth, "Start clicked again");
                                 } else {
                                     shell.close_menus(display, visual, depth, "clicked on the bar");
-                                    shell.bar_press(display, root, &atoms, visual, depth, x, bar_y, 1);
+                                    shell.bar_press(display, root, &atoms, visual, depth, bar_x, bar_y, 1);
                                 }
                             } else {
                                 // The grab reports clicks outside the menu here.

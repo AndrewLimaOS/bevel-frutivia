@@ -1,0 +1,10 @@
+{
+    "uuid": "bevel-frutivia@andrewlima",
+    "name": "Bevel Frutivia",
+    "description": "Turn the Bevel Frutivia classic taskbar (bevel-linux) on and off and pick its era. The applet only controls the Rust binary, which is the bar itself.",
+    "icon": "preferences-desktop-theme",
+    "version": "0.2.0",
+    "author": "Andrew Lima",
+    "url": "https://github.com/AndrewLimaOS/bevel-frutivia",
+    "max-instances": 1
+}
