@@ -14,12 +14,18 @@ only shows the pixels and feeds the bar its data:
   installer in Frutivia OS. It is not in the prototype yet, and its art pack stays
   separate from the generic one, so the Frutivia ISO never carries Microsoft art.
 
-This is prototype v1. It proves the core paints the bar outside Windows, headless
-and in a real X11 window, and that input works there: hover, the interactive
-Start menu of every era, task buttons, tray and clock clicks, Super to open.
-It does not yet know about real windows: the task buttons, tray icons, menu
-programs and titles are demo data (`src/demo.rs`), only the clock is real, and
-choosing a menu entry is logged, not launched.
+This is prototype v2: real data. The Start menu lists the system's real
+programs (`.desktop` files, `src/apps.rs`) and choosing one launches it; the
+Programs / All Programs entry opens a cascade with every program. The task
+buttons are the window manager's real windows, read the EWMH way
+(`_NET_CLIENT_LIST`, `_NET_WM_NAME`, `_NET_ACTIVE_WINDOW`, `_NET_WM_STATE`,
+`_NET_WM_ICON`); clicking a task activates its window or iconifies it when
+already active. The clock is the system's and ticks once a minute. What is
+still demo data is the tray (network/power/volume pictures and names,
+`src/demo.rs`): StatusNotifier over D-Bus is the next step, designed below.
+Program pictures in the menu are the core's generic ones for now; each app's
+`Icon=` name is parsed and carried, but icon-theme lookup plus PNG/SVG
+decoding is its own step.
 
 ## Build and run
 
@@ -41,18 +47,34 @@ cargo run -p bevel-linux -- --x11 --era win95 --scale 2
 xvfb-run -a -s "-screen 0 1280x720x24" \
   cargo run -p bevel-linux -- --x11 --era 7 --seconds 1 --screenshot /tmp/x11-win7.png
 
-# The input proof: synthetic XTest clicks drive the real event path (open the
-# menu by clicking Start, hover, Esc, reopen with Super, choose an entry, click
-# a task), screenshotting each step and asserting the menu's state:
+# The real-data proof: synthetic XTest clicks drive the real event path
+# (open the menu, hover Programs to open the cascade, launch the test program
+# from it, prove its window stands on the bar, minimize and re-activate it
+# from its task button, reopen with Super, close with Esc), screenshotting
+# each step. Xvfb has no window manager, so in selftest mode only the bar
+# also plays a minimal EWMH window manager (client list, active window,
+# iconify) and the launched program is this binary's own --test-window,
+# reached through a real .desktop file the selftest writes to a scratch
+# folder: the parsing, launching, reading and activation paths are the
+# production ones.
 xvfb-run -a -s "-screen 0 1280x720x24" \
   cargo run -p bevel-linux -- --selftest /tmp/bevel-linux --era win95 --scale 2
 ```
 
 In the X11 window: click Start (or the orb) or press Super to open the era's
-Start menu; hover highlights entries, Up/Down move the highlight, Enter or a
-click chooses (logged to the terminal), Esc, Super, Start again or a click
-outside closes. Task buttons toggle their active state; tray, clock, pinned
-and Show-desktop clicks are logged. Hover glow is the XP/Vista/7 styles' own
+Start menu, which lists the real programs (the first ones pinned/often-used
+on XP, the program column on Vista/7); hovering Programs / All Programs
+opens the cascade with every program, and choosing a program launches it,
+detached in its own session, with the pid logged. `Exec` field codes follow
+the Desktop Entry specification (`%f`/`%F`/`%u`/`%U` expand to nothing from
+the menu, `%i`/`%c`/`%k`/`%%` expand as specified); `Terminal=true` runs
+inside `$TERMINAL` or the first terminal emulator found, and says so in the
+log when there is none. Up/Down move the highlight, Right opens the cascade,
+Left/Esc closes it first, Enter chooses, Esc/Super/Start again/a click
+outside closes. Task buttons are the real windows: click activates, click
+again while active iconifies. On the 7 style the pinned slots are the first
+real programs and launch on click, until pinning is a setting. Tray, clock
+and Show-desktop clicks are logged (the tray is still demo data). Hover glow is the XP/Vista/7 styles' own
 (`Bar::pointer`); the classic looks do not light up under the pointer, as the
 originals did not. Super is grabbed on the root window; a desktop that already
 owns it refuses the grab (counted X error, no crash) and Start still opens by
@@ -105,8 +127,16 @@ how the menu highlight steps with the arrow keys — lives in `src/shell.rs`
 with unit tests. The menus themselves are the core's own constructors, the
 same ones the Windows flavor opens with (`start::menu`, `xp_start::menu_in`,
 `seven_start::vista_menu`, `seven_start::menu`), laid out through
-`start::layout_root` and painted by `paint::paint_menu`; only the programs in
-them are demo data.
+`start::layout_root` and painted by `paint::paint_menu`, with the cascade
+placed by `start::place_cascade`; `src/startmenu.rs` feeds them the real
+programs and maps every entry back to an action through the core's own
+`item_at`/`entry_at`, so the mapping cannot drift from the painting.
+`src/apps.rs` parses `.desktop` files by hand (XDG precedence, localized
+names, `NoDisplay`/`Hidden`/`TryExec` honored) and launches with the spec's
+field-code expansion; no crate was added. The window list is read from the
+root's EWMH properties and refreshed on `PropertyNotify` plus a 500 ms poll
+(title/state changes do not always touch the root); a window's own
+`_NET_WM_ICON` is used when it offers one, else the core's generic picture.
 
 ## Next steps
 
@@ -114,15 +144,24 @@ them are demo data.
    Wayland `wlr-layer-shell` for Plasma/wlroots, which is where Frutivia's
    Principal/Gaming editions live), multi-monitor, bar on any edge
    (`bevel_core::bar_place` already lays that out).
-2. **Real data**: the window list and activation (X11 `_NET_CLIENT_LIST` /
-   EWMH; Wayland foreign-toplevel), the tray (StatusNotifierItem over D-Bus,
-   plus the legacy XEmbed tray on X11), network/battery/volume from the
-   system, and the clock ticking once a minute.
-3. **Deeper input**: submenu cascades (Programs and friends are logged, not
-   opened yet), right-click menus (the bar's own, a task's, the tray's),
-   dragging task buttons, tooltips, the 7 style's search box and All Programs
-   list, access keys, and launching what a menu entry stands for (`.desktop`
-   entries on Linux) instead of logging it.
+2. **The tray, for real**: StatusNotifierItem/Watcher over D-Bus, designed
+   but not built: own `org.kde.StatusNotifierWatcher` on the session bus,
+   track `RegisterStatusNotifierItem`/`Unregister...`, read each item's
+   `IconName`/`IconPixmap`, `Title`, `Status` and `ToolTip`, forward clicks
+   as `Activate`/`SecondaryActivate`/`ContextMenu` with screen coordinates,
+   and listen for `NewIcon`/`NewStatus`. It needs a D-Bus client: either a
+   small hand-rolled wire-protocol subset (auth, hello, method calls,
+   signals: a few hundred lines, no crate) or a light crate decision made
+   with the same care as the rest. Plus the legacy XEmbed tray on X11,
+   network/battery/volume from the system (NetworkManager/UPower/PipeWire
+   are also D-Bus), and real program icons (icon-theme lookup + PNG decode;
+   SVG needs a renderer or a cache of rendered sizes).
+3. **Deeper input**: the other cascades (Documents, Settings, Find and the
+   right-column fold-outs still log), right-click menus (the bar's own, a
+   task's, the tray's), dragging task buttons, tooltips, the 7 style's
+   search box and in-place All Programs list (the cascade popup stands in
+   for it now), access keys, grouping several windows of one program into
+   one task, and pinning as a real setting.
 4. **The Frutivia flavor**: its own theme/art pack over this layer (orb,
    Glass/Liquid Glass, original skeuomorphic icons, Ocean sounds, the
    three shared languages, sound accessibility), packaged for Frutivia OS

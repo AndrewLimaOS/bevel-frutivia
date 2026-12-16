@@ -1,4 +1,4 @@
-//! Bevel Frutivia on Linux, prototype v1: the classic taskbar painted by `bevel-core`
+//! Bevel Frutivia on Linux, prototype v2: the classic taskbar painted by `bevel-core`
 //! (the same platform-independent core the Windows bar uses), shown two ways:
 //!
 //!   bevel-linux --png <folder> [--era <look>|all] [--width 1280] [--scale 2]
@@ -6,7 +6,9 @@
 //!       (no display needed).
 //!   bevel-linux --x11 [--era <look>] [--scale 2] [--seconds N] [--screenshot <file.png>]
 //!       Open the bar as an X11 dock window along the bottom of the screen, with
-//!       mouse and keyboard input: hover, the Start menu, task buttons, tray.
+//!       mouse and keyboard input and real data: the Start menu lists the
+//!       system's `.desktop` programs and launches them, the task buttons are
+//!       the window manager's windows (EWMH), the clock ticks each minute.
 //!   bevel-linux --selftest <folder> [--era <look>] [--scale 2]
 //!       The X11 window driven by synthetic XTest clicks (open the menu, hover,
 //!       Esc, reopen, choose an entry), screenshotting each step: the input
@@ -17,8 +19,10 @@
 //! Frutivia OS) will be a theme/art pack over this same platform layer; it is not in
 //! the prototype yet. See README.md in this folder.
 
+mod apps;
 mod demo;
 mod shell;
+mod startmenu;
 mod x11;
 
 use std::path::{Path, PathBuf};
@@ -113,15 +117,24 @@ pub struct MenuRender {
     pub style: MenuStyle,
     pub layout: MenuLayout,
     pub fb: Framebuffer,
+    /// What choosing each entry does, one per entry (`startmenu`).
+    pub actions: Vec<startmenu::MenuAction>,
 }
 
-/// Lays out and paints the demo Start menu for `look` in a room `room` 1x pixels
-/// high (the screen above the bar), with `hover` highlighted.
-pub fn render_menu(look: Look, room: i32, hover: Option<usize>, scale_factor: i32) -> MenuRender {
+/// Lays out and paints the Start menu for `look` (the real programs in it) in
+/// a room `room` 1x pixels high (the screen above the bar), with `hover`
+/// highlighted.
+pub fn render_menu(
+    look: Look,
+    apps: &[apps::DesktopApp],
+    room: i32,
+    hover: Option<usize>,
+    scale_factor: i32,
+) -> MenuRender {
     let theme = look.theme();
     let (regular, bold) = fonts_of(theme);
     let fonts = Fonts { regular: &regular, bold: &bold };
-    let (mut menu, style) = demo::start_menu(look, room);
+    let (mut menu, style, actions) = startmenu::root_menu(look, apps, room);
     menu.hover = hover;
     // The same layout entry point the Windows bar opens menus through: XP's and
     // 7's menus lay themselves out, the classic ones follow their era's rule for
@@ -142,7 +155,47 @@ pub fn render_menu(look: Look, room: i32, hover: Option<usize>, scale_factor: i3
     let mut fb = Framebuffer::new(layout.width, layout.height, 0xFF00_0000);
     paint::paint_menu(&mut fb, theme, &fonts, &menu, style, &layout);
     let fb = if scale_factor > 1 { scale::upscale(&fb, scale_factor) } else { fb };
-    MenuRender { menu, style, layout, fb }
+    MenuRender { menu, style, layout, fb, actions }
+}
+
+/// Lays out, places and paints the Programs / All Programs cascade for
+/// `look`, opened from `entry` of the menu standing at `parent` (both in
+/// screen pixels, on `screen`), through the core's own cascade placement
+/// (`start::place_cascade`, the same the Windows bar opens submenus with).
+/// Returns the render and where its window stands on the screen.
+pub fn render_cascade(
+    look: Look,
+    apps: &[apps::DesktopApp],
+    screen: Rect,
+    parent: Rect,
+    entry: Rect,
+    hover: Option<usize>,
+    scale_factor: i32,
+) -> (MenuRender, i32, i32) {
+    let theme = look.theme();
+    let (regular, bold) = fonts_of(theme);
+    let fonts = Fonts { regular: &regular, bold: &bold };
+    let (mut menu, style, actions) = startmenu::programs_menu(look, apps);
+    menu.hover = hover;
+    let long = bevel_core::start::long_rule(look.era, bevel_core::start::LongKind::Programs, false);
+    let (layout, x, y) = bevel_core::start::place_cascade(
+        theme,
+        &fonts,
+        look.era,
+        &menu,
+        style,
+        long,
+        0,
+        scale::Scale::whole(scale_factor),
+        screen,
+        parent,
+        entry,
+        false,
+    );
+    let mut fb = Framebuffer::new(layout.width, layout.height, 0xFF00_0000);
+    paint::paint_menu(&mut fb, theme, &fonts, &menu, style, &layout);
+    let fb = if scale_factor > 1 { scale::upscale(&fb, scale_factor) } else { fb };
+    (MenuRender { menu, style, layout, fb, actions }, x, y)
 }
 
 /// Writes a framebuffer (`0xAARRGGBB` pixels) as an RGBA PNG.
@@ -209,6 +262,10 @@ enum Mode {
     Png(PathBuf),
     X11,
     Selftest(PathBuf),
+    /// A plain X11 window with a title and an icon, for the selftest to
+    /// launch from the menu and find on the bar (no xterm/xclock is assumed
+    /// to exist on the machine running the proof).
+    TestWindow(String),
 }
 
 fn parse_args() -> Result<Options, String> {
@@ -228,6 +285,10 @@ fn parse_args() -> Result<Options, String> {
             }
             "--selftest" => {
                 options.mode = Mode::Selftest(PathBuf::from(value("--selftest")?));
+                mode_chosen = true;
+            }
+            "--test-window" => {
+                options.mode = Mode::TestWindow(value("--test-window")?);
                 mode_chosen = true;
             }
             "--era" => {
@@ -263,12 +324,42 @@ fn usage() -> String {
         .into()
 }
 
+/// The system's real programs, said out loud so a run's log shows what the
+/// menu will list.
+fn load_apps(extra: &[PathBuf]) -> Vec<apps::DesktopApp> {
+    let apps = apps::load(extra);
+    let names: Vec<&str> = apps.iter().map(|a| a.name.as_str()).collect();
+    println!("{} real programs from .desktop files: {}", apps.len(), names.join(", "));
+    apps
+}
+
+/// The selftest's own program: a `.desktop` file in a scratch folder whose
+/// `Exec` is this very binary's `--test-window`, so choosing it in the menu
+/// launches a real process with a real window, through the same parsing and
+/// launching path as any system program. Returns the folder to search first.
+fn selftest_apps_dir(folder: &Path) -> Result<PathBuf, String> {
+    let dir = folder.join("selftest-applications");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
+    let exe = std::env::current_exe().map_err(|e| format!("cannot find this program's path: {e}"))?;
+    let text = format!(
+        "[Desktop Entry]\nName=Bevel Test Window\nExec=\"{}\" --test-window \"Bevel Test Window\"\nIcon=bevel-test-window\nTerminal=false\nType=Application\nCategories=Utility;\n",
+        exe.display()
+    );
+    let path = dir.join("bevel-test-window.desktop");
+    std::fs::write(&path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    Ok(dir)
+}
+
 fn run() -> Result<(), String> {
     let options = parse_args()?;
+    if let Mode::TestWindow(title) = &options.mode {
+        return x11::test_window(title);
+    }
     println!("{}", install_art()?);
     match &options.mode {
         Mode::Png(folder) => {
             std::fs::create_dir_all(folder).map_err(|e| format!("cannot make {}: {e}", folder.display()))?;
+            let apps = load_apps(&[]);
             let looks: Vec<Look> = options.era.map_or_else(|| LOOKS.to_vec(), |look| vec![look]);
             // The width asked for is the picture's; the bar is painted at 1x and enlarged.
             let paint_width = options.width / options.scale;
@@ -277,27 +368,54 @@ fn run() -> Result<(), String> {
                 let path = folder.join(format!("bevel-linux-{}-{}x{}.png", look.slug, fb.width, fb.height));
                 write_png(&fb, &path)?;
                 println!("{} ({}): {}x{} -> {}", look.title(), look.slug, fb.width, fb.height, path.display());
-                // The open Start menu, its first selectable entry highlighted, in
-                // the room a 720-row screen leaves above the bar.
+                // The open Start menu with the real programs in it, its first
+                // selectable entry highlighted, in the room a 720-row screen
+                // leaves above the bar; then its Programs cascade beside it.
                 let room = 720 / options.scale - look.theme().bar.height;
-                let probe = render_menu(look, room, None, 1);
+                let probe = render_menu(look, &apps, room, None, 1);
                 let hover = shell::step_hover(&probe.menu, probe.style, None, 1);
-                let menu = render_menu(look, room, hover, options.scale);
+                let menu = render_menu(look, &apps, room, hover, options.scale);
                 let path = folder.join(format!("menu-{}.png", look.slug));
                 write_png(&menu.fb, &path)?;
                 println!("{} Start menu: {}x{} -> {}", look.title(), menu.fb.width, menu.fb.height, path.display());
+                if let Some(entry) = menu.actions.iter().position(|a| *a == startmenu::MenuAction::Programs) {
+                    let screen = Rect::new(0, 0, options.width, 720);
+                    let parent = Rect::new(0, 720 - look.theme().bar.height * options.scale - menu.fb.height, menu.fb.width, menu.fb.height);
+                    let r = menu.layout.rects[entry];
+                    let entry_rect = Rect::new(
+                        parent.x + r.x * options.scale,
+                        parent.y + r.y * options.scale,
+                        r.w * options.scale,
+                        r.h * options.scale,
+                    );
+                    let (cascade, _, _) = render_cascade(look, &apps, screen, parent, entry_rect, Some(0), options.scale);
+                    let path = folder.join(format!("menu-{}-programs.png", look.slug));
+                    write_png(&cascade.fb, &path)?;
+                    println!(
+                        "{} Programs cascade ({} programs): {}x{} -> {}",
+                        look.title(),
+                        apps.len(),
+                        cascade.fb.width,
+                        cascade.fb.height,
+                        path.display()
+                    );
+                }
             }
             Ok(())
         }
         Mode::X11 => {
             let look = options.era.unwrap_or(LOOKS[0]);
-            x11::run(look, options.scale, options.seconds, options.screenshot.as_deref(), None)
+            let apps = load_apps(&[]);
+            x11::run(look, options.scale, options.seconds, options.screenshot.as_deref(), None, apps)
         }
         Mode::Selftest(folder) => {
             std::fs::create_dir_all(folder).map_err(|e| format!("cannot make {}: {e}", folder.display()))?;
             let look = options.era.unwrap_or(LOOKS[0]);
-            x11::run(look, options.scale, 0, None, Some(folder))
+            let extra = selftest_apps_dir(folder)?;
+            let apps = load_apps(&[extra]);
+            x11::run(look, options.scale, 0, None, Some(folder), apps)
         }
+        Mode::TestWindow(_) => unreachable!("handled above"),
     }
 }
 

@@ -1,6 +1,9 @@
-//! The bar's demo data: what a real Linux host will one day fill from the window
-//! manager (the window list), StatusNotifier (the tray) and the clock. The titles are
-//! made up; the pictures are the core's own, as the Windows bar hands them over.
+//! What still stands in for host data in v2: the tray (StatusNotifier over
+//! D-Bus is the next step, see README) and, for the offscreen pictures, demo
+//! tasks. Real programs come from `.desktop` files (`apps`), real windows
+//! from the window manager (`x11`'s EWMH reading), and the clock is the
+//! system's, ticking once a minute. The pictures are the core's own, as the
+//! Windows bar hands them over.
 
 use bevel_core::icons;
 use bevel_core::paint::{Bar, Pinned, Task, TaskState};
@@ -18,7 +21,7 @@ fn task(title: &str, icon: bevel_core::fb::Icon, state: TaskState) -> Task {
 /// The local time as the classic clock shows it ("3:45 PM") and the short date the
 /// 7 style's second line shows ("12/16/2026"), from libc's `localtime_r` — the one
 /// system call the prototype needs, so no date crate is pulled in.
-fn clock_and_date() -> (String, String) {
+pub fn clock_and_date() -> (String, String) {
     #[repr(C)]
     struct Tm {
         tm_sec: i32,
@@ -71,31 +74,23 @@ fn clock_and_date() -> (String, String) {
     )
 }
 
-pub fn bar(look: Look) -> Bar {
+/// The bar's frame for `look`: clock, date and the (still demo) tray, with
+/// no tasks yet. The X11 host fills the tasks from the window manager; the
+/// offscreen pictures fill them with the demo ones below.
+fn base_bar(look: Look) -> Bar {
     let (clock, date) = clock_and_date();
     let net = Network { connected: true, cable: false, name: "Wi-Fi".into(), ..Network::default() };
     let power = Power { battery: true, on_ac: Some(false), percent: Some(87), ..Power::default() };
     let mut bar = Bar { clock, clock_widest: "12:00 AM".into(), date, ..Bar::default() };
     match look.style {
         BarStyle::Classic => {
-            let era = look.era;
-            bar.tasks = vec![
-                task("My Computer", icons::program_group(era), TaskState::Normal),
-                task("Notes - Text Editor", icons::tree_group(era), TaskState::Active),
-                task("Web Browser", icons::favorites_folder(), TaskState::Normal),
-            ];
             bar.tray = vec![
-                Some(status::network_icon(era, &net)),
-                Some(status::power_icon(era, &power)),
+                Some(status::network_icon(look.era, &net)),
+                Some(status::power_icon(look.era, &power)),
                 Some(icons::speaker(false)),
             ];
         }
         BarStyle::Xp => {
-            bar.tasks = vec![
-                task("Notepad", sp::xp_window(ClassicWindow::Notepad, 16), TaskState::Normal),
-                task("My Documents", sp::xp_window(ClassicWindow::MyDocuments, 16), TaskState::Active),
-                task("Windows Explorer", sp::xp_window(ClassicWindow::Folder, 16), TaskState::Normal),
-            ];
             bar.tray = vec![
                 Some(sp::xp_network(&net)),
                 Some(status::power_icon(Era::Win2000, &power)),
@@ -104,32 +99,14 @@ pub fn bar(look: Look) -> Bar {
             bar.xp_arrow = Some(false);
         }
         BarStyle::Vista | BarStyle::Seven => {
-            let seven = look.style == BarStyle::Seven;
-            let pic = |kind: ClassicWindow, n: i32| sp::seven_window(kind, n);
-            bar.tasks = vec![
-                task("Notepad", pic(ClassicWindow::Notepad, 16), TaskState::Normal),
-                task("Windows Explorer", pic(ClassicWindow::Folder, 16), TaskState::Active),
+            bar.tray = vec![
+                Some(sp::seven_network(&net, 16)),
+                Some(sp::seven_power(&power, 16)),
+                Some(sp::seven_speaker(0.5, false, 16)),
             ];
-            bar.big_icons = vec![Some(pic(ClassicWindow::Notepad, 32)), Some(pic(ClassicWindow::Folder, 32))];
-            bar.task_windows = vec![1, 2];
-            if seven {
-                bar.pinned = vec![
-                    Pinned { icon: Some(pic(ClassicWindow::MyComputer, 32)), task: None },
-                    Pinned { icon: Some(pic(ClassicWindow::Notepad, 32)), task: Some(0) },
-                    Pinned { icon: Some(pic(ClassicWindow::Folder, 32)), task: Some(1) },
-                ];
-                bar.tray = vec![
-                    Some(sp::seven_network(&net, 16)),
-                    Some(sp::seven_power(&power, 16)),
-                    Some(sp::seven_speaker(0.5, false, 16)),
-                ];
+            if look.style == BarStyle::Seven {
                 bar.tray_all_shown = true;
             } else {
-                bar.tray = vec![
-                    Some(sp::seven_network(&net, 16)),
-                    Some(sp::seven_power(&power, 16)),
-                    Some(sp::seven_speaker(0.5, false, 16)),
-                ];
                 // Vista set the system's icons apart from the programs' by a gap.
                 bar.system_icons = 3;
             }
@@ -139,58 +116,106 @@ pub fn bar(look: Look) -> Bar {
     bar
 }
 
-/// The signed-in user the demo Start menus name. A real host reads it from the
-/// system account; the prototype signs Andrew in.
-pub const USER: &str = "Andrew";
+/// The demo bar for the offscreen pictures (no window manager to ask there).
+pub fn bar(look: Look) -> Bar {
+    let mut bar = base_bar(look);
+    match look.style {
+        BarStyle::Classic => {
+            bar.tasks = vec![
+                task("My Computer", icons::program_group(look.era), TaskState::Normal),
+                task("Notes - Text Editor", icons::tree_group(look.era), TaskState::Active),
+                task("Web Browser", icons::favorites_folder(), TaskState::Normal),
+            ];
+        }
+        BarStyle::Xp => {
+            bar.tasks = vec![
+                task("Notepad", sp::xp_window(ClassicWindow::Notepad, 16), TaskState::Normal),
+                task("My Documents", sp::xp_window(ClassicWindow::MyDocuments, 16), TaskState::Active),
+                task("Windows Explorer", sp::xp_window(ClassicWindow::Folder, 16), TaskState::Normal),
+            ];
+        }
+        BarStyle::Vista | BarStyle::Seven => {
+            let pic = |kind: ClassicWindow, n: i32| sp::seven_window(kind, n);
+            bar.tasks = vec![
+                task("Notepad", pic(ClassicWindow::Notepad, 16), TaskState::Normal),
+                task("Windows Explorer", pic(ClassicWindow::Folder, 16), TaskState::Active),
+            ];
+            bar.big_icons = vec![Some(pic(ClassicWindow::Notepad, 32)), Some(pic(ClassicWindow::Folder, 32))];
+            bar.task_windows = vec![1, 2];
+            if look.style == BarStyle::Seven {
+                bar.pinned = vec![
+                    Pinned { icon: Some(pic(ClassicWindow::MyComputer, 32)), task: None },
+                    Pinned { icon: Some(pic(ClassicWindow::Notepad, 32)), task: Some(0) },
+                    Pinned { icon: Some(pic(ClassicWindow::Folder, 32)), task: Some(1) },
+                ];
+            }
+        }
+        BarStyle::Win31 => unreachable!("Windows 3.1 has no taskbar; it is not in LOOKS"),
+    }
+    bar
+}
 
-/// What each demo tray icon is called, for the click log, in `bar`'s tray order.
+/// The live bar: real tasks (one per window the window manager lists), their
+/// 32x32 pictures for the 7 style, and the pinned programs (the first real
+/// programs, until pinning is a setting; clicking one launches it).
+pub fn bar_with_tasks(
+    look: Look,
+    tasks: Vec<Task>,
+    big_icons: Vec<Option<bevel_core::fb::Icon>>,
+    pinned: Vec<Pinned>,
+) -> Bar {
+    let mut bar = base_bar(look);
+    bar.task_windows = vec![1; tasks.len()];
+    bar.tasks = tasks;
+    bar.big_icons = big_icons;
+    if look.style == BarStyle::Seven {
+        bar.pinned = pinned;
+    }
+    bar
+}
+
+/// What each demo tray icon is called, for the click log, in `base_bar`'s
+/// tray order.
 pub fn tray_names(look: Look) -> &'static [&'static str] {
     let _ = look;
     &["Network", "Power", "Volume"]
 }
 
-/// The demo Start menu for a look, and its style: the same constructors the
-/// Windows flavor opens with (`start::menu`, `xp_start::menu_in`,
-/// `seven_start::vista_menu`, `seven_start::menu`), fed demo programs instead of
-/// the shell's. `room` is the height above the bar in 1x pixels; the XP, Vista
-/// and 7 menus shorten themselves to it, as the originals did on short screens.
-pub fn start_menu(look: Look, room: i32) -> (bevel_core::paint::Menu, bevel_core::paint::MenuStyle) {
-    use bevel_core::config::StartOptions;
-    use bevel_core::paint::MenuStyle;
-    use bevel_core::{icons, seven_start, start, xp_start};
-    match look.style {
-        BarStyle::Classic => (
-            start::menu(look.era, StartOptions::default(), USER, |e| icons::start_icon(look.era, e)),
-            MenuStyle::Start,
-        ),
-        BarStyle::Xp => {
-            let pic = |kind| Some(sp::xp_window(kind, 32));
-            let pinned = vec![
-                ("Internet".to_string(), pic(ClassicWindow::Folder)),
-                ("E-mail".to_string(), pic(ClassicWindow::Notepad)),
-            ];
-            let often = vec![
-                ("Notepad".to_string(), pic(ClassicWindow::Notepad)),
-                ("My Documents".to_string(), pic(ClassicWindow::MyDocuments)),
-                ("Windows Explorer".to_string(), pic(ClassicWindow::Folder)),
-                ("My Computer".to_string(), pic(ClassicWindow::MyComputer)),
-            ];
-            (xp_start::menu_in(USER, &pinned, &often, room), MenuStyle::XpStart)
+/// The signed-in user's name for the XP/Vista/7 menus: `$BEVEL_LINUX_USER`
+/// when set, else the account's full name's first word (or the account name)
+/// from `/etc/passwd`, else `$USER`. A root session (containers, rescue
+/// shells) is not the desktop this bar is for, so it keeps the prototype's
+/// Andrew instead of greeting "Root".
+pub fn user_name() -> String {
+    if let Ok(name) = std::env::var("BEVEL_LINUX_USER") {
+        if !name.is_empty() {
+            return name;
         }
-        BarStyle::Vista | BarStyle::Seven => {
-            let pic = |kind| Some(sp::seven_window(kind, 32));
-            let programs = vec![
-                ("Notepad".to_string(), pic(ClassicWindow::Notepad)),
-                ("Windows Explorer".to_string(), pic(ClassicWindow::Folder)),
-                ("My Computer".to_string(), pic(ClassicWindow::MyComputer)),
-                ("My Documents".to_string(), pic(ClassicWindow::MyDocuments)),
-            ];
-            if look.style == BarStyle::Vista {
-                (seven_start::vista_menu(USER, &programs, room, false), MenuStyle::SevenStart)
-            } else {
-                (seven_start::menu(USER, &programs, room, bevel_core::seven::Dpi::default()), MenuStyle::SevenStart)
+    }
+    // SAFETY: getuid is a plain libc call with no arguments.
+    let uid = unsafe { getuid() };
+    if uid != 0 {
+        if let Ok(passwd) = std::fs::read_to_string("/etc/passwd") {
+            for line in passwd.lines() {
+                let fields: Vec<&str> = line.split(':').collect();
+                if fields.len() >= 5 && fields[2].parse::<u32>() == Ok(uid) {
+                    let gecos = fields[4].split(',').next().unwrap_or("").trim();
+                    if !gecos.is_empty() {
+                        return gecos.split_whitespace().next().unwrap_or(gecos).to_string();
+                    }
+                    return fields[0].to_string();
+                }
             }
         }
-        BarStyle::Win31 => unreachable!("Windows 3.1 has no taskbar; it is not in LOOKS"),
+        if let Ok(user) = std::env::var("USER") {
+            if !user.is_empty() {
+                return user;
+            }
+        }
     }
+    "Andrew".into()
+}
+
+unsafe extern "C" {
+    fn getuid() -> u32;
 }

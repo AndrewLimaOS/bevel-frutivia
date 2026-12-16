@@ -1,34 +1,53 @@
 //! The prototype's X11 windows: the bar as a dock along the bottom of the screen
-//! and its Start menu as an override-redirect popup above it, both painted by the
-//! core and put on screen with `XPutImage`. It talks to libX11 directly (a handful
-//! of calls), so the prototype pulls in no windowing crate; a shipped build will
-//! decide between this, xcb and Wayland's layer-shell (see README.md).
+//! and its Start menu (plus the Programs cascade) as override-redirect popups
+//! above it, all painted by the core and put on screen with `XPutImage`. It
+//! talks to libX11 directly (a handful of calls), so the prototype pulls in no
+//! windowing crate; a shipped build will decide between this, xcb and
+//! Wayland's layer-shell (see README.md).
 //!
-//! Input (v1): real mouse motion/button and keyboard events. Hover lights the
-//! XP/Vista/7 parts the core tracks (`Bar::pointer`); the classic looks do not
-//! light up under the pointer, as the originals did not. Clicking Start (or the
-//! orb, or pressing Super) opens the era's Start menu; hovering highlights its
-//! entries, the arrow keys move the highlight, Enter or a click chooses (logged,
-//! nothing is launched yet), Esc, Super, Start again or a click outside closes.
-//! Task buttons toggle their active state; tray and clock clicks are logged.
-//! While the menu is open the pointer and keyboard are grabbed, the way real
-//! menus do it, so a click anywhere else reaches the menu and closes it.
+//! Real data (v2): the Start menu lists the system's `.desktop` programs
+//! (`apps`) and choosing one launches it; the Programs / All Programs entry
+//! opens a cascade with every program. The task buttons are the window
+//! manager's windows, read the EWMH way (`_NET_CLIENT_LIST`, `_NET_WM_NAME`,
+//! `_NET_ACTIVE_WINDOW`, `_NET_WM_STATE`, `_NET_WM_ICON`), refreshed on
+//! `PropertyNotify` and a slow poll; clicking a task activates its window
+//! (a `_NET_ACTIVE_WINDOW` client message) or iconifies it when already
+//! active. The clock ticks once a minute. The tray is still demo data:
+//! StatusNotifier over D-Bus is the next step (README has the design).
+//!
+//! Input: real mouse motion/button and keyboard events. Hover lights the
+//! XP/Vista/7 parts the core tracks (`Bar::pointer`); the classic looks do
+//! not light up under the pointer, as the originals did not. Clicking Start
+//! (or the orb, or pressing Super) opens the era's Start menu; hovering
+//! Programs opens its cascade; arrows move the highlight, Right opens the
+//! cascade, Left/Esc closes it first, Enter or a click chooses. While the
+//! menu is open the pointer and keyboard are grabbed, the way real menus do
+//! it, so a click anywhere else reaches the menu and closes it.
 //!
 //! `--selftest` drives the same event path with synthetic XTest input and
-//! screenshots each step, which is how input is proved under Xvfb.
+//! screenshots each step, which is how input is proved under Xvfb. Xvfb has
+//! no window manager, so nobody maintains `_NET_CLIENT_LIST` there: in
+//! selftest mode only, the bar also plays a minimal EWMH window manager
+//! (client list, active window, iconify) so the real reading/activation
+//! path is what gets exercised. On a real desktop the window manager does
+//! that job and the stub never runs.
 
 use std::ffi::{c_char, c_int, c_uchar, c_uint, c_ulong, c_void, CString};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
-use bevel_core::fb::Framebuffer;
+use bevel_core::fb::{Framebuffer, Icon, Rect};
 use bevel_core::layout::BarLayout;
-use bevel_core::paint::{Bar, TaskState};
+use bevel_core::paint::{Bar, Pinned, Task, TaskState};
+use bevel_core::style_pictures as sp;
 use bevel_core::theme::BarStyle;
+use bevel_core::window_icons::ClassicWindow;
 
+use crate::apps::{self, DesktopApp};
 use crate::shell::{clean_label, hit_bar, pointer_part, step_hover, BarHit};
-use crate::{demo, render_bar_state, render_menu, write_png, Look, MenuRender};
+use crate::startmenu::MenuAction;
+use crate::{demo, render_bar_state, render_cascade, render_menu, write_png, Look, MenuRender};
 
 type Display = c_void;
 type Window = c_ulong;
@@ -63,7 +82,7 @@ struct XWindowAttributes {
     screen: *mut c_void,
 }
 
-/// libX11's `XSetWindowAttributes` (only `override_redirect` is set, for the menu).
+/// libX11's `XSetWindowAttributes` (only `override_redirect` is set, for menus).
 #[repr(C)]
 struct XSetWindowAttributes {
     background_pixmap: c_ulong,
@@ -136,10 +155,31 @@ unsafe extern "C" {
         data: *const c_uchar,
         nelements: c_int,
     ) -> c_int;
+    fn XGetWindowProperty(
+        display: *mut Display,
+        window: Window,
+        property: Atom,
+        long_offset: i64,
+        long_length: i64,
+        delete: c_int,
+        req_type: Atom,
+        actual_type: *mut Atom,
+        actual_format: *mut c_int,
+        nitems: *mut c_ulong,
+        bytes_after: *mut c_ulong,
+        prop: *mut *mut c_uchar,
+    ) -> c_int;
+    fn XDeleteProperty(display: *mut Display, window: Window, property: Atom) -> c_int;
+    fn XFree(data: *mut c_void) -> c_int;
     fn XSelectInput(display: *mut Display, window: Window, mask: i64) -> c_int;
     fn XMapWindow(display: *mut Display, window: Window) -> c_int;
+    fn XUnmapWindow(display: *mut Display, window: Window) -> c_int;
     fn XRaiseWindow(display: *mut Display, window: Window) -> c_int;
+    fn XIconifyWindow(display: *mut Display, window: Window, screen: c_int) -> c_int;
+    fn XSendEvent(display: *mut Display, window: Window, propagate: c_int, event_mask: i64, event: *mut [u8; 192]) -> c_int;
     fn XCreateGC(display: *mut Display, drawable: Window, valuemask: c_ulong, values: *mut c_void) -> Gc;
+    fn XSetForeground(display: *mut Display, gc: Gc, foreground: c_ulong) -> c_int;
+    fn XFillRectangle(display: *mut Display, drawable: Window, gc: Gc, x: c_int, y: c_int, width: c_uint, height: c_uint) -> c_int;
     fn XCreateImage(
         display: *mut Display,
         visual: *mut Visual,
@@ -224,6 +264,7 @@ struct XTest {
 unsafe extern "C" {
     fn dlopen(filename: *const c_char, flag: c_int) -> *mut c_void;
     fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+    fn kill(pid: i32, sig: i32) -> i32;
 }
 
 fn load_xtest() -> Result<XTest, String> {
@@ -259,7 +300,13 @@ const LEAVE_WINDOW_MASK: i64 = 1 << 5;
 const POINTER_MOTION_MASK: i64 = 1 << 6;
 const EXPOSURE_MASK: i64 = 1 << 15;
 const STRUCTURE_NOTIFY_MASK: i64 = 1 << 17;
+const SUBSTRUCTURE_NOTIFY_MASK: i64 = 1 << 19;
+const SUBSTRUCTURE_REDIRECT_MASK: i64 = 1 << 20;
+const PROPERTY_CHANGE_MASK: i64 = 1 << 22;
 const XA_ATOM: Atom = 4;
+const XA_STRING: Atom = 31;
+const XA_WM_NAME: Atom = 39;
+const XA_WM_CLASS: Atom = 67;
 const PROP_MODE_REPLACE: c_int = 0;
 const CW_OVERRIDE_REDIRECT: c_ulong = 1 << 9;
 const GRAB_MODE_ASYNC: c_int = 1;
@@ -272,33 +319,49 @@ const BUTTON_RELEASE: i32 = 5;
 const MOTION_NOTIFY: i32 = 6;
 const LEAVE_NOTIFY: i32 = 8;
 const EXPOSE: i32 = 12;
+const DESTROY_NOTIFY: i32 = 17;
+const UNMAP_NOTIFY: i32 = 18;
+const MAP_NOTIFY: i32 = 19;
+const PROPERTY_NOTIFY: i32 = 28;
+const CLIENT_MESSAGE: i32 = 33;
 
 const KEYSYM_ESCAPE: c_ulong = 0xFF1B;
 const KEYSYM_RETURN: c_ulong = 0xFF0D;
+const KEYSYM_LEFT: c_ulong = 0xFF51;
 const KEYSYM_UP: c_ulong = 0xFF52;
+const KEYSYM_RIGHT: c_ulong = 0xFF53;
 const KEYSYM_DOWN: c_ulong = 0xFF54;
 const KEYSYM_SUPER_L: c_ulong = 0xFFEB;
 const KEYSYM_SUPER_R: c_ulong = 0xFFEC;
 
-/// X errors (a refused Super grab on a desktop that already owns it, say) are
-/// counted instead of killing the bar, libX11's default.
+/// X errors (a refused Super grab on a desktop that already owns it, a window
+/// that died while its properties were being read, say) are counted instead
+/// of killing the bar, libX11's default.
 static X_ERRORS: AtomicI32 = AtomicI32::new(0);
 extern "C" fn count_error(_display: *mut Display, _event: *mut c_void) -> c_int {
     X_ERRORS.fetch_add(1, Ordering::Relaxed);
     0
 }
 
-/// One X event's fields the bar routes on, read out of libX11's `XEvent` union
-/// (the button, motion and key events share this layout).
+/// One X event's fields the bar routes on, read out of libX11's `XEvent`
+/// union (the button, motion and key events share this layout; the
+/// map/unmap/destroy events put the child window at offset 40, a
+/// PropertyNotify its atom there, a ClientMessage its type at 40 and its
+/// data longs from 56).
 struct Event {
     kind: i32,
     window: Window,
+    window2: Window,
     x: i32,
     y: i32,
     x_root: i32,
     y_root: i32,
     /// The button number, or the keycode for a key event.
     code: u32,
+    /// ClientMessage: the message type atom. PropertyNotify: the atom.
+    atom: Atom,
+    /// ClientMessage data longs.
+    data: [i64; 2],
 }
 
 fn parse_event(raw: &[u8; 192]) -> Event {
@@ -307,11 +370,258 @@ fn parse_event(raw: &[u8; 192]) -> Event {
     Event {
         kind: i32_at(0),
         window: u64_at(32),
+        window2: u64_at(40),
         x: i32_at(64),
         y: i32_at(68),
         x_root: i32_at(72),
         y_root: i32_at(76),
         code: u32::from_ne_bytes(raw[84..88].try_into().unwrap()),
+        atom: u64_at(40),
+        data: [u64_at(56) as i64, u64_at(64) as i64],
+    }
+}
+
+/// The EWMH atoms the bar reads and writes, interned once.
+#[derive(Clone, Copy)]
+struct Atoms {
+    client_list: Atom,
+    active_window: Atom,
+    wm_name: Atom,
+    utf8_string: Atom,
+    wm_icon: Atom,
+    wm_state: Atom,
+    state_hidden: Atom,
+    state_demands: Atom,
+    state_skip_taskbar: Atom,
+    window_type: Atom,
+    type_dock: Atom,
+    type_desktop: Atom,
+    type_normal: Atom,
+    type_popup_menu: Atom,
+    wm_change_state: Atom,
+    wm_delete_window: Atom,
+    wm_protocols: Atom,
+}
+
+impl Atoms {
+    unsafe fn intern(display: *mut Display) -> Atoms {
+        // SAFETY: plain XInternAtom calls on the live display.
+        unsafe {
+            let one = |name: &std::ffi::CStr| XInternAtom(display, name.as_ptr(), 0);
+            Atoms {
+                client_list: one(c"_NET_CLIENT_LIST"),
+                active_window: one(c"_NET_ACTIVE_WINDOW"),
+                wm_name: one(c"_NET_WM_NAME"),
+                utf8_string: one(c"UTF8_STRING"),
+                wm_icon: one(c"_NET_WM_ICON"),
+                wm_state: one(c"_NET_WM_STATE"),
+                state_hidden: one(c"_NET_WM_STATE_HIDDEN"),
+                state_demands: one(c"_NET_WM_STATE_DEMANDS_ATTENTION"),
+                state_skip_taskbar: one(c"_NET_WM_STATE_SKIP_TASKBAR"),
+                window_type: one(c"_NET_WM_WINDOW_TYPE"),
+                type_dock: one(c"_NET_WM_WINDOW_TYPE_DOCK"),
+                type_desktop: one(c"_NET_WM_WINDOW_TYPE_DESKTOP"),
+                type_normal: one(c"_NET_WM_WINDOW_TYPE_NORMAL"),
+                type_popup_menu: one(c"_NET_WM_WINDOW_TYPE_POPUP_MENU"),
+                wm_change_state: one(c"WM_CHANGE_STATE"),
+                wm_delete_window: one(c"WM_DELETE_WINDOW"),
+                wm_protocols: one(c"WM_PROTOCOLS"),
+            }
+        }
+    }
+}
+
+/// Reads a property as raw bytes with its type and format, or `None` when the
+/// window does not carry it (or died while being asked; the X error is
+/// counted, not fatal). At most about a megabyte is read: `_NET_WM_ICON` of a
+/// generous app is the biggest thing here.
+unsafe fn get_property(display: *mut Display, window: Window, property: Atom) -> Option<(Atom, i32, Vec<u8>)> {
+    // SAFETY: plain XGetWindowProperty on the live display; the returned
+    // buffer is libX11's and freed with XFree after copying out.
+    unsafe {
+        let (mut actual_type, mut actual_format, mut nitems, mut bytes_after) = (0 as Atom, 0 as c_int, 0 as c_ulong, 0 as c_ulong);
+        let mut prop: *mut c_uchar = std::ptr::null_mut();
+        let status = XGetWindowProperty(
+            display,
+            window,
+            property,
+            0,
+            1 << 18, // 256K longs = 2 MB on 64-bit, plenty for an icon
+            0,
+            0, // AnyPropertyType
+            &mut actual_type,
+            &mut actual_format,
+            &mut nitems,
+            &mut bytes_after,
+            &mut prop,
+        );
+        if status != 0 || actual_type == 0 {
+            if !prop.is_null() {
+                XFree(prop as *mut c_void);
+            }
+            return None;
+        }
+        let bytes = if actual_format == 32 {
+            nitems as usize * 8 // format-32 items come back as longs
+        } else if actual_format == 16 {
+            nitems as usize * 2
+        } else {
+            nitems as usize
+        };
+        let data = if prop.is_null() || bytes == 0 {
+            Vec::new()
+        } else {
+            std::slice::from_raw_parts(prop, bytes).to_vec()
+        };
+        if !prop.is_null() {
+            XFree(prop as *mut c_void);
+        }
+        Some((actual_type, actual_format, data))
+    }
+}
+
+/// A format-32 property (windows, atoms, cardinals) as longs.
+unsafe fn get_longs(display: *mut Display, window: Window, property: Atom) -> Vec<u64> {
+    // SAFETY: as `get_property`.
+    match unsafe { get_property(display, window, property) } {
+        Some((_, 32, data)) => data.chunks_exact(8).map(|c| u64::from_ne_bytes(c.try_into().unwrap())).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// A text property (`_NET_WM_NAME` UTF-8, `WM_NAME`/`WM_CLASS` bytes).
+unsafe fn get_text(display: *mut Display, window: Window, property: Atom) -> Option<String> {
+    // SAFETY: as `get_property`.
+    let (_, _, data) = unsafe { get_property(display, window, property) }?;
+    let text = String::from_utf8_lossy(&data).trim_end_matches('\0').to_string();
+    (!text.is_empty()).then_some(text)
+}
+
+/// Writes a format-32 property (the selftest's window-manager stub and the
+/// test window's icon are the writers; the bar itself writes none).
+unsafe fn set_longs(display: *mut Display, window: Window, property: Atom, type_: Atom, values: &[u64]) {
+    // SAFETY: plain XChangeProperty; the buffer outlives the call.
+    unsafe {
+        XChangeProperty(
+            display,
+            window,
+            property,
+            type_,
+            32,
+            PROP_MODE_REPLACE,
+            values.as_ptr() as *const c_uchar,
+            values.len() as c_int,
+        );
+    }
+}
+
+/// Sends a ClientMessage to the root window the EWMH way (the window manager
+/// is listening with SubstructureRedirect/Notify on the root).
+unsafe fn send_root_message(display: *mut Display, root: Window, window: Window, type_: Atom, data: [i64; 3]) {
+    let mut raw = [0u8; 192];
+    raw[0..4].copy_from_slice(&CLIENT_MESSAGE.to_ne_bytes());
+    raw[32..40].copy_from_slice(&window.to_ne_bytes());
+    raw[40..48].copy_from_slice(&type_.to_ne_bytes());
+    raw[48..52].copy_from_slice(&32i32.to_ne_bytes());
+    for (i, value) in data.iter().enumerate() {
+        raw[56 + i * 8..64 + i * 8].copy_from_slice(&value.to_ne_bytes());
+    }
+    // SAFETY: plain XSendEvent with a well-formed ClientMessage buffer.
+    unsafe {
+        XSendEvent(display, root, 0, SUBSTRUCTURE_REDIRECT_MASK | SUBSTRUCTURE_NOTIFY_MASK, &mut raw);
+        XFlush(display);
+    }
+}
+
+/// One window the window manager lists, as the bar shows it.
+#[derive(Clone, Debug, PartialEq)]
+struct WinInfo {
+    window: Window,
+    title: String,
+    active: bool,
+    hidden: bool,
+    demands: bool,
+    icon16: Option<Icon>,
+    icon32: Option<Icon>,
+}
+
+/// The window's own picture at `size` from `_NET_WM_ICON` (a run of
+/// width/height/ARGB images; the closest size at or above the ask wins, else
+/// the largest), shrunk or stretched to a square. `None` when the window
+/// offers no icon: the caller falls back to the core's generic picture.
+fn icon_from(data: &[u64], size: i32) -> Option<Icon> {
+    let mut images: Vec<(i32, i32, usize)> = Vec::new(); // (w, h, pixel offset)
+    let mut at = 0usize;
+    while at + 2 <= data.len() {
+        let (w, h) = (data[at] as i32, data[at + 1] as i32);
+        if w <= 0 || h <= 0 || w > 1024 || h > 1024 || at + 2 + (w * h) as usize > data.len() {
+            break;
+        }
+        images.push((w, h, at + 2));
+        at += 2 + (w * h) as usize;
+    }
+    let (w, h, offset) = images
+        .iter()
+        .filter(|(w, h, _)| *w >= size && *h >= size)
+        .min_by_key(|(w, h, _)| w * h)
+        .or_else(|| images.iter().max_by_key(|(w, h, _)| w * h))
+        .copied()?;
+    let mut pixels = Vec::with_capacity((size * size) as usize);
+    for y in 0..size {
+        for x in 0..size {
+            let sx = x * w / size;
+            let sy = y * h / size;
+            let mut argb = data[offset + (sy * w + sx) as usize] as u32;
+            if argb >> 24 == 0 && argb & 0x00FF_FFFF != 0 {
+                argb |= 0xFF00_0000; // some apps leave alpha zero on opaque icons
+            }
+            pixels.push(argb);
+        }
+    }
+    Some(Icon { width: size, height: size, pixels })
+}
+
+/// Reads the window manager's window list. The bar's own windows and the
+/// desktop/dock kinds are not tasks, and neither is a window that asks to
+/// skip the taskbar.
+unsafe fn read_windows(display: *mut Display, root: Window, atoms: &Atoms, own: &[Window]) -> Vec<WinInfo> {
+    // SAFETY: plain property reads on the live display; windows that die
+    // mid-read answer with counted X errors and empty properties.
+    unsafe {
+        let active = get_longs(display, root, atoms.active_window).first().copied().unwrap_or(0);
+        let mut windows = Vec::new();
+        for window in get_longs(display, root, atoms.client_list) {
+            if window == 0 || own.contains(&window) {
+                continue;
+            }
+            let kinds = get_longs(display, window, atoms.window_type);
+            if kinds.contains(&atoms.type_dock) || kinds.contains(&atoms.type_desktop) {
+                continue;
+            }
+            let state = get_longs(display, window, atoms.wm_state);
+            if state.contains(&atoms.state_skip_taskbar) {
+                continue;
+            }
+            let title = get_text(display, window, atoms.wm_name)
+                .or_else(|| get_text(display, window, XA_WM_NAME))
+                .or_else(|| {
+                    get_text(display, window, XA_WM_CLASS)
+                        .and_then(|class| class.split('\0').nth(1).map(str::to_string))
+                        .filter(|c| !c.is_empty())
+                })
+                .unwrap_or_else(|| "(untitled)".into());
+            let icon_data = get_longs(display, window, atoms.wm_icon);
+            windows.push(WinInfo {
+                window,
+                title,
+                active: window == active,
+                hidden: state.contains(&atoms.state_hidden),
+                demands: state.contains(&atoms.state_demands),
+                icon16: icon_from(&icon_data, 16),
+                icon32: icon_from(&icon_data, 32),
+            });
+        }
+        windows
     }
 }
 
@@ -378,7 +688,8 @@ unsafe fn present(display: *mut Display, window: Window, gc: Gc, visual: *mut Vi
     }
 }
 
-/// The open Start menu's window and where it stands on the screen.
+/// One open menu's window and where it stands on the screen. The stack is
+/// the root Start menu, then its Programs cascade when open.
 struct MenuWindow {
     window: Window,
     gc: Gc,
@@ -386,6 +697,18 @@ struct MenuWindow {
     hover: Option<usize>,
     x: i32,
     y: i32,
+    /// The root entry this menu cascades from (`None` for the root itself).
+    from: Option<usize>,
+}
+
+impl MenuWindow {
+    fn contains(&self, x_root: i32, y_root: i32) -> bool {
+        x_root >= self.x && y_root >= self.y && x_root < self.x + self.render.fb.width && y_root < self.y + self.render.fb.height
+    }
+    /// The entry under a screen point, if it can be highlighted.
+    fn hit(&self, x_root: i32, y_root: i32, scale: i32) -> Option<usize> {
+        self.render.layout.hit(&self.render.menu, self.render.style, (x_root - self.x) / scale, (y_root - self.y) / scale)
+    }
 }
 
 /// Everything the event loop routes between.
@@ -399,7 +722,14 @@ struct Shell {
     bar_h: i32,
     bar: Bar,
     layout: BarLayout,
-    menu: Option<MenuWindow>,
+    menus: Vec<MenuWindow>,
+    /// The real programs the menu lists and launches.
+    apps: Vec<DesktopApp>,
+    /// The window manager's windows, as last read (the task buttons).
+    windows: Vec<WinInfo>,
+    /// The last program launched from the menu and its pid (the selftest
+    /// asserts it is alive; the log names it).
+    last_launch: Option<(String, u32)>,
 }
 
 impl Shell {
@@ -412,27 +742,124 @@ impl Shell {
         unsafe { present(display, self.bar_window, self.bar_gc, visual, depth, &fb) };
     }
 
-    /// Repaints the open menu with its current hover.
-    unsafe fn paint_menu(&mut self, display: *mut Display, visual: *mut Visual, depth: i32) {
-        if let Some(menu) = &mut self.menu {
-            let room = (self.screen_h - self.bar_h) / self.scale;
-            menu.render = render_menu(self.look, room, menu.hover, self.scale);
-            // SAFETY: the menu window and GC are live while the menu is open.
-            unsafe { present(display, menu.window, menu.gc, visual, depth, &menu.render.fb) };
+    /// Repaints every open menu with its current hover. The root menu keeps
+    /// its Programs entry highlighted while the cascade stands, as the
+    /// originals did.
+    unsafe fn paint_menus(&mut self, display: *mut Display, visual: *mut Visual, depth: i32) {
+        let room = (self.screen_h - self.bar_h) / self.scale;
+        for depth_at in 0..self.menus.len() {
+            let (window, gc, hover, from) = {
+                let m = &self.menus[depth_at];
+                (m.window, m.gc, m.hover, m.from)
+            };
+            let render = if from.is_none() {
+                render_menu(self.look, &self.apps, room, hover, self.scale)
+            } else {
+                // The cascade's place was decided when it opened; repainting
+                // re-lays it out at the same parent/entry so the picture and
+                // the hit rects stay the ones on screen.
+                let parent = &self.menus[0];
+                let parent_rect = Rect::new(parent.x, parent.y, parent.render.fb.width, parent.render.fb.height);
+                let r = parent.render.layout.rects[from.unwrap()];
+                let entry_rect = Rect::new(
+                    parent.x + r.x * self.scale,
+                    parent.y + r.y * self.scale,
+                    r.w * self.scale,
+                    r.h * self.scale,
+                );
+                render_cascade(
+                    self.look,
+                    &self.apps,
+                    Rect::new(0, 0, self.screen_w, self.screen_h),
+                    parent_rect,
+                    entry_rect,
+                    hover,
+                    self.scale,
+                )
+                .0
+            };
+            self.menus[depth_at].render = render;
+            // SAFETY: the menu windows and GCs are live while open.
+            unsafe { present(display, window, gc, visual, depth, &self.menus[depth_at].render.fb) };
         }
     }
 
-    unsafe fn open_menu(&mut self, display: *mut Display, root: Window, visual: *mut Visual, depth: i32) {
-        if self.menu.is_some() {
-            return;
+    /// Rebuilds the bar's tasks from `windows`, keeping the transient state
+    /// (Start pressed, pointer, tray box) the person is in the middle of.
+    fn rebuild_bar(&mut self) {
+        let generic16 = match self.look.style {
+            BarStyle::Classic => bevel_core::icons::tree_group(self.look.era),
+            BarStyle::Xp => sp::xp_window(ClassicWindow::Folder, 16),
+            _ => sp::seven_window(ClassicWindow::Folder, 16),
+        };
+        let tasks: Vec<Task> = self
+            .windows
+            .iter()
+            .map(|w| Task {
+                title: w.title.clone(),
+                icon: Some(w.icon16.clone().unwrap_or_else(|| generic16.clone())),
+                state: if w.active {
+                    TaskState::Active
+                } else if w.demands {
+                    TaskState::Flashing
+                } else {
+                    TaskState::Normal
+                },
+            })
+            .collect();
+        let big_icons: Vec<Option<Icon>> = self
+            .windows
+            .iter()
+            .map(|w| Some(w.icon32.clone().unwrap_or_else(|| sp::seven_window(ClassicWindow::Folder, 32))))
+            .collect();
+        // The 7 style's pinned slots: the first real programs, until pinning
+        // is a setting of its own. Clicking one launches it.
+        let pinned: Vec<Pinned> = self
+            .apps
+            .iter()
+            .take(3)
+            .map(|_| Pinned { icon: Some(sp::seven_window(ClassicWindow::Folder, 32)), task: None })
+            .collect();
+        let (start_pressed, pointer, pointer_down, tray_box_open) =
+            (self.bar.start_pressed, self.bar.pointer, self.bar.pointer_down, self.bar.tray_box_open);
+        self.bar = demo::bar_with_tasks(self.look, tasks, big_icons, pinned);
+        self.bar.start_pressed = start_pressed;
+        self.bar.pointer = pointer;
+        self.bar.pointer_down = pointer_down;
+        self.bar.tray_box_open = tray_box_open;
+    }
+
+    /// Re-reads the window list; repaints only when it actually changed.
+    unsafe fn refresh_windows(&mut self, display: *mut Display, root: Window, atoms: &Atoms, visual: *mut Visual, depth: i32) {
+        let own: Vec<Window> = std::iter::once(self.bar_window).chain(self.menus.iter().map(|m| m.window)).collect();
+        // SAFETY: plain property reads on the live display.
+        let windows = unsafe { read_windows(display, root, atoms, &own) };
+        if windows != self.windows {
+            let titles: Vec<&str> = windows.iter().map(|w| w.title.as_str()).collect();
+            println!("windows now: [{}]", titles.join(", "));
+            self.windows = windows;
+            self.rebuild_bar();
+            // SAFETY: as `paint_bar`.
+            unsafe { self.paint_bar(display, visual, depth) };
         }
-        let room = (self.screen_h - self.bar_h) / self.scale;
-        let render = render_menu(self.look, room, None, self.scale);
+    }
+
+    /// The clock's minute tick: repaints when the shown time changes.
+    unsafe fn tick_clock(&mut self, display: *mut Display, visual: *mut Visual, depth: i32) {
+        let (clock, date) = demo::clock_and_date();
+        if clock != self.bar.clock || date != self.bar.date {
+            self.bar.clock = clock;
+            self.bar.date = date;
+            // SAFETY: as `paint_bar`.
+            unsafe { self.paint_bar(display, visual, depth) };
+        }
+    }
+
+    /// Creates one popup menu window at (x, y) showing `render`.
+    unsafe fn menu_window(&self, display: *mut Display, root: Window, render: MenuRender, x: i32, y: i32, from: Option<usize>, atoms: &Atoms) -> MenuWindow {
         let (w, h) = (render.fb.width, render.fb.height);
-        let x = (self.layout.start.x * self.scale).clamp(0, (self.screen_w - w).max(0));
-        let y = (self.screen_h - self.bar_h - h).max(0);
-        // SAFETY: plain libX11 calls on the live display; the menu window is
-        // destroyed in `close_menu`, its GC with it.
+        // SAFETY: plain libX11 calls on the live display; the window is
+        // destroyed when its menu closes.
         unsafe {
             let window = XCreateSimpleWindow(display, root, x, y, w as c_uint, h as c_uint, 0, 0, 0);
             let mut attrs: XSetWindowAttributes = std::mem::zeroed();
@@ -440,9 +867,16 @@ impl Shell {
             XChangeWindowAttributes(display, window, CW_OVERRIDE_REDIRECT, &mut attrs);
             let title = CString::new(format!("Bevel Frutivia Start menu ({})", self.look.title())).unwrap();
             XStoreName(display, window, title.as_ptr());
-            let type_atom = XInternAtom(display, c"_NET_WM_WINDOW_TYPE".as_ptr(), 0);
-            let menu_atom = XInternAtom(display, c"_NET_WM_WINDOW_TYPE_POPUP_MENU".as_ptr(), 0);
-            XChangeProperty(display, window, type_atom, XA_ATOM, 32, PROP_MODE_REPLACE, &menu_atom as *const Atom as *const c_uchar, 1);
+            XChangeProperty(
+                display,
+                window,
+                atoms.window_type,
+                XA_ATOM,
+                32,
+                PROP_MODE_REPLACE,
+                &atoms.type_popup_menu as *const Atom as *const c_uchar,
+                1,
+            );
             XSelectInput(
                 display,
                 window,
@@ -451,34 +885,98 @@ impl Shell {
             XMapWindow(display, window);
             XRaiseWindow(display, window);
             let gc = XCreateGC(display, window, 0, std::ptr::null_mut());
+            MenuWindow { window, gc, render, hover: None, x, y, from }
+        }
+    }
+
+    unsafe fn open_menu(&mut self, display: *mut Display, root: Window, atoms: &Atoms, visual: *mut Visual, depth: i32) {
+        if !self.menus.is_empty() {
+            return;
+        }
+        let room = (self.screen_h - self.bar_h) / self.scale;
+        let render = render_menu(self.look, &self.apps, room, None, self.scale);
+        let (w, h) = (render.fb.width, render.fb.height);
+        let x = (self.layout.start.x * self.scale).clamp(0, (self.screen_w - w).max(0));
+        let y = (self.screen_h - self.bar_h - h).max(0);
+        // SAFETY: plain libX11 calls; the grab is released in `close_menus`.
+        unsafe {
+            let menu = self.menu_window(display, root, render, x, y, None, atoms);
             // Grab pointer and keyboard as real menus do: every click reaches
-            // the menu first (owner-events off), so a click outside closes it
-            // and a click on the bar is routed by its root coordinates; Esc
-            // and the arrows reach it too.
+            // the root menu first (owner-events off), so a click outside
+            // closes the stack and a click on the bar is routed by its root
+            // coordinates; Esc and the arrows reach it too.
             let mask = (BUTTON_PRESS_MASK | BUTTON_RELEASE_MASK | POINTER_MOTION_MASK) as c_uint;
-            let grabbed = XGrabPointer(display, window, 0, mask, GRAB_MODE_ASYNC, GRAB_MODE_ASYNC, 0, 0, CURRENT_TIME);
-            let keys = XGrabKeyboard(display, window, 0, GRAB_MODE_ASYNC, GRAB_MODE_ASYNC, CURRENT_TIME);
-            XSetInputFocus(display, window, 2, CURRENT_TIME);
+            let grabbed = XGrabPointer(display, menu.window, 0, mask, GRAB_MODE_ASYNC, GRAB_MODE_ASYNC, 0, 0, CURRENT_TIME);
+            let keys = XGrabKeyboard(display, menu.window, 0, GRAB_MODE_ASYNC, GRAB_MODE_ASYNC, CURRENT_TIME);
+            XSetInputFocus(display, menu.window, 2, CURRENT_TIME);
             if grabbed != 0 || keys != 0 {
                 println!("menu grab refused (pointer {grabbed}, keyboard {keys}); clicks outside may not close it");
             }
-            self.menu = Some(MenuWindow { window, gc, render, hover: None, x, y });
+            self.menus.push(menu);
             self.bar.start_pressed = true;
             self.paint_bar(display, visual, depth);
-            self.paint_menu(display, visual, depth);
+            self.paint_menus(display, visual, depth);
             XSync(display, 0);
         }
-        println!("Start menu opened ({})", self.look.title());
+        println!("Start menu opened ({}, {} real programs)", self.look.title(), self.apps.len());
     }
 
-    unsafe fn close_menu(&mut self, display: *mut Display, visual: *mut Visual, depth: i32, why: &str) {
-        let Some(menu) = self.menu.take() else { return };
-        // SAFETY: the menu window is live until destroyed here; the grabs are
-        // released before it goes.
+    /// Opens the Programs cascade from root entry `entry`.
+    unsafe fn open_cascade(&mut self, display: *mut Display, root: Window, atoms: &Atoms, visual: *mut Visual, depth: i32, entry: usize) {
+        if self.menus.len() != 1 {
+            return;
+        }
+        let parent = &self.menus[0];
+        let parent_rect = Rect::new(parent.x, parent.y, parent.render.fb.width, parent.render.fb.height);
+        let r = parent.render.layout.rects[entry];
+        let entry_rect = Rect::new(parent.x + r.x * self.scale, parent.y + r.y * self.scale, r.w * self.scale, r.h * self.scale);
+        let (render, x, y) = render_cascade(
+            self.look,
+            &self.apps,
+            Rect::new(0, 0, self.screen_w, self.screen_h),
+            parent_rect,
+            entry_rect,
+            None,
+            self.scale,
+        );
+        // SAFETY: as `open_menu`; the grab stays on the root menu.
+        unsafe {
+            let cascade = self.menu_window(display, root, render, x, y, Some(entry), atoms);
+            self.menus[0].hover = Some(entry);
+            self.menus.push(cascade);
+            self.paint_menus(display, visual, depth);
+            XSync(display, 0);
+        }
+        println!("Programs cascade opened ({} programs)", self.apps.len());
+    }
+
+    unsafe fn close_cascade(&mut self, display: *mut Display, visual: *mut Visual, depth: i32, why: &str) {
+        if self.menus.len() < 2 {
+            return;
+        }
+        let cascade = self.menus.pop().unwrap();
+        // SAFETY: the cascade window is live until destroyed here.
+        unsafe {
+            XDestroyWindow(display, cascade.window);
+            XFlush(display);
+        }
+        // SAFETY: as `paint_menus`.
+        unsafe { self.paint_menus(display, visual, depth) };
+        println!("Programs cascade closed ({why})");
+    }
+
+    unsafe fn close_menus(&mut self, display: *mut Display, visual: *mut Visual, depth: i32, why: &str) {
+        if self.menus.is_empty() {
+            return;
+        }
+        // SAFETY: the menu windows are live until destroyed here; the grabs
+        // are released before they go.
         unsafe {
             XUngrabPointer(display, CURRENT_TIME);
             XUngrabKeyboard(display, CURRENT_TIME);
-            XDestroyWindow(display, menu.window);
+            for menu in self.menus.drain(..) {
+                XDestroyWindow(display, menu.window);
+            }
             XFlush(display);
         }
         self.bar.start_pressed = false;
@@ -487,59 +985,105 @@ impl Shell {
         println!("Start menu closed ({why})");
     }
 
-    /// Chooses menu entry `i`: logged, menu closed, nothing launched yet.
-    unsafe fn choose(&mut self, display: *mut Display, visual: *mut Visual, depth: i32, i: usize) {
-        let Some(menu) = &self.menu else { return };
+    /// Chooses entry `i` of the menu at stack depth `at`.
+    unsafe fn choose(&mut self, display: *mut Display, root: Window, atoms: &Atoms, visual: *mut Visual, depth: i32, at: usize, i: usize) {
+        let Some(menu) = self.menus.get(at) else { return };
         let Some(entry) = menu.render.menu.entries.get(i) else { return };
         if !entry.choosable() {
             println!("menu entry {:?} is grayed out; nothing happens", clean_label(&entry.label));
             return;
         }
         let label = clean_label(&entry.label);
-        let submenu = entry.kind == bevel_core::paint::EntryKind::Submenu;
-        // SAFETY: as `close_menu`.
-        unsafe { self.close_menu(display, visual, depth, "entry chosen") };
-        if submenu {
-            println!("menu choice: {label:?} (submenu; cascades are not in the prototype yet)");
-        } else {
-            println!("menu choice: {label:?} (logged only; nothing is launched yet)");
+        match menu.render.actions.get(i).cloned().unwrap_or(MenuAction::None) {
+            MenuAction::Programs => {
+                // SAFETY: as `open_cascade`/`close_cascade`.
+                unsafe {
+                    if self.menus.len() > 1 {
+                        self.close_cascade(display, visual, depth, "Programs clicked again");
+                    } else {
+                        self.open_cascade(display, root, atoms, visual, depth, i);
+                    }
+                }
+            }
+            MenuAction::Launch(app_at) => {
+                let app = self.apps.get(app_at).cloned();
+                // SAFETY: as `close_menus`.
+                unsafe { self.close_menus(display, visual, depth, "program chosen") };
+                if let Some(app) = app {
+                    self.launch(&app);
+                }
+            }
+            MenuAction::Fixed(name) => {
+                // SAFETY: as `close_menus`.
+                unsafe { self.close_menus(display, visual, depth, "entry chosen") };
+                println!("menu choice: {name:?} (fixed entry; its Linux meaning is a later step, logged only)");
+            }
+            MenuAction::None => println!("menu choice: {label:?} (nothing behind it)"),
         }
     }
 
-    /// A left-button press on the bar at screen point (x_root, y_root).
-    unsafe fn bar_press(&mut self, display: *mut Display, root: Window, visual: *mut Visual, depth: i32, x: i32, y: i32) {
+    /// Launches a real program, detached; the log names it and its pid, and
+    /// a failure is a log line, never a crash.
+    fn launch(&mut self, app: &DesktopApp) {
+        match apps::launch(app) {
+            Ok(child) => {
+                println!("launched {:?} (pid {}, Exec {:?}{})", app.name, child.id(), app.exec, if app.terminal { ", in a terminal" } else { "" });
+                self.last_launch = Some((app.name.clone(), child.id()));
+                // The child is detached in its own session; dropping the
+                // handle does not kill it, and the bar never waits on it.
+                drop(child);
+            }
+            Err(e) => println!("launch failed: {e}"),
+        }
+    }
+
+    /// A left-button press on the bar at bar-local point (x, y) in screen
+    /// pixels (the caller converts from root coordinates when needed).
+    unsafe fn bar_press(&mut self, display: *mut Display, root: Window, atoms: &Atoms, visual: *mut Visual, depth: i32, x: i32, y: i32) {
         let hit = hit_bar(&self.layout, x / self.scale, y / self.scale);
-        if self.menu.is_some() {
-            // SAFETY: as `close_menu`/`open_menu`.
+        if !self.menus.is_empty() {
+            // SAFETY: as `close_menus`/`open_menu`.
             unsafe {
                 if hit == BarHit::Start {
-                    self.close_menu(display, visual, depth, "Start clicked again");
+                    self.close_menus(display, visual, depth, "Start clicked again");
                     return;
                 }
-                self.close_menu(display, visual, depth, "clicked on the bar");
+                self.close_menus(display, visual, depth, "clicked on the bar");
             }
         }
         match hit {
             BarHit::Start => {
                 // SAFETY: as `open_menu`.
-                unsafe { self.open_menu(display, root, visual, depth) };
+                unsafe { self.open_menu(display, root, atoms, visual, depth) };
             }
             BarHit::Task(i) => {
-                let was_active = self.bar.tasks.get(i).is_some_and(|t| t.state == TaskState::Active);
-                for task in &mut self.bar.tasks {
-                    task.state = TaskState::Normal;
+                if let Some(win) = self.windows.get(i).cloned() {
+                    // SAFETY: plain EWMH client message / iconify on the live display.
+                    unsafe {
+                        if win.active {
+                            println!("task {:?} iconified (it was active)", win.title);
+                            XIconifyWindow(display, win.window, XDefaultScreen(display));
+                            XFlush(display);
+                        } else {
+                            println!("task {:?} activated", win.title);
+                            // _NET_ACTIVE_WINDOW: source 1 (application), no
+                            // timestamp, no currently-active window named.
+                            send_root_message(display, root, win.window, atoms.active_window, [1, 0, 0]);
+                            XRaiseWindow(display, win.window);
+                            XFlush(display);
+                        }
+                    }
                 }
-                if let Some(task) = self.bar.tasks.get_mut(i) {
-                    task.state = if was_active { TaskState::Normal } else { TaskState::Active };
-                    println!("task {:?} {}", task.title, if was_active { "minimized (demo state)" } else { "activated (demo state)" });
-                }
-                // SAFETY: as `paint_bar`.
-                unsafe { self.paint_bar(display, visual, depth) };
             }
-            BarHit::Pinned(i) => println!("pinned program {} clicked (not running; logged only)", i + 1),
+            BarHit::Pinned(i) => {
+                if let Some(app) = self.apps.get(i).cloned() {
+                    println!("pinned program {:?} clicked; launching", app.name);
+                    self.launch(&app);
+                }
+            }
             BarHit::Tray(i) => {
                 let name = demo::tray_names(self.look).get(i).copied().unwrap_or("tray icon");
-                println!("tray icon {name:?} clicked (logged only)");
+                println!("tray icon {name:?} clicked (demo tray; StatusNotifier is the next step)");
             }
             BarHit::TrayArrow => {
                 self.bar.tray_box_open = !self.bar.tray_box_open;
@@ -554,20 +1098,238 @@ impl Shell {
     }
 }
 
-/// One scripted `--selftest` step, driven by XTest so it travels the real event
-/// path (grabs included).
+/// The selftest's minimal EWMH window manager (Xvfb has none): it keeps
+/// `_NET_CLIENT_LIST` and `_NET_ACTIVE_WINDOW` on the root, honors activation
+/// and iconify client messages, and tracks mapping. Only `--selftest` runs
+/// it; on a real desktop the window manager does this job.
+struct WmStub {
+    clients: Vec<Window>,
+}
+
+impl WmStub {
+    unsafe fn publish(&self, display: *mut Display, root: Window, atoms: &Atoms) {
+        // SAFETY: plain property writes on the live display.
+        unsafe { set_longs(display, root, atoms.client_list, XA_ATOM, &self.clients) };
+    }
+
+    unsafe fn set_active(&self, display: *mut Display, root: Window, atoms: &Atoms, window: Window) {
+        // SAFETY: as `publish`.
+        unsafe { set_longs(display, root, atoms.active_window, XA_ATOM, &[window]) };
+    }
+
+    unsafe fn activate(&mut self, display: *mut Display, root: Window, atoms: &Atoms, window: Window) {
+        // SAFETY: plain libX11 calls on the live display.
+        unsafe {
+            XDeleteProperty(display, window, atoms.wm_state);
+            XMapWindow(display, window);
+            XRaiseWindow(display, window);
+            XSetInputFocus(display, window, 2, CURRENT_TIME);
+            self.set_active(display, root, atoms, window);
+            XFlush(display);
+        }
+        println!("wm-stub: activated window {window:#x}");
+    }
+
+    /// Handles one root-child event; returns true when it was the stub's.
+    unsafe fn handle(&mut self, display: *mut Display, root: Window, atoms: &Atoms, own: &[Window], event: &Event) -> bool {
+        // SAFETY: plain libX11 calls on the live display; windows that died
+        // answer with counted X errors.
+        unsafe {
+            match event.kind {
+                MAP_NOTIFY => {
+                    let window = event.window2;
+                    if window == 0 || own.contains(&window) {
+                        return true;
+                    }
+                    let mut attrs: XWindowAttributes = std::mem::zeroed();
+                    if XGetWindowAttributes(display, window, &mut attrs) == 0 || attrs.override_redirect != 0 {
+                        return true; // menus and other override-redirect windows are not clients
+                    }
+                    let is_new = !self.clients.contains(&window);
+                    let was_hidden = get_longs(display, window, atoms.wm_state).contains(&atoms.state_hidden);
+                    if is_new {
+                        self.clients.push(window);
+                        self.publish(display, root, atoms);
+                        println!("wm-stub: client {window:#x} mapped; list is now {} window(s)", self.clients.len());
+                    }
+                    // A re-map of a window already standing (activation maps
+                    // it again) is not a new arrival to focus.
+                    if is_new || was_hidden {
+                        self.activate(display, root, atoms, window);
+                    }
+                    true
+                }
+                UNMAP_NOTIFY => {
+                    let window = event.window2;
+                    // An iconified window unmaps but stays a client; one that
+                    // unmaps for any other reason leaves the list.
+                    let hidden = get_longs(display, window, atoms.wm_state).contains(&atoms.state_hidden);
+                    if !hidden && self.clients.contains(&window) {
+                        self.clients.retain(|&w| w != window);
+                        self.publish(display, root, atoms);
+                        if get_longs(display, root, atoms.active_window).first() == Some(&window) {
+                            self.set_active(display, root, atoms, 0);
+                        }
+                        println!("wm-stub: client {window:#x} unmapped and left the list");
+                    }
+                    true
+                }
+                DESTROY_NOTIFY => {
+                    let window = event.window2;
+                    if self.clients.contains(&window) {
+                        self.clients.retain(|&w| w != window);
+                        self.publish(display, root, atoms);
+                        if get_longs(display, root, atoms.active_window).first() == Some(&window) {
+                            self.set_active(display, root, atoms, 0);
+                        }
+                        println!("wm-stub: client {window:#x} destroyed");
+                    }
+                    true
+                }
+                CLIENT_MESSAGE if event.atom == atoms.active_window => {
+                    let window = event.window;
+                    if self.clients.contains(&window) {
+                        self.activate(display, root, atoms, window);
+                    }
+                    true
+                }
+                CLIENT_MESSAGE if event.atom == atoms.wm_change_state && event.data[0] == 3 => {
+                    // WM_CHANGE_STATE with IconicState: XIconifyWindow's ask.
+                    let window = event.window;
+                    if self.clients.contains(&window) {
+                        set_longs(display, window, atoms.wm_state, XA_ATOM, &[atoms.state_hidden]);
+                        XUnmapWindow(display, window);
+                        if get_longs(display, root, atoms.active_window).first() == Some(&window) {
+                            self.set_active(display, root, atoms, 0);
+                        }
+                        XFlush(display);
+                        println!("wm-stub: client {window:#x} iconified");
+                    }
+                    true
+                }
+                _ => false,
+            }
+        }
+    }
+}
+
+/// `--test-window <title>`: a plain X11 window with a title and an icon, the
+/// program the selftest launches from the menu (so the proof needs no xterm
+/// or xclock on the machine). It stays until killed or told to close.
+pub fn test_window(title: &str) -> Result<(), String> {
+    // SAFETY: plain libX11 calls on the display opened here; the window is
+    // destroyed before the display closes.
+    unsafe {
+        XSetErrorHandler(Some(count_error));
+        let display = XOpenDisplay(std::ptr::null());
+        if display.is_null() {
+            return Err("cannot open the X display (is $DISPLAY set? try xvfb-run)".into());
+        }
+        let root = XDefaultRootWindow(display);
+        let atoms = Atoms::intern(display);
+        let window = XCreateSimpleWindow(display, root, 120, 90, 420, 300, 1, 0x000000, 0xFFF4E0);
+        XStoreName(display, window, CString::new(title).unwrap().as_ptr());
+        XChangeProperty(
+            display,
+            window,
+            atoms.wm_name,
+            atoms.utf8_string,
+            8,
+            PROP_MODE_REPLACE,
+            title.as_ptr(),
+            title.len() as c_int,
+        );
+        let class = b"bevel-test-window\0Bevel Test Window\0";
+        XChangeProperty(display, window, XA_WM_CLASS, XA_STRING, 8, PROP_MODE_REPLACE, class.as_ptr(), class.len() as c_int);
+        set_longs(display, window, atoms.window_type, XA_ATOM, &[atoms.type_normal]);
+        set_longs(display, window, atoms.wm_protocols, XA_ATOM, &[atoms.wm_delete_window]);
+        // _NET_WM_ICON: a 32x32 and a 16x16 picture, an aqua field with a
+        // purple bevel square, so the bar's task icon is visibly the
+        // window's own and not the generic fallback.
+        let mut icon_data: Vec<u64> = Vec::new();
+        for size in [32u64, 16] {
+            icon_data.push(size);
+            icon_data.push(size);
+            for y in 0..size {
+                for x in 0..size {
+                    let border = x < 2 || y < 2 || x >= size - 2 || y >= size - 2;
+                    let inner = x >= size / 4 && x < 3 * size / 4 && y >= size / 4 && y < 3 * size / 4;
+                    icon_data.push(if border {
+                        0xFF40_20A0
+                    } else if inner {
+                        0xFF80_40D0
+                    } else {
+                        0xFF40_C8D8
+                    });
+                }
+            }
+        }
+        set_longs(display, window, atoms.wm_icon, XA_ATOM, &icon_data);
+        XSelectInput(display, window, EXPOSURE_MASK | STRUCTURE_NOTIFY_MASK);
+        XMapWindow(display, window);
+        let gc = XCreateGC(display, window, 0, std::ptr::null_mut());
+        XSync(display, 0);
+        println!("test window {title:?} mapped (window {window:#x}, pid {})", std::process::id());
+        let deadline = Instant::now() + Duration::from_secs(180);
+        loop {
+            while XPending(display) > 0 {
+                let mut raw = [0u8; 192];
+                XNextEvent(display, &mut raw);
+                let event = parse_event(&raw);
+                if event.kind == EXPOSE {
+                    XSetForeground(display, gc, 0xFFF4E0);
+                    XFillRectangle(display, window, gc, 0, 0, 420, 300);
+                    XSetForeground(display, gc, 0x8040D0);
+                    XFillRectangle(display, window, gc, 60, 60, 300, 180);
+                    XSetForeground(display, gc, 0x40C8D8);
+                    XFillRectangle(display, window, gc, 90, 90, 240, 120);
+                    XFlush(display);
+                }
+                if event.kind == CLIENT_MESSAGE && event.data[0] as Atom == atoms.wm_delete_window {
+                    XDestroyWindow(display, window);
+                    XCloseDisplay(display);
+                    return Ok(());
+                }
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        XDestroyWindow(display, window);
+        XCloseDisplay(display);
+        Ok(())
+    }
+}
+
+/// One scripted `--selftest` step, driven by XTest so it travels the real
+/// event path (grabs included).
 enum Step {
     ClickStart,
     Screenshot(&'static str),
-    HoverMenuItem,
-    Key(c_ulong, &'static str),
-    ClickMenuItem,
-    ClickTask,
+    /// Hover the root menu's Programs / All Programs entry (opens cascade).
+    HoverPrograms,
+    AssertCascade(bool, &'static str),
+    /// Click the test program in the cascade (launches it for real).
+    ClickCascadeTestApp,
     AssertMenu(bool, &'static str),
+    /// The launched window stands on the bar and its process is alive.
+    AssertTaskPresent,
+    /// Click the launched window's task button.
+    ClickTask,
+    AssertActive(bool, &'static str),
+    Key(c_ulong, &'static str),
     Finish,
 }
 
-pub fn run(look: Look, scale: i32, seconds: u64, screenshot: Option<&Path>, selftest: Option<&Path>) -> Result<(), String> {
+pub fn run(
+    look: Look,
+    scale: i32,
+    seconds: u64,
+    screenshot: Option<&Path>,
+    selftest: Option<&Path>,
+    apps: Vec<DesktopApp>,
+) -> Result<(), String> {
     // SAFETY: every call below is a plain libX11/XTest call on the display opened
     // here; pointers handed over are to live locals/buffers for the call's
     // duration, and windows are destroyed before the display closes.
@@ -584,6 +1346,7 @@ pub fn run(look: Look, scale: i32, seconds: u64, screenshot: Option<&Path>, self
         }
         let root = XDefaultRootWindow(display);
         let screen = XDefaultScreen(display);
+        let atoms = Atoms::intern(display);
         let mut attrs: XWindowAttributes = std::mem::zeroed();
         if XGetWindowAttributes(display, root, &mut attrs) == 0 {
             XCloseDisplay(display);
@@ -591,18 +1354,36 @@ pub fn run(look: Look, scale: i32, seconds: u64, screenshot: Option<&Path>, self
         }
         let (screen_w, screen_h, depth, visual) = (attrs.width, attrs.height, attrs.depth, attrs.visual);
 
-        let bar = demo::bar(look);
-        let (fb, layout) = render_bar_state(look, screen_w / scale, scale, &bar);
+        // The bar's first painting already carries the real window list.
+        let mut shell = Shell {
+            look,
+            scale,
+            screen_w,
+            screen_h,
+            bar_window: 0,
+            bar_gc: std::ptr::null_mut(),
+            bar_h: 0,
+            bar: demo::bar(look),
+            layout: render_bar_state(look, screen_w / scale, scale, &demo::bar(look)).1,
+            menus: Vec::new(),
+            apps,
+            windows: Vec::new(),
+            last_launch: None,
+        };
+        shell.windows = read_windows(display, root, &atoms, &[]);
+        shell.rebuild_bar();
+        let (fb, layout) = render_bar_state(look, screen_w / scale, scale, &shell.bar);
+        shell.layout = layout;
         let (bar_w, bar_h) = (fb.width.min(screen_w), fb.height);
+        shell.bar_h = bar_h;
         let window = XCreateSimpleWindow(display, root, 0, screen_h - bar_h, bar_w as c_uint, bar_h as c_uint, 0, 0, 0);
+        shell.bar_window = window;
         let title = CString::new(format!("Bevel Frutivia ({})", look.title())).unwrap();
         XStoreName(display, window, title.as_ptr());
         // _NET_WM_WINDOW_TYPE_DOCK: a panel, not a normal window, to any window
         // manager that asks. (Reserving the strip with _NET_WM_STRUT_PARTIAL is a
         // next step; under Xvfb there is no window manager to honor either.)
-        let type_atom = XInternAtom(display, c"_NET_WM_WINDOW_TYPE".as_ptr(), 0);
-        let dock_atom = XInternAtom(display, c"_NET_WM_WINDOW_TYPE_DOCK".as_ptr(), 0);
-        XChangeProperty(display, window, type_atom, XA_ATOM, 32, PROP_MODE_REPLACE, &dock_atom as *const Atom as *const c_uchar, 1);
+        XChangeProperty(display, window, atoms.window_type, XA_ATOM, 32, PROP_MODE_REPLACE, &atoms.type_dock as *const Atom as *const c_uchar, 1);
         XSelectInput(
             display,
             window,
@@ -615,18 +1396,31 @@ pub fn run(look: Look, scale: i32, seconds: u64, screenshot: Option<&Path>, self
                 | LEAVE_WINDOW_MASK
                 | ENTER_WINDOW_MASK,
         );
+        // Watch the root for the window list changing under us. In selftest
+        // mode also watch its children, to play the window manager (Xvfb has
+        // none); on a real desktop SubstructureNotify is not selected.
+        let root_mask = PROPERTY_CHANGE_MASK | if selftest.is_some() { SUBSTRUCTURE_NOTIFY_MASK } else { 0 };
+        XSelectInput(display, root, root_mask);
+        let mut wm_stub = selftest.map(|_| WmStub { clients: Vec::new() });
+        if let Some(stub) = &wm_stub {
+            stub.publish(display, root, &atoms);
+            stub.set_active(display, root, &atoms, 0);
+        }
         XMapWindow(display, window);
         let gc = XCreateGC(display, window, 0, std::ptr::null_mut());
+        shell.bar_gc = gc;
         present(display, window, gc, visual, depth, &fb);
         XSync(display, 0);
         println!(
-            "{} bar on X11: {}x{} dock at the bottom of a {}x{} screen (depth {}); click Start, or press Super",
+            "{} bar on X11: {}x{} dock at the bottom of a {}x{} screen (depth {}), {} real programs, {} window(s) on the bar; click Start, or press Super",
             look.title(),
             bar_w,
             bar_h,
             screen_w,
             screen_h,
-            depth
+            depth,
+            shell.apps.len(),
+            shell.windows.len()
         );
 
         // Super opens the menu from anywhere, grabbed on the root window. A
@@ -646,21 +1440,9 @@ pub fn run(look: Look, scale: i32, seconds: u64, screenshot: Option<&Path>, self
             println!("Super key grabbed on the root window");
         }
 
-        let mut shell = Shell {
-            look,
-            scale,
-            screen_w,
-            screen_h,
-            bar_window: window,
-            bar_gc: gc,
-            bar_h,
-            bar,
-            layout,
-            menu: None,
-        };
-
         if let Some(path) = screenshot {
             std::thread::sleep(Duration::from_millis(300));
+            shell.refresh_windows(display, root, &atoms, visual, depth);
             shell.paint_bar(display, visual, depth);
             XSync(display, 0);
             let shot = screenshot_root(display, root, screen_w, screen_h)?;
@@ -668,27 +1450,35 @@ pub fn run(look: Look, scale: i32, seconds: u64, screenshot: Option<&Path>, self
             println!("screenshot {}x{} -> {}", shot.width, shot.height, path.display());
         }
 
-        // The selftest script: click Start, look, hover an entry, look, Esc,
-        // look, Super, look, choose an entry, look, click a task, look.
+        // The selftest script: open the menu, hover Programs (cascade),
+        // launch the test program from the cascade, prove its window stands
+        // on the bar, minimize it from its task button, bring it back,
+        // reopen with Super, close with Esc. Screenshots at each step.
         let steps: Vec<(u64, Step)> = if selftest.is_some() {
             vec![
                 (500, Step::ClickStart),
                 (1000, Step::AssertMenu(true, "menu opened by clicking Start")),
                 (1100, Step::Screenshot("menu-open")),
-                (1600, Step::HoverMenuItem),
-                (2100, Step::Screenshot("menu-hover")),
-                (2600, Step::Key(KEYSYM_ESCAPE, "Esc")),
-                (3100, Step::AssertMenu(false, "menu closed by Esc")),
-                (3200, Step::Screenshot("menu-closed")),
-                (3700, Step::Key(KEYSYM_SUPER_L, "Super")),
-                (4200, Step::AssertMenu(true, "menu opened by Super")),
-                (4300, Step::Screenshot("menu-super")),
-                (4800, Step::ClickMenuItem),
-                (5300, Step::AssertMenu(false, "menu closed by choosing an entry")),
-                (5400, Step::Screenshot("after-choice")),
-                (5900, Step::ClickTask),
-                (6400, Step::Screenshot("after-task")),
-                (6900, Step::Finish),
+                (1600, Step::HoverPrograms),
+                (2200, Step::AssertCascade(true, "Programs cascade opened by hover")),
+                (2300, Step::Screenshot("cascade-open")),
+                (2800, Step::ClickCascadeTestApp),
+                (3400, Step::AssertMenu(false, "menu closed by launching a program")),
+                (4000, Step::AssertTaskPresent),
+                (4100, Step::Screenshot("launched-window")),
+                (4600, Step::ClickTask),
+                (5200, Step::AssertActive(false, "window minimized from its task button")),
+                (5300, Step::Screenshot("window-minimized")),
+                (5800, Step::ClickTask),
+                (6400, Step::AssertActive(true, "window activated from its task button")),
+                (6500, Step::Screenshot("window-active")),
+                (7000, Step::Key(KEYSYM_SUPER_L, "Super")),
+                (7500, Step::AssertMenu(true, "menu opened by Super")),
+                (7600, Step::Screenshot("menu-super")),
+                (8100, Step::Key(KEYSYM_ESCAPE, "Esc")),
+                (8600, Step::AssertMenu(false, "menu closed by Esc")),
+                (8700, Step::Screenshot("menu-closed")),
+                (9200, Step::Finish),
             ]
         } else {
             Vec::new()
@@ -696,6 +1486,7 @@ pub fn run(look: Look, scale: i32, seconds: u64, screenshot: Option<&Path>, self
         let started = Instant::now();
         let mut next_step = 0usize;
         let mut failures: Vec<String> = Vec::new();
+        let mut last_poll = Instant::now();
 
         let deadline = (seconds > 0).then(|| Instant::now() + Duration::from_secs(seconds));
         'events: loop {
@@ -703,7 +1494,7 @@ pub fn run(look: Look, scale: i32, seconds: u64, screenshot: Option<&Path>, self
             while next_step < steps.len() && started.elapsed() >= Duration::from_millis(steps[next_step].0) {
                 let step = &steps[next_step].1;
                 next_step += 1;
-                let centre = |r: bevel_core::fb::Rect, shell: &Shell| {
+                let centre = |r: Rect, shell: &Shell| {
                     ((r.x + r.w / 2) * shell.scale, shell.screen_h - shell.bar_h + (r.y + r.h / 2) * shell.scale)
                 };
                 let click_at = |display: *mut Display, x: i32, y: i32| {
@@ -718,39 +1509,82 @@ pub fn run(look: Look, scale: i32, seconds: u64, screenshot: Option<&Path>, self
                         println!("selftest: clicking Start at ({x}, {y})");
                         click_at(display, x, y);
                     }
-                    Step::HoverMenuItem | Step::ClickMenuItem => {
-                        if let Some(menu) = &shell.menu {
-                            // The entry a person would aim at: Programs where the
-                            // menu has it, else the first selectable entry (Run...
-                            // on the classic looks is chosen on the second visit).
-                            let entries = &menu.render.menu.entries;
-                            let hover_target = entries
-                                .iter()
-                                .position(|e| clean_label(&e.label).contains("Programs"))
-                                .or_else(|| step_hover(&menu.render.menu, menu.render.style, None, 1));
-                            let choose_target = entries
-                                .iter()
-                                .position(|e| clean_label(&e.label).starts_with("Run"))
-                                .or_else(|| step_hover(&menu.render.menu, menu.render.style, None, 1));
-                            let target = if matches!(step, Step::HoverMenuItem) { hover_target } else { choose_target };
-                            if let Some(i) = target {
-                                let r = menu.render.layout.rects[i];
-                                let (x, y) = (menu.x + (r.x + r.w / 2) * scale, menu.y + (r.y + r.h / 2) * scale);
-                                println!(
-                                    "selftest: {} menu entry {:?} at ({x}, {y})",
-                                    if matches!(step, Step::HoverMenuItem) { "hovering" } else { "clicking" },
-                                    clean_label(&entries[i].label)
-                                );
-                                if matches!(step, Step::HoverMenuItem) {
-                                    (xtest.as_ref().unwrap().motion)(display, screen, x, y, 0);
-                                    XFlush(display);
-                                } else {
-                                    click_at(display, x, y);
-                                }
+                    Step::HoverPrograms => {
+                        if let Some(root_menu) = shell.menus.first() {
+                            if let Some(i) = root_menu.render.actions.iter().position(|a| *a == MenuAction::Programs) {
+                                let r = root_menu.render.layout.rects[i];
+                                let (x, y) = (root_menu.x + (r.x + r.w / 2) * scale, root_menu.y + (r.y + r.h / 2) * scale);
+                                println!("selftest: hovering Programs at ({x}, {y})");
+                                (xtest.as_ref().unwrap().motion)(display, screen, x, y, 0);
+                                XFlush(display);
+                            } else {
+                                failures.push("root menu has no Programs entry".into());
+                                println!("SELFTEST FAIL: root menu has no Programs entry");
                             }
                         } else {
-                            failures.push("menu was not open for the hover/choose step".into());
-                            println!("SELFTEST FAIL: menu was not open for the hover/choose step");
+                            failures.push("menu was not open for the hover step".into());
+                            println!("SELFTEST FAIL: menu was not open for the hover step");
+                        }
+                    }
+                    Step::ClickCascadeTestApp => {
+                        if let Some(cascade) = shell.menus.get(1) {
+                            let target = cascade
+                                .render
+                                .menu
+                                .entries
+                                .iter()
+                                .position(|e| clean_label(&e.label) == "Bevel Test Window");
+                            if let Some(i) = target {
+                                let r = cascade.render.layout.rects[i];
+                                let (x, y) = (cascade.x + (r.x + r.w / 2) * scale, cascade.y + (r.y + r.h / 2) * scale);
+                                println!("selftest: clicking \"Bevel Test Window\" in the cascade at ({x}, {y})");
+                                click_at(display, x, y);
+                            } else {
+                                failures.push("cascade has no Bevel Test Window entry".into());
+                                println!("SELFTEST FAIL: cascade has no Bevel Test Window entry");
+                            }
+                        } else {
+                            failures.push("cascade was not open for the launch step".into());
+                            println!("SELFTEST FAIL: cascade was not open for the launch step");
+                        }
+                    }
+                    Step::AssertTaskPresent => {
+                        shell.refresh_windows(display, root, &atoms, visual, depth);
+                        let present = shell.windows.iter().any(|w| w.title == "Bevel Test Window");
+                        let alive = shell
+                            .last_launch
+                            .as_ref()
+                            .is_some_and(|(name, pid)| name == "Bevel Test Window" && kill(*pid as i32, 0) == 0);
+                        if present && alive {
+                            println!("SELFTEST PASS: launched window stands on the bar and its process is alive");
+                        } else {
+                            failures.push(format!("launched window on the bar: present={present}, process alive={alive}"));
+                            println!("SELFTEST FAIL: launched window on the bar: present={present}, process alive={alive}");
+                        }
+                    }
+                    Step::ClickTask => {
+                        shell.refresh_windows(display, root, &atoms, visual, depth);
+                        let at = shell.windows.iter().position(|w| w.title == "Bevel Test Window");
+                        match at.and_then(|i| shell.layout.tasks.get(i.wrapping_sub(shell.layout.first_task)).copied().map(|r| (i, r))) {
+                            Some((i, r)) => {
+                                let (x, y) = centre(r, &shell);
+                                println!("selftest: clicking task {i} (\"Bevel Test Window\") at ({x}, {y})");
+                                click_at(display, x, y);
+                            }
+                            None => {
+                                failures.push("no task button for the launched window".into());
+                                println!("SELFTEST FAIL: no task button for the launched window");
+                            }
+                        }
+                    }
+                    Step::AssertActive(want, what) => {
+                        shell.refresh_windows(display, root, &atoms, visual, depth);
+                        let active = shell.windows.iter().any(|w| w.title == "Bevel Test Window" && w.active && !w.hidden);
+                        if active == *want {
+                            println!("SELFTEST PASS: {what}");
+                        } else {
+                            failures.push((*what).to_string());
+                            println!("SELFTEST FAIL: {what} (active={active})");
                         }
                     }
                     Step::Key(keysym, name) => {
@@ -760,17 +1594,11 @@ pub fn run(look: Look, scale: i32, seconds: u64, screenshot: Option<&Path>, self
                         (xtest.as_ref().unwrap().key)(display, keycode as c_uint, 0, 0);
                         XFlush(display);
                     }
-                    Step::ClickTask => {
-                        if let Some(&r) = shell.layout.tasks.first() {
-                            let (x, y) = centre(r, &shell);
-                            println!("selftest: clicking the first task button at ({x}, {y})");
-                            click_at(display, x, y);
-                        }
-                    }
                     Step::Screenshot(name) => {
                         if let Some(folder) = selftest {
+                            shell.refresh_windows(display, root, &atoms, visual, depth);
                             shell.paint_bar(display, visual, depth);
-                            shell.paint_menu(display, visual, depth);
+                            shell.paint_menus(display, visual, depth);
                             XSync(display, 0);
                             let path: PathBuf = folder.join(format!("selftest-{}-{name}.png", look.slug));
                             match screenshot_root(display, root, screen_w, screen_h).and_then(|shot| write_png(&shot, &path)) {
@@ -783,7 +1611,15 @@ pub fn run(look: Look, scale: i32, seconds: u64, screenshot: Option<&Path>, self
                         }
                     }
                     Step::AssertMenu(open, what) => {
-                        if shell.menu.is_some() == *open {
+                        if (!shell.menus.is_empty()) == *open {
+                            println!("SELFTEST PASS: {what}");
+                        } else {
+                            failures.push((*what).to_string());
+                            println!("SELFTEST FAIL: {what}");
+                        }
+                    }
+                    Step::AssertCascade(open, what) => {
+                        if (shell.menus.len() > 1) == *open {
                             println!("SELFTEST PASS: {what}");
                         } else {
                             failures.push((*what).to_string());
@@ -798,37 +1634,86 @@ pub fn run(look: Look, scale: i32, seconds: u64, screenshot: Option<&Path>, self
                 let mut raw = [0u8; 192];
                 XNextEvent(display, &mut raw);
                 let event = parse_event(&raw);
+                // The selftest's window-manager stub sees root-child events
+                // first (it maintains the properties the bar then reads).
+                if let Some(stub) = &mut wm_stub {
+                    let own: Vec<Window> =
+                        std::iter::once(shell.bar_window).chain(shell.menus.iter().map(|m| m.window)).collect();
+                    if stub.handle(display, root, &atoms, &own, &event) {
+                        shell.refresh_windows(display, root, &atoms, visual, depth);
+                        continue;
+                    }
+                }
+                if event.kind == PROPERTY_NOTIFY && event.window == root {
+                    if event.atom == atoms.client_list || event.atom == atoms.active_window {
+                        shell.refresh_windows(display, root, &atoms, visual, depth);
+                    }
+                    continue;
+                }
                 let on_bar = event.window == shell.bar_window;
-                let on_menu = shell.menu.as_ref().is_some_and(|m| m.window == event.window);
+                let menu_at = shell.menus.iter().position(|m| m.window == event.window);
                 match event.kind {
                     EXPOSE => {
                         if on_bar {
                             shell.paint_bar(display, visual, depth);
-                        } else if on_menu {
-                            shell.paint_menu(display, visual, depth);
+                        } else if menu_at.is_some() {
+                            shell.paint_menus(display, visual, depth);
                         }
                     }
-                    MOTION_NOTIFY if on_bar => {
-                        // Hover glow is the XP/Vista/7 styles' own; the classic
-                        // looks stay still under the pointer, as the originals did.
-                        if look.style != BarStyle::Classic {
+                    MOTION_NOTIFY => {
+                        if !shell.menus.is_empty() {
+                            // The grab reports motion to the root menu with
+                            // root coordinates; route by where the pointer
+                            // stands: cascade first, then the root menu.
+                            let (x, y) = (event.x_root, event.y_root);
+                            let mut changed = false;
+                            if shell.menus.len() > 1 && shell.menus[1].contains(x, y) {
+                                let hover = shell.menus[1].hit(x, y, scale);
+                                if shell.menus[1].hover != hover {
+                                    shell.menus[1].hover = hover;
+                                    if let Some(i) = hover {
+                                        println!("cascade hover: {:?}", clean_label(&shell.menus[1].render.menu.entries[i].label));
+                                    }
+                                    changed = true;
+                                }
+                            } else if shell.menus[0].contains(x, y) {
+                                let hover = shell.menus[0].hit(x, y, scale);
+                                if shell.menus[0].hover != hover {
+                                    shell.menus[0].hover = hover;
+                                    if let Some(i) = hover {
+                                        println!("menu hover: {:?}", clean_label(&shell.menus[0].render.menu.entries[i].label));
+                                    }
+                                    changed = true;
+                                    // Hovering Programs opens its cascade;
+                                    // hovering anything else closes it, as
+                                    // the originals did.
+                                    let on_programs = hover.is_some_and(|i| {
+                                        shell.menus[0].render.actions.get(i) == Some(&MenuAction::Programs)
+                                    });
+                                    if on_programs && shell.menus.len() == 1 {
+                                        shell.open_cascade(display, root, &atoms, visual, depth, hover.unwrap());
+                                        changed = false; // open_cascade painted
+                                    } else if !on_programs && shell.menus.len() > 1 {
+                                        shell.close_cascade(display, visual, depth, "hovered another entry");
+                                        changed = false;
+                                    }
+                                }
+                            } else if shell.menus.len() > 1 && shell.menus[1].hover.is_some() {
+                                shell.menus[1].hover = None;
+                                changed = true;
+                            }
+                            if changed {
+                                shell.paint_menus(display, visual, depth);
+                            }
+                        } else if on_bar && look.style != BarStyle::Classic {
+                            // Hover glow is the XP/Vista/7 styles' own; the
+                            // classic looks stay still under the pointer, as
+                            // the originals did.
                             let hit = hit_bar(&shell.layout, event.x / scale, event.y / scale);
                             let part = pointer_part(hit);
                             if shell.bar.pointer != part {
                                 shell.bar.pointer = part;
                                 shell.paint_bar(display, visual, depth);
-                            }
-                        }
-                    }
-                    MOTION_NOTIFY if on_menu => {
-                        if let Some(menu) = &mut shell.menu {
-                            let hover = menu.render.layout.hit(&menu.render.menu, menu.render.style, event.x / scale, event.y / scale);
-                            if menu.hover != hover {
-                                menu.hover = hover;
-                                if let Some(i) = hover {
-                                    println!("menu hover: {:?}", clean_label(&menu.render.menu.entries[i].label));
-                                }
-                                shell.paint_menu(display, visual, depth);
                             }
                         }
                     }
@@ -839,47 +1724,37 @@ pub fn run(look: Look, scale: i32, seconds: u64, screenshot: Option<&Path>, self
                             shell.paint_bar(display, visual, depth);
                         }
                     }
-                    LEAVE_NOTIFY if on_menu => {
-                        if let Some(menu) = &mut shell.menu {
-                            if menu.hover.is_some() {
-                                menu.hover = None;
-                                shell.paint_menu(display, visual, depth);
-                            }
-                        }
-                    }
                     BUTTON_PRESS if event.code == 1 => {
-                        if on_menu {
-                            let inside = shell.menu.as_ref().is_some_and(|m| {
-                                event.x >= 0 && event.y >= 0 && event.x < m.render.fb.width && event.y < m.render.fb.height
-                            });
-                            if inside {
-                                let chosen = shell.menu.as_ref().and_then(|m| {
-                                    m.render.layout.hit(&m.render.menu, m.render.style, event.x / scale, event.y / scale)
-                                });
-                                if let Some(i) = chosen {
-                                    shell.choose(display, visual, depth, i);
+                        if !shell.menus.is_empty() {
+                            let (x, y) = (event.x_root, event.y_root);
+                            if shell.menus.len() > 1 && shell.menus[1].contains(x, y) {
+                                if let Some(i) = shell.menus[1].hit(x, y, scale) {
+                                    shell.choose(display, root, &atoms, visual, depth, 1, i);
                                 }
-                            } else if event.y_root >= shell.screen_h - shell.bar_h {
+                            } else if shell.menus[0].contains(x, y) {
+                                if let Some(i) = shell.menus[0].hit(x, y, scale) {
+                                    shell.choose(display, root, &atoms, visual, depth, 0, i);
+                                }
+                            } else if y >= shell.screen_h - shell.bar_h {
                                 // A click on the bar while the menu is open:
                                 // Start toggles shut, anything else closes the
                                 // menu and then acts, as the originals did.
-                                let hit = hit_bar(&shell.layout, event.x_root / scale, (event.y_root - (shell.screen_h - shell.bar_h)) / scale);
+                                let bar_y = y - (shell.screen_h - shell.bar_h);
+                                let hit = hit_bar(&shell.layout, x / scale, bar_y / scale);
                                 if hit == BarHit::Start {
-                                    shell.close_menu(display, visual, depth, "Start clicked again");
+                                    shell.close_menus(display, visual, depth, "Start clicked again");
                                 } else {
-                                    shell.close_menu(display, visual, depth, "clicked on the bar");
-                                    shell.bar_press(display, root, visual, depth, event.x_root, event.y_root - (shell.screen_h - shell.bar_h));
+                                    shell.close_menus(display, visual, depth, "clicked on the bar");
+                                    shell.bar_press(display, root, &atoms, visual, depth, x, bar_y);
                                 }
                             } else {
                                 // The grab reports clicks outside the menu here.
-                                shell.close_menu(display, visual, depth, "clicked outside");
+                                shell.close_menus(display, visual, depth, "clicked outside");
                             }
                         } else if on_bar {
                             shell.bar.pointer_down = true;
-                            shell.bar_press(display, root, visual, depth, event.x, event.y);
+                            shell.bar_press(display, root, &atoms, visual, depth, event.x, event.y);
                             shell.bar.pointer_down = false;
-                        } else if shell.menu.is_some() {
-                            shell.close_menu(display, visual, depth, "clicked outside");
                         }
                     }
                     BUTTON_RELEASE if event.code == 1 && on_bar => {
@@ -891,26 +1766,45 @@ pub fn run(look: Look, scale: i32, seconds: u64, screenshot: Option<&Path>, self
                     KEY_PRESS => {
                         let keysym = XLookupKeysym(&mut raw, 0);
                         match keysym {
-                            KEYSYM_ESCAPE if shell.menu.is_some() => {
-                                shell.close_menu(display, visual, depth, "Esc");
+                            KEYSYM_ESCAPE if shell.menus.len() > 1 => {
+                                shell.close_cascade(display, visual, depth, "Esc");
+                            }
+                            KEYSYM_ESCAPE if !shell.menus.is_empty() => {
+                                shell.close_menus(display, visual, depth, "Esc");
                             }
                             KEYSYM_SUPER_L | KEYSYM_SUPER_R => {
-                                if shell.menu.is_some() {
-                                    shell.close_menu(display, visual, depth, "Super");
+                                if shell.menus.is_empty() {
+                                    shell.open_menu(display, root, &atoms, visual, depth);
                                 } else {
-                                    shell.open_menu(display, root, visual, depth);
+                                    shell.close_menus(display, visual, depth, "Super");
                                 }
                             }
-                            KEYSYM_UP | KEYSYM_DOWN if shell.menu.is_some() => {
+                            KEYSYM_UP | KEYSYM_DOWN if !shell.menus.is_empty() => {
                                 let dir = if keysym == KEYSYM_DOWN { 1 } else { -1 };
-                                if let Some(menu) = &mut shell.menu {
-                                    menu.hover = step_hover(&menu.render.menu, menu.render.style, menu.hover, dir);
-                                }
-                                shell.paint_menu(display, visual, depth);
+                                let at = shell.menus.len() - 1;
+                                let menu = &mut shell.menus[at];
+                                menu.hover = step_hover(&menu.render.menu, menu.render.style, menu.hover, dir);
+                                shell.paint_menus(display, visual, depth);
                             }
-                            KEYSYM_RETURN if shell.menu.is_some() => {
-                                if let Some(i) = shell.menu.as_ref().and_then(|m| m.hover) {
-                                    shell.choose(display, visual, depth, i);
+                            KEYSYM_RIGHT if shell.menus.len() == 1 => {
+                                if let Some(i) = shell.menus[0].hover {
+                                    if shell.menus[0].render.actions.get(i) == Some(&MenuAction::Programs) {
+                                        shell.open_cascade(display, root, &atoms, visual, depth, i);
+                                        if let Some(cascade) = shell.menus.get_mut(1) {
+                                            cascade.hover =
+                                                step_hover(&cascade.render.menu, cascade.render.style, None, 1);
+                                        }
+                                        shell.paint_menus(display, visual, depth);
+                                    }
+                                }
+                            }
+                            KEYSYM_LEFT if shell.menus.len() > 1 => {
+                                shell.close_cascade(display, visual, depth, "Left");
+                            }
+                            KEYSYM_RETURN if !shell.menus.is_empty() => {
+                                let at = shell.menus.len() - 1;
+                                if let Some(i) = shell.menus[at].hover {
+                                    shell.choose(display, root, &atoms, visual, depth, at, i);
                                 }
                             }
                             _ => {}
@@ -919,13 +1813,30 @@ pub fn run(look: Look, scale: i32, seconds: u64, screenshot: Option<&Path>, self
                     _ => {}
                 }
             }
+            // The minute tick and a slow window-list poll (PropertyNotify is
+            // the fast path; the poll catches window managers that change
+            // titles or state without touching the root properties we watch).
+            shell.tick_clock(display, visual, depth);
+            if last_poll.elapsed() >= Duration::from_millis(500) {
+                last_poll = Instant::now();
+                shell.refresh_windows(display, root, &atoms, visual, depth);
+            }
             if deadline.is_some_and(|d| Instant::now() >= d) {
                 break;
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        if shell.menu.is_some() {
-            shell.close_menu(display, visual, depth, "exiting");
+        if !shell.menus.is_empty() {
+            shell.close_menus(display, visual, depth, "exiting");
+        }
+        // The selftest's launched program is the proof's own; do not leave
+        // it standing on the screen after the proof.
+        if selftest.is_some() {
+            if let Some((name, pid)) = &shell.last_launch {
+                if kill(*pid as i32, 15) == 0 {
+                    println!("selftest: stopped the launched {name:?} (pid {pid})");
+                }
+            }
         }
         XCloseDisplay(display);
         if failures.is_empty() {

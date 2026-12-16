@@ -1,0 +1,162 @@
+//! The Start menu of each look, fed with the system's real programs
+//! (`apps::DesktopApp` from `.desktop` files) instead of demo data, and what
+//! choosing each entry does. The menus are still the core's own constructors
+//! (`start::menu`, `xp_start::menu_in`, `seven_start::vista_menu`,
+//! `seven_start::menu`); this module only decides which real programs stand
+//! where the demo ones stood, and maps every entry back to an action through
+//! the core's own `item_at`/`entry_at` answers, so the mapping cannot drift
+//! from the painting.
+//!
+//! Program pictures are the core's generic folder/program pictures for now:
+//! reading each app's real icon means an icon-theme lookup plus PNG/SVG
+//! decoding, which is its own step (see README). The app's `Icon=` name is
+//! already parsed and carried for it.
+
+use bevel_core::config::StartOptions;
+use bevel_core::fb::Icon;
+use bevel_core::icons;
+use bevel_core::paint::{Menu, MenuEntry, MenuStyle};
+use bevel_core::style_pictures as sp;
+use bevel_core::text::escape_access_keys;
+use bevel_core::theme::BarStyle;
+use bevel_core::window_icons::ClassicWindow;
+use bevel_core::{seven_start, start, xp_start};
+
+use crate::apps::DesktopApp;
+use crate::{demo, Look};
+
+/// What choosing a menu entry does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MenuAction {
+    /// Launch `apps[i]`.
+    Launch(usize),
+    /// Open the Programs / All Programs cascade with every real program.
+    Programs,
+    /// A fixed entry of the era (Documents, Control Panel, Shut Down, ...):
+    /// logged for now; each grows its Linux meaning in later steps.
+    Fixed(String),
+    /// A separator or grayed row: nothing.
+    None,
+}
+
+/// How many XP pinned programs stand above the line (XP pinned Internet and
+/// E-mail there; the first real programs take their place until pinning is a
+/// setting of its own).
+const XP_PINNED: usize = 2;
+/// The most entries one cascade shows before it ends in a grayed
+/// "(+N more...)" row: the classic and XP cascades column-break, but a menu
+/// wider than the screen helps nobody, and the 7 popup does not column-break
+/// at all. Scrolling/search is the honest later answer (README).
+const CASCADE_MAX: usize = 60;
+
+/// A real program's picture at `size`, the core's generic one for the look.
+fn program_icon(look: Look, size: i32) -> Option<Icon> {
+    Some(match look.style {
+        BarStyle::Classic => {
+            if size > 16 {
+                icons::program_group(look.era)
+            } else {
+                icons::tree_group(look.era)
+            }
+        }
+        BarStyle::Xp => sp::xp_window(ClassicWindow::Folder, size),
+        BarStyle::Vista | BarStyle::Seven => sp::seven_window(ClassicWindow::Folder, size),
+        BarStyle::Win31 => return None,
+    })
+}
+
+fn named(look: Look, apps: &[DesktopApp], size: i32) -> Vec<(String, Option<Icon>)> {
+    apps.iter().map(|a| (escape_access_keys(&a.name), program_icon(look, size))).collect()
+}
+
+/// The root Start menu for `look` with the real programs in it, its style,
+/// and one action per entry. `room` is the height above the bar in 1x
+/// pixels, as the XP/Vista/7 constructors take it.
+pub fn root_menu(look: Look, apps: &[DesktopApp], room: i32) -> (Menu, MenuStyle, Vec<MenuAction>) {
+    let user = demo::user_name();
+    match look.style {
+        BarStyle::Classic => {
+            let opts = StartOptions::default();
+            let menu = start::menu(look.era, opts, &user, |e| icons::start_icon(look.era, e));
+            let actions = (0..menu.entries.len())
+                .map(|i| match start::entry_at(look.era, opts, i) {
+                    Some(start::StartEntry::Programs) => MenuAction::Programs,
+                    Some(entry) => MenuAction::Fixed(crate::shell::clean_label(&start::label(entry, look.era, &user))),
+                    None => MenuAction::None,
+                })
+                .collect();
+            (menu, MenuStyle::Start, actions)
+        }
+        BarStyle::Xp => {
+            let pinned = named(look, &apps[..apps.len().min(XP_PINNED)], 32);
+            let often = named(look, &apps[apps.len().min(XP_PINNED)..], 32);
+            let menu = xp_start::menu_in(&user, &pinned, &often, room);
+            let actions = (0..menu.entries.len())
+                .map(|i| match xp_start::item_at(&menu, i) {
+                    Some(xp_start::Item::Pinned(k)) => MenuAction::Launch(k),
+                    Some(xp_start::Item::Often(k)) => MenuAction::Launch(XP_PINNED.min(apps.len()) + k),
+                    Some(xp_start::Item::AllPrograms) => MenuAction::Programs,
+                    Some(_) => MenuAction::Fixed(crate::shell::clean_label(&menu.entries[i].label)),
+                    None => MenuAction::None,
+                })
+                .collect();
+            (menu, MenuStyle::XpStart, actions)
+        }
+        BarStyle::Vista | BarStyle::Seven => {
+            let programs = named(look, apps, 32);
+            let menu = if look.style == BarStyle::Vista {
+                seven_start::vista_menu(&user, &programs, room, false)
+            } else {
+                seven_start::menu(&user, &programs, room, bevel_core::seven::Dpi::default())
+            };
+            let actions = (0..menu.entries.len())
+                .map(|i| match seven_start::item_at(&menu, i) {
+                    Some(seven_start::Item::Program(k)) => MenuAction::Launch(k),
+                    Some(seven_start::Item::AllPrograms) => MenuAction::Programs,
+                    Some(_) => MenuAction::Fixed(crate::shell::clean_label(&menu.entries[i].label)),
+                    None => MenuAction::None,
+                })
+                .collect();
+            (menu, MenuStyle::SevenStart, actions)
+        }
+        BarStyle::Win31 => unreachable!("Windows 3.1 has no taskbar; it is not in LOOKS"),
+    }
+}
+
+/// The Programs / All Programs cascade: every real program, sorted as
+/// `apps::load` sorted them, in the look's cascade style (classic `Cascade`,
+/// XP's fold-out `XpCascade`, the 7 popup for Vista/7). Longer than
+/// `CASCADE_MAX`, it ends in a grayed "(+N more...)" row rather than running
+/// off the screen; with no programs at all, a grayed "(Empty)", as the
+/// originals showed an empty folder.
+pub fn programs_menu(look: Look, apps: &[DesktopApp]) -> (Menu, MenuStyle, Vec<MenuAction>) {
+    let style = match look.style {
+        BarStyle::Classic => MenuStyle::Cascade,
+        BarStyle::Xp => MenuStyle::XpCascade,
+        BarStyle::Vista | BarStyle::Seven => MenuStyle::SevenPopup,
+        BarStyle::Win31 => unreachable!("Windows 3.1 has no taskbar; it is not in LOOKS"),
+    };
+    let mut entries = Vec::new();
+    let mut actions = Vec::new();
+    for (i, app) in apps.iter().take(CASCADE_MAX).enumerate() {
+        entries.push(MenuEntry::item(&escape_access_keys(&app.name), program_icon(look, 16)));
+        actions.push(MenuAction::Launch(i));
+    }
+    if apps.len() > CASCADE_MAX {
+        let mut more = MenuEntry::item(&format!("(+{} more...)", apps.len() - CASCADE_MAX), None);
+        more.disabled = true;
+        entries.push(more);
+        actions.push(MenuAction::None);
+    }
+    if entries.is_empty() {
+        let mut empty = MenuEntry::item("(Empty)", None);
+        empty.disabled = true;
+        entries.push(empty);
+        actions.push(MenuAction::None);
+    }
+    let mut menu = Menu::new(entries);
+    if look.style == BarStyle::Vista {
+        menu.vista = true;
+    }
+    (menu, style, actions)
+}
