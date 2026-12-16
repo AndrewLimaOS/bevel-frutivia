@@ -8,8 +8,11 @@
 //! instead), shown without asking anyone for anything; but the engine talks to Microsoft by itself
 //! once it has started (measured: build-notes.md, round 3), and SmartScreen checks each address
 //! visited. The engine keeps its data (history, cookies, cache, site permissions, crash dumps) in
-//! Bevel95's data folder, in a folder of its own (`webview::DATA_FOLDER`). Bevel95 itself writes
-//! nothing of the pages: no history file, and the log never sees an address or a title. Windows a
+//! Bevel95's data folder, in a folder of its own (`webview::DATA_FOLDER`). Bevel95 itself keeps
+//! two files of its own there: `favorites.txt` (the Favorites menu and the Links band's pages,
+//! `bevel_core::web::favorites`) and `history.txt` (a line for each page that finishes loading,
+//! `bevel_core::web::history`: kept in that file only, sent nowhere, and the log never sees an
+//! address or a title). Windows a
 //! page opens by itself are refused; links that would start other programs too; downloads and
 //! permission questions are the engine's own.
 #![windows_subsystem = "windows"]
@@ -21,10 +24,13 @@ use std::ptr::null_mut;
 use std::rc::Rc;
 
 use bevel_core::folder::explorer::Tool;
+use bevel_core::kit::Form;
 use bevel_core::scale::Scale;
 use bevel_core::theme::{Era, Theme};
 use bevel_core::web::context::{self, Action};
-use bevel_core::web::menus::Command;
+use bevel_core::web::favorites::Favorites;
+use bevel_core::web::history::History;
+use bevel_core::web::menus::{self, Command};
 use bevel_core::web::error;
 use bevel_core::web::nav::{Open, to_open};
 use bevel_core::web::remembered::{self, Remembered};
@@ -116,6 +122,10 @@ thread_local! {
     static LATER: RefCell<Vec<Later>> = const { RefCell::new(Vec::new()) };
     /// What the browser remembers between runs (brief 124: "state persists"), as last read or saved.
     static REMEMBERED: std::cell::Cell<Remembered> = std::cell::Cell::new(Remembered::default());
+    /// The favorites, one list for every window (each window's form holds a copy to show).
+    static FAVORITES: RefCell<Favorites> = RefCell::new(Favorites { items: Vec::new(), folders: Vec::new() });
+    /// The history of visits, as last read or saved.
+    static HISTORY: RefCell<History> = RefCell::new(History::default());
 }
 
 /// The browser's own state file, next to Bevel95's settings.txt.
@@ -128,6 +138,65 @@ fn state_path() -> std::path::PathBuf {
 fn load_remembered() {
     let r = Remembered::parse(&state_file::load(&state_path()).text().unwrap_or_default());
     REMEMBERED.with(|c| c.set(r));
+}
+
+/// The favorites file and the history file, next to Bevel95's settings.txt.
+fn favorites_path() -> std::path::PathBuf {
+    data_dir().join("favorites.txt")
+}
+
+fn history_path() -> std::path::PathBuf {
+    data_dir().join("history.txt")
+}
+
+/// Reads the favorites. No file at all: a first run's defaults. A file that is there is the
+/// person's own, empty included (none put back); one that cannot be read runs on the defaults
+/// and its saves are skipped by `state_file`, so it is kept as it is.
+fn load_favorites() {
+    let favorites = match state_file::load(&favorites_path()) {
+        state_file::Read::Text(text) => Favorites::parse(&text),
+        state_file::Read::Missing | state_file::Read::Unreadable(_) => Favorites::defaults(),
+    };
+    FAVORITES.with(|f| *f.borrow_mut() = favorites);
+}
+
+/// Reads the history (no file, or one that cannot be read: none kept yet, and an unreadable
+/// one's saves are skipped by `state_file`).
+fn load_history() {
+    let history = History::parse(&state_file::load(&history_path()).text().unwrap_or_default());
+    HISTORY.with(|h| *h.borrow_mut() = history);
+}
+
+/// Writes the favorites whole, through `state_file`. The log hears of a failure only, never
+/// an address or a title.
+fn save_favorites() {
+    let text = FAVORITES.with(|f| f.borrow().to_text());
+    let path = favorites_path();
+    if let Err(e) = state_file::save(&path, &text)
+        && !state_file::is_read_only(&e)
+    {
+        log(&format!("explorer-web: could not save {}: {e}", bevel_winkit::log::path_kind(&path)));
+    }
+}
+
+/// Writes the history whole, through `state_file` (a line a visit, capped: small enough to
+/// write on every visit). The log hears of a failure only, never an address or a title.
+fn save_history() {
+    let text = HISTORY.with(|h| h.borrow().to_text());
+    let path = history_path();
+    if let Err(e) = state_file::save(&path, &text)
+        && !state_file::is_read_only(&e)
+    {
+        log(&format!("explorer-web: could not save {}: {e}", bevel_winkit::log::path_kind(&path)));
+    }
+}
+
+/// Now, as the history counts it: seconds since 1970-01-01 (UTC). A clock before that reads
+/// as 0, which the history refuses, so nothing is kept rather than a moment that cannot be.
+fn now_seconds() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
 /// Writes `r` (whole, through `state_file`) if it differs from what was last read or saved.
@@ -371,6 +440,9 @@ impl Browser {
                     if let Some(status) = failed {
                         self.ended_without_page(id, status, source.as_deref());
                     }
+                    // The visit as the engine reports it now (its title fresh, or none: a
+                    // title left from the page before is not this page's).
+                    let visit = if failed.is_none() { source.clone().map(|address| (address, title.clone().unwrap_or_default())) } else { None };
                     self.form.with_nav(|n| {
                         if let Some(s) = source
                             && (s != n.source || n.home_pending())
@@ -383,6 +455,17 @@ impl Browser {
                             n.title_changed(&t);
                         }
                     });
+                    // A page that finished loading is a visit (not the start page, not a
+                    // failure: the engine's error page is not somewhere the person went).
+                    // Kept in Bevel95's own history file only (`history`).
+                    if let Some((address, title)) = visit
+                        && !self.form.nav().at_home()
+                    {
+                        let kept = HISTORY.with(|h| h.borrow_mut().record(&address, &title, now_seconds()));
+                        if kept {
+                            save_history();
+                        }
+                    }
                 }
                 Event::StatusText => {
                     let t = webview::status_text(&self.page).unwrap_or_default();
@@ -429,9 +512,10 @@ impl Hosted for Browser {
                     unsafe { SetFocus(hwnd) };
                 }
             }
-            // Not in this pass: the lists beside Back and Forward and below the address, the
-            // Links band's buttons.
-            Part::Arrow(_) | Part::AddressList | Part::Links => {}
+            // The Links band, collapsed in the frame, opens its folder's pages as a list.
+            Part::Links => links_menu(),
+            // Not in this pass: the lists beside Back and Forward and below the address.
+            Part::Arrow(_) | Part::AddressList => {}
             // The scroll bars act on the press and the drag (`input_changed`).
             Part::Bar(_) => {}
         }
@@ -557,6 +641,77 @@ fn run(command: Command) {
             b.place_page();
             b.remember();
         }),
+        // The page shown joins the favorites (the menu grays this where it cannot: the start
+        // page, a kind of address a favorite may not hold).
+        Command::AddFavorite => {
+            let page = kit::with::<Browser, _>(|b| (b.form.nav().title.clone(), b.form.nav().source.clone()));
+            if let Some((title, address)) = page
+                && FAVORITES.with(|f| f.borrow_mut().add(&title, &address))
+            {
+                save_favorites();
+                refresh_favorites();
+            }
+        }
+        // A favorite in the menu: there, and the page takes the keyboard, as with Go.
+        Command::Favorite(place) => {
+            let address = FAVORITES.with(|f| f.borrow().flat().get(place).map(|flat| flat.favorite.url.clone()));
+            if let Some(address) = address {
+                kit::update::<Browser>(|b| {
+                    b.go(Open::Url(address));
+                    webview::focus(&b.page);
+                });
+            }
+        }
+    }
+}
+
+/// Every window's form shows the favorites as they are now (after an Add in one of them).
+fn refresh_favorites() {
+    let favorites = FAVORITES.with(|f| f.borrow().clone());
+    for hwnd in kit::windows::<Browser>() {
+        kit::scope::<Browser, _>(hwnd, || {
+            kit::update::<Browser>(|b| b.form.favorites = favorites.clone());
+        });
+    }
+}
+
+/// The Links band was let go on: its folder's pages as a list under the band, in the look;
+/// the chosen one is gone to. The band itself stays collapsed in the frame (its buttons in
+/// the band are not in this pass).
+fn links_menu() {
+    let Some(hwnd) = kit::hwnd::<Browser>() else { return };
+    let Some(look) = kit::look_of::<Browser>() else { return };
+    let Some((rect, scale)) = kit::with::<Browser, _>(|b| (b.form.rect(Part::Links), b.scale)) else { return };
+    let Some(rect) = rect else { return };
+    let (favorites, urls): (Favorites, Vec<String>) = FAVORITES.with(|f| {
+        let favorites = f.borrow();
+        (favorites.clone(), favorites.links().iter().map(|link| link.url.clone()).collect())
+    });
+    let mut wr = RECT::default();
+    // SAFETY: a plain query about our own window.
+    unsafe { GetWindowRect(hwnd, &mut wr) };
+    let (ox, oy) = kit::origin_of::<Browser>();
+    let request = menu::Request {
+        owner: hwnd,
+        menu: menus::links_menu(&favorites),
+        style: bevel_core::paint::MenuStyle::Popup,
+        at: (wr.left + scale.at(rect.x + ox), wr.top + scale.at(rect.bottom() + oy)),
+        above: Some(wr.top + scale.at(rect.y + oy)),
+        titles: &[],
+    };
+    let ended = menu::track(&look, request);
+    if let menu::Outcome::Chosen(place) = ended.outcome
+        && let Some(address) = urls.get(place).cloned()
+    {
+        kit::scope::<Browser, _>(hwnd, || {
+            kit::update::<Browser>(|b| {
+                b.go(Open::Url(address));
+                webview::focus(&b.page);
+            })
+        });
+    }
+    if let Some(msg) = ended.pending {
+        menu::dispatch(&msg);
     }
 }
 
@@ -630,6 +785,8 @@ fn context_menu(hwnd: HWND, request: MenuRequest) {
 }
 
 fn menu_bar(first: usize) {
+    // The menu shows the favorites as they are now (another window may have added one).
+    refresh_favorites();
     let bar = menu::MenuBar {
         count: bevel_core::web::menus::titles(kit::with::<Browser, _>(|b| b.form.era).unwrap_or(Era::Win98)).len(),
         title_rect: BrowserWindow::title_rect,
@@ -690,6 +847,7 @@ fn open_window(first: Option<NewWindowRequest>) -> bool {
     let mut form = BrowserWindow::new(era, r.size.unwrap_or(OPEN_SIZE));
     form.status_bar = r.status_bar;
     form.classic = r.classic;
+    form.favorites = FAVORITES.with(|f| f.borrow().clone());
     let page: Shared = Page::new();
     let kind = Kind::ResizableProgram { small: Some(form.icon().clone()), big: None };
     let scale = look.scale;
@@ -806,6 +964,8 @@ fn main() {
     look::dpi_aware();
     bevel_winkit::com::init();
     load_remembered();
+    load_favorites();
+    load_history();
     // The engine starts once the person has opened the program (this is that moment); its first
     // page is Bevel95's own, from text: nothing is asked of anyone until the person goes somewhere.
     let folder = data_dir().join(webview::DATA_FOLDER);

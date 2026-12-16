@@ -105,14 +105,21 @@ it says so and opens the folder for you to delete it.
   sent or fetched: real mail is not connected.
 - `explorer-web.txt`: where the Internet Explorer window was and how big, and its View menu's
   Status Bar and Classic Scroll Bars.
+- `favorites.txt`: Internet Explorer's favorites (the Favorites menu, and the Links band's
+  pages in its `Links` folder), one a line. Delete it (with the browser closed) to get the
+  favorites a first run starts with; an empty file means none.
+- `history.txt`: the pages Internet Explorer visited, newest first, one a line with when and
+  how often. It stays in this folder and is not sent anywhere. Delete it (with the browser
+  closed) to forget the history.
 - `update-check.txt`: the newer version the check for a new version found, so that the menu
   can say so at the next start (forgotten once you run that version, or when the check is off).
 - `desktop-shortcuts.txt`: only in a portable copy's folder; the desktop shortcuts that copy
   made for itself, so that it changes or removes only its own and never yours.
 - `Web data\`: what Windows' web engine keeps of the sites you visit with Internet Explorer: the
   history of pages and downloads, cookies (you stay signed in to sites), cache, the sites' own
-  stored data, site permissions, and crash reports (kept here, not sent). Bevel95 itself keeps no
-  history. Delete the folder (with the browser closed) to forget all of it.
+  stored data, site permissions, and crash reports (kept here, not sent). Bevel95's own
+  history is `history.txt` above. Delete the folder (with the browser closed) to forget all
+  of the engine's part.
 - `bevel95.log` and `bevel95.old.log`: the log, the first thing to attach when you report a
   problem (it holds no window titles or file names, only what Bevel95 itself did).
 - `windows-taskbar-state.txt`: exists only while Bevel95 runs; it remembers how Windows' taskbar

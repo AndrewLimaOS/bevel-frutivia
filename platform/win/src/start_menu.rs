@@ -844,7 +844,18 @@ const FILE_EXPLORER_HOME: &str = "shell:::{f874310e-b6b7-47dc-bc84-b9e6b38f5903}
 pub fn open_target(target: Target) {
     match target {
         // Windows' own programs by their whole path (the third safety review of 2026-11-18, C1).
-        Target::ControlPanel => launch(&bevel_winkit::shell::system_program("control.exe")),
+        // Bevel Frutivia: our own classic Control Panel beside the bar when it is installed;
+        // the host's control.exe only as the fallback when it is not.
+        Target::ControlPanel => {
+            let own = std::env::current_exe()
+                .ok()
+                .and_then(|exe| exe.parent().map(|dir| dir.join("control-panel.exe")))
+                .filter(|path| path.is_file());
+            match own {
+                Some(path) => launch(&path.to_string_lossy()),
+                None => launch(&bevel_winkit::shell::system_program("control.exe")),
+            }
+        }
         Target::Printers => launch("ms-settings:printers"),
         Target::Network => launch(&bevel_winkit::shell::system_program("ncpa.cpl")),
         Target::BarSettings => {

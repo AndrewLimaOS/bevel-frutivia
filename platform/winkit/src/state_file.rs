@@ -386,7 +386,7 @@ pub fn clear_leftovers(dir: &Path, age: std::time::Duration) -> usize {
 /// are ever cleared (the third safety review of 2026-11-18, C3: any `<anything>.txt.<n>.<n>.tmp`
 /// went, which in a portable copy's folder could be a file of the person's). Setup's Remove list
 /// (`install::DATA_FILES`) holds each of them (a test checks it).
-pub const OWN_FILES: [&str; 29] = [
+pub const OWN_FILES: [&str; 31] = [
     "settings.txt",
     // Which notification icons show (GitHub issue 13).
     "notification-icons.txt",
@@ -410,6 +410,9 @@ pub const OWN_FILES: [&str; 29] = [
     "notepad.txt",
     "mail.txt",
     "explorer-web.txt",
+    // Internet Explorer's favorites and history (`bevel_core::web::favorites`, `history`).
+    "favorites.txt",
+    "history.txt",
     // The newer version the check found (brief 125, `bevel_core::update::STATE_FILE`).
     "update-check.txt",
     // A portable copy's record of its own desktop shortcuts (brief 128).

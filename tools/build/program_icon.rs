@@ -61,6 +61,7 @@ fn description(program: &str) -> &'static str {
         "notepad" => "Bevel95 Notepad",
         "mail" => "Bevel95 mail reader",
         "progman" => "Bevel95 Program Manager",
+        "control-panel" => "Bevel Frutivia Control Panel",
         "restore-taskbar" => "Bevel95 Restore Windows taskbar",
         _ => panic!("no description for {program}"),
     }
@@ -103,6 +104,7 @@ fn main() {
             let big = bevel_core::win31::program_picture("program/progman").expect("3.1's Program Manager picture");
             (bevel_core::win31::desktop::nearest_sixteen(&big.downscaled(16)), big)
         }
+        "control-panel" => (bevel_core::control_panel::program_icon(16), bevel_core::control_panel::program_icon(32)),
         _ => panic!("no executable icon for {program}"),
     };
 
