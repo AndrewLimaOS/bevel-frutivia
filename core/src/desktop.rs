@@ -19,7 +19,11 @@
 use crate::desktop_art::Art;
 use crate::desktop_icons::{Arrange, Item, Picture, System};
 use crate::paint::{Mark, Menu, MenuEntry};
-use crate::theme::Era;
+use crate::theme::{BarStyle, Era};
+
+/// The Vista/7 desktop's painting, wallpaper and own pictures (its model is
+/// `desktop_icons::Desktop::new_later`).
+pub mod vista7;
 
 /// What an entry of the desktop's menus does. The platform layer carries it out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,10 +88,23 @@ pub enum DesktopCommand {
     /// Today's Windows' "Run as different user" (Shift held as the menu opened; a program file only):
     /// Windows' "runasuser" verb, its own box asking for the account.
     RunAsOtherUser,
+    /// The Vista/7 desktop's Personalize: Bevel95's own Control Panel (the platform opens
+    /// it; the host's only when ours is not there).
+    Personalize,
+    /// The Windows 7 desktop's Screen resolution: Windows' own display settings page.
+    ScreenResolution,
+    /// The Vista/7 View menu's icon sizes (Large 96, Medium 48, Small/Classic 32).
+    IconLarge,
+    IconMedium,
+    IconSmall,
+    /// The Vista/7 View menu's Align icons to grid, on or off.
+    AlignToGrid,
+    /// The Vista/7 View menu's Show desktop icons, on or off.
+    ShowDesktopIcons,
 }
 
 impl DesktopCommand {
-    const ALL: [DesktopCommand; 31] = [
+    const ALL: [DesktopCommand; 38] = [
         DesktopCommand::Arrange(Arrange::Name),
         DesktopCommand::Arrange(Arrange::Type),
         DesktopCommand::Arrange(Arrange::Size),
@@ -119,6 +136,13 @@ impl DesktopCommand {
         DesktopCommand::UpdatePage,
         DesktopCommand::RunAsAdmin,
         DesktopCommand::RunAsOtherUser,
+        DesktopCommand::Personalize,
+        DesktopCommand::ScreenResolution,
+        DesktopCommand::IconLarge,
+        DesktopCommand::IconMedium,
+        DesktopCommand::IconSmall,
+        DesktopCommand::AlignToGrid,
+        DesktopCommand::ShowDesktopIcons,
     ];
 
     /// A number standing for the command in a window message (`from_code` reads it back).
@@ -605,6 +629,198 @@ pub fn new_name(base: &str, extension: &str, taken: impl Fn(&str) -> bool) -> St
     name
 }
 
+
+/// The Vista/7 desktop's View choices, as its menu ticks them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LaterView {
+    pub icon_px: i32,
+    pub auto_arrange: bool,
+    pub align_grid: bool,
+    pub show_icons: bool,
+}
+
+/// An entry of the Vista/7 desktop's right-click menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LaterEntry {
+    /// Opens the View submenu (`view_menu_later`).
+    View,
+    /// Opens the Sort by submenu (`sort_menu_later`).
+    SortBy,
+    /// Opens the New submenu (`new_menu`).
+    New,
+    /// Opens the Bevel95 submenu (`own_menu`).
+    Bevel95,
+    Command(DesktopCommand),
+}
+
+/// The Vista/7 desktop menu's entries (`None` a separator), limited to what works here:
+/// Vista's and 7's own (View, Sort by, Refresh, Paste, Paste shortcut, New, Personalize;
+/// 7 adds Screen resolution), then Bevel95's one entry. Left out, not grayed: Gadgets
+/// (the gadgets front's), and entries other programs add.
+fn later_entries(style: BarStyle) -> Vec<Option<(&'static str, LaterEntry)>> {
+    use DesktopCommand::*;
+    let mut out = vec![
+        Some(("View", LaterEntry::View)),
+        Some((if style == BarStyle::Vista { "Sort By" } else { "Sort by" }, LaterEntry::SortBy)),
+        Some(("Refresh", LaterEntry::Command(Refresh))),
+        None,
+        Some(("Paste", LaterEntry::Command(Paste))),
+        Some((if style == BarStyle::Vista { "Paste Shortcut" } else { "Paste shortcut" }, LaterEntry::Command(PasteShortcut))),
+        None,
+        Some(("New", LaterEntry::New)),
+        None,
+    ];
+    if style == BarStyle::Seven {
+        out.push(Some(("Screen resolution", LaterEntry::Command(ScreenResolution))));
+    }
+    out.push(Some(("Personalize", LaterEntry::Command(Personalize))));
+    out.extend([None, Some(("Bevel95", LaterEntry::Bevel95))]);
+    out
+}
+
+/// The Vista/7 desktop's right-click menu; Paste and Paste shortcut are grayed unless
+/// `can_paste`. Undo, while there is one, stands right after Paste shortcut, as Vista/7
+/// put Undo Delete there.
+pub fn menu_later_with_undo(style: BarStyle, can_paste: bool, undo: Option<&crate::drag::Step>) -> Menu {
+    let mut entries: Vec<MenuEntry> = later_entries(style)
+        .into_iter()
+        .map(|e| match e {
+            Some((label, LaterEntry::View | LaterEntry::SortBy | LaterEntry::New | LaterEntry::Bevel95)) => MenuEntry::submenu(label, None),
+            Some((label, LaterEntry::Command(c))) => {
+                let mut entry = MenuEntry::item(label, None);
+                entry.disabled = matches!(c, DesktopCommand::Paste | DesktopCommand::PasteShortcut) && !can_paste;
+                entry
+            }
+            None => MenuEntry::separator(),
+        })
+        .collect();
+    if let Some(step) = undo {
+        let at = later_entries(style)
+            .iter()
+            .position(|e| matches!(e, Some((_, LaterEntry::Command(DesktopCommand::PasteShortcut)))))
+            .map_or(entries.len(), |i| i + 1);
+        entries.insert(at, MenuEntry::item(&step.label(Era::Win2000), None));
+    }
+    Menu::new(entries)
+}
+
+/// What entry `index` of `menu_later_with_undo` is (`undo`: it held Undo; `None` for a
+/// separator).
+pub fn entry_at_later(style: BarStyle, undo: bool, index: usize) -> Option<LaterEntry> {
+    let entries = later_entries(style);
+    let at = entries
+        .iter()
+        .position(|e| matches!(e, Some((_, LaterEntry::Command(DesktopCommand::PasteShortcut)))))
+        .map_or(usize::MAX, |i| i + 1);
+    match index {
+        i if undo && i == at => Some(LaterEntry::Command(DesktopCommand::Undo)),
+        i if undo && i > at => entries.get(i - 1).copied().flatten().map(|(_, e)| e),
+        i => entries.get(i).copied().flatten().map(|(_, e)| e),
+    }
+}
+
+/// The Vista/7 View submenu: the icon sizes (Vista's smallest is Classic Icons), then
+/// Auto arrange icons, Align icons to grid and Show desktop icons, ticked as they stand.
+pub fn view_menu_later(style: BarStyle, view: LaterView) -> Menu {
+    use DesktopCommand::*;
+    let small = if style == BarStyle::Vista { "Classic Icons" } else { "Small icons" };
+    let sizes = [("Large icons", IconLarge, 96), ("Medium icons", IconMedium, 48), (small, IconSmall, 32)];
+    let mut entries: Vec<MenuEntry> = sizes
+        .into_iter()
+        .map(|(label, _, px)| {
+            let mut entry = MenuEntry::item(label, None);
+            entry.mark = (view.icon_px == px).then_some(Mark::Bullet);
+            entry
+        })
+        .collect();
+    entries.push(MenuEntry::separator());
+    for (label, on) in [
+        ("Auto arrange icons", view.auto_arrange),
+        ("Align icons to grid", view.align_grid),
+        ("Show desktop icons", view.show_icons),
+    ] {
+        let mut entry = MenuEntry::item(label, None);
+        entry.mark = on.then_some(Mark::Check);
+        entries.push(entry);
+    }
+    Menu::new(entries)
+}
+
+/// What entry `index` of `view_menu_later` does.
+pub fn view_at_later(index: usize) -> Option<DesktopCommand> {
+    use DesktopCommand::*;
+    match index {
+        0 => Some(IconLarge),
+        1 => Some(IconMedium),
+        2 => Some(IconSmall),
+        4 => Some(AutoArrange),
+        5 => Some(AlignToGrid),
+        6 => Some(ShowDesktopIcons),
+        _ => None,
+    }
+}
+
+/// The Vista/7 Sort by submenu, in each one's words and order.
+pub fn sort_menu_later(style: BarStyle) -> Menu {
+    let labels: [&str; 4] = if style == BarStyle::Vista {
+        ["Name", "Size", "Type", "Date Modified"]
+    } else {
+        ["Name", "Size", "Item type", "Date modified"]
+    };
+    Menu::new(labels.into_iter().map(|label| MenuEntry::item(label, None)).collect())
+}
+
+/// What entry `index` of `sort_menu_later` does.
+pub fn sort_at_later(index: usize) -> Option<DesktopCommand> {
+    [Arrange::Name, Arrange::Size, Arrange::Type, Arrange::Date].get(index).map(|&by| DesktopCommand::Arrange(by))
+}
+
+/// The commands the Vista/7 menu on an icon holds, limited to what works here (no
+/// Explore, Manage, Map network drive, Sharing or entries other programs add; the own
+/// icons are never cut, copied or renamed — Vista/7 renamed Computer and the Recycle
+/// Bin themselves, which is not ours to do).
+fn later_commands(kind: ItemKind) -> &'static [DesktopCommand] {
+    use DesktopCommand::*;
+    match kind {
+        ItemKind::System(System::RecycleBin) => &[Open, EmptyRecycleBin, CreateShortcut, ItemProperties],
+        ItemKind::System(System::ControlPanel) => &[Open, CreateShortcut],
+        ItemKind::System(_) => &[Open, CreateShortcut, ItemProperties],
+        ItemKind::Folder => &[Open, Cut, Copy, CreateShortcut, Delete, Rename, ItemProperties],
+        ItemKind::File => &[Open, Cut, Copy, CreateShortcut, Delete, Rename, ItemProperties],
+        ItemKind::Drive | ItemKind::LockedDrive | ItemKind::Place => &[Open, CreateShortcut, ItemProperties],
+    }
+}
+
+/// The Vista/7 menu on the selected icons: the entries every selected icon has, and
+/// Delete on Bevel95's own icons alone (it takes them off the desktop, as on the
+/// classic desktop; Personalize > Change desktop icons puts them back).
+pub fn later_item_entries(kinds: &[ItemKind]) -> Vec<Option<DesktopCommand>> {
+    let own = kinds.iter().filter(|k| matches!(k, ItemKind::System(_))).count();
+    let mixed = own > 0 && own < kinds.len();
+    entries_with(kinds, |k, c| {
+        if c == DesktopCommand::Delete {
+            return !mixed && (matches!(k, ItemKind::System(_)) || later_commands(k).contains(&c));
+        }
+        later_commands(k).contains(&c)
+    })
+}
+
+/// `later_item_entries` with today's Run as administrator offer, as the classic menu.
+pub fn later_item_entries_offering(kinds: &[ItemKind], offer: crate::elevate::Offer) -> Vec<Option<DesktopCommand>> {
+    with_offer(later_item_entries(kinds), kinds, offer)
+}
+
+/// `later_item_entries_offering` as a menu: Open in bold, Empty Recycle Bin grayed
+/// while the Recycle Bin is empty.
+pub fn later_item_menu_offering(kinds: &[ItemKind], recycle_full: bool, offer: crate::elevate::Offer) -> Menu {
+    menu_of(Era::Win2000, later_item_entries_offering(kinds, offer), recycle_full)
+}
+
+/// What entry `index` of `later_item_menu_offering` does.
+pub fn later_item_at_offering(kinds: &[ItemKind], offer: crate::elevate::Offer, index: usize) -> Option<DesktopCommand> {
+    later_item_entries_offering(kinds, offer).get(index).copied().flatten()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -843,5 +1059,67 @@ mod tests {
         assert_eq!(new_name("New folder", "", is_taken), "New folder (3)");
         assert_eq!(new_name("New Text Document", ".txt", is_taken), "New Text Document (2).txt");
         assert_eq!(new_name("New Text Document", ".txt", |_| false), "New Text Document.txt");
+    }
+
+    #[test]
+    fn the_later_menu_is_vistas_and_7s() {
+        for style in [BarStyle::Vista, BarStyle::Seven] {
+            let m = menu_later_with_undo(style, false, None);
+            let labels: Vec<&str> = m.entries.iter().map(|e| e.label.as_str()).collect();
+            let seven = style == BarStyle::Seven;
+            assert_eq!(labels[0], "View");
+            assert_eq!(labels[1], if seven { "Sort by" } else { "Sort By" });
+            assert_eq!(labels[2], "Refresh");
+            assert!(m.entries[4].disabled && m.entries[5].disabled, "Paste grayed with an empty clipboard");
+            assert_eq!(labels[5], if seven { "Paste shortcut" } else { "Paste Shortcut" });
+            assert_eq!(labels.contains(&"Screen resolution"), seven);
+            assert_eq!(labels[labels.len() - 3], "Personalize");
+            assert_eq!(labels[labels.len() - 1], "Bevel95");
+            for (i, e) in m.entries.iter().enumerate() {
+                assert_eq!(e.kind == EntryKind::Separator, entry_at_later(style, false, i).is_none(), "{style:?} {i}");
+            }
+            assert_eq!(entry_at_later(style, false, 0), Some(LaterEntry::View));
+            assert_eq!(entry_at_later(style, true, 6), Some(LaterEntry::Command(DesktopCommand::Undo)));
+            assert_eq!(entry_at_later(style, true, 7), None, "the separator after Undo");
+            let can = menu_later_with_undo(style, true, None);
+            assert!(!can.entries[4].disabled);
+        }
+        // The new commands sit after every old code.
+        assert_eq!(DesktopCommand::Personalize.code(), 31);
+        assert_eq!(DesktopCommand::from_code(37), Some(DesktopCommand::ShowDesktopIcons));
+        assert_eq!(DesktopCommand::ALL.len(), 38);
+    }
+
+    #[test]
+    fn the_later_view_and_sort_menus_tick_as_they_stand() {
+        let view = LaterView { icon_px: 48, auto_arrange: false, align_grid: true, show_icons: true };
+        let m = view_menu_later(BarStyle::Seven, view);
+        let labels: Vec<&str> = m.entries.iter().map(|e| e.label.as_str()).collect();
+        assert_eq!(labels, ["Large icons", "Medium icons", "Small icons", "", "Auto arrange icons", "Align icons to grid", "Show desktop icons"]);
+        assert_eq!(m.entries[1].mark, Some(Mark::Bullet));
+        assert_eq!(m.entries[4].mark, None);
+        assert_eq!(m.entries[5].mark, Some(Mark::Check));
+        assert_eq!(view_menu_later(BarStyle::Vista, view).entries[2].label, "Classic Icons");
+        assert_eq!(view_at_later(0), Some(DesktopCommand::IconLarge));
+        assert_eq!(view_at_later(3), None);
+        assert_eq!(view_at_later(6), Some(DesktopCommand::ShowDesktopIcons));
+        assert_eq!(sort_menu_later(BarStyle::Vista).entries[2].label, "Type");
+        assert_eq!(sort_menu_later(BarStyle::Seven).entries[2].label, "Item type");
+        assert_eq!(sort_at_later(3), Some(DesktopCommand::Arrange(Arrange::Date)));
+        assert_eq!(sort_at_later(4), None);
+    }
+
+    #[test]
+    fn the_later_item_menu_holds_what_works() {
+        use DesktopCommand::*;
+        let bin = [ItemKind::System(System::RecycleBin)];
+        assert_eq!(later_item_entries(&bin), [Some(Open), Some(EmptyRecycleBin), None, Some(CreateShortcut), Some(Delete), None, Some(ItemProperties)]);
+        let panel = [ItemKind::System(System::ControlPanel)];
+        assert_eq!(later_item_entries(&panel), [Some(Open), None, Some(CreateShortcut), Some(Delete)]);
+        let file = [ItemKind::File];
+        assert_eq!(later_item_entries(&file), [Some(Open), None, Some(Cut), Some(Copy), None, Some(CreateShortcut), Some(Delete), Some(Rename), None, Some(ItemProperties)]);
+        // Own icons mixed with files: no Delete (it would take the own ones off).
+        let mixed = [ItemKind::System(System::Computer), ItemKind::File];
+        assert!(!later_item_entries(&mixed).contains(&Some(Delete)));
     }
 }

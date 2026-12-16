@@ -13,6 +13,15 @@
 //! Ctrl+Esc is swallowed and opens ours too (Ctrl+Shift+Esc still opens Task Manager). Nothing
 //! is changed outside this process: the hook goes away when the bar exits.
 //!
+//! Alt+Tab is the look's own classic switcher while the bar shows (`alt_tab = classic`, the
+//! default; `alt_tab = windows` leaves it the host Windows' untouched, and Windows 3.1 keeps
+//! its Task List): the hook takes only Alt+Tab/Shift+Alt+Tab and, while the box stands, the
+//! keys that work it (Tab, Esc, Enter, the arrows, Alt's own release), by the core's pure
+//! rule (`bevel_core::alt_tab::decide_key`, tested headless), and posts each to the
+//! bar (`crate::alt_tab::WM_ALT_TAB`). Every other key passes untouched, injected keys always pass,
+//! and Win+Tab is never taken (Flip 3D is not recreated). Switching the setting off stops
+//! the taking at once; the hook itself still goes away with the bar.
+//!
 //! The hook runs on a thread of its own: Windows silently removes a low-level hook that keeps
 //! the keyboard waiting longer than about a second, and the bar's thread is sometimes busy that
 //! long (reading a big Programs folder's icons).
@@ -24,8 +33,8 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VK_CONTROL, VK_ESCAPE,
-    VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+    GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VK_CONTROL, VK_DOWN,
+    VK_ESCAPE, VK_LEFT, VK_LWIN, VK_MENU, VK_RETURN, VK_RIGHT, VK_RWIN, VK_SHIFT, VK_TAB, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetMessageW, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG, PM_NOREMOVE, PeekMessageW,
@@ -34,6 +43,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::log::log_win32;
+
 
 /// Posted to the bar: open (or close) the Start menu. wParam: the Windows key that was
 /// released (its release already sent on by the hook's thread), or 0 for Ctrl+Esc.
@@ -75,6 +85,47 @@ static OTHER_KEY: AtomicBool = AtomicBool::new(false);
 static ESC_SWALLOWED: AtomicBool = AtomicBool::new(false);
 /// A task button is being dragged: Esc is the bar's (it puts the button back).
 static DRAGGING: AtomicBool = AtomicBool::new(false);
+/// Alt+Tab is the look's own switcher now (the setting allows it and the look has one;
+/// told on every tick by `alt_tab::set_enabled`, as `EXPLORE` is).
+static ALT_TAB: AtomicBool = AtomicBool::new(false);
+/// The switcher's box stands (set when the hook takes the opening Alt+Tab, cleared by
+/// the bar when the box goes, `alt_tab_closed`: a click or the safety poll can end it
+/// without a key).
+static ALT_TAB_OPEN: AtomicBool = AtomicBool::new(false);
+/// The switcher keys whose press was taken and whose release has not come yet, one bit
+/// each (`alt_tab_bit`): their releases are swallowed with them.
+static ALT_TAB_TAKEN: AtomicU32 = AtomicU32::new(0);
+
+/// Whether Alt+Tab is Bevel95's now: the bar says so on every tick. Switching it off
+/// forgets any open box here (the bar takes the box itself away, `alt_tab::close`);
+/// taken presses keep their releases swallowed.
+pub fn set_alt_tab(on: bool) {
+    ALT_TAB.store(on, Ordering::Relaxed);
+    if !on {
+        ALT_TAB_OPEN.store(false, Ordering::Relaxed);
+    }
+}
+
+/// The switcher's box is gone (chosen, cancelled, clicked away, timed out, switched
+/// off): the next Alt+Tab opens afresh.
+pub fn alt_tab_closed() {
+    ALT_TAB_OPEN.store(false, Ordering::Relaxed);
+}
+
+/// The bit of a switcher key in `ALT_TAB_TAKEN`.
+fn alt_tab_bit(key: bevel_core::alt_tab::Key) -> u32 {
+    use bevel_core::alt_tab::Key;
+    match key {
+        Key::Tab => 1,
+        Key::Escape => 2,
+        Key::Enter => 4,
+        Key::Left => 8,
+        Key::Right => 16,
+        Key::Up => 32,
+        Key::Down => 64,
+        Key::Alt | Key::Other => 0,
+    }
+}
 
 /// A task button's drag begins or ends: while it lasts, Esc goes to the bar and not to the
 /// window in front.
@@ -137,6 +188,10 @@ pub fn set_active(active: bool) {
     WIN_DOWN.store(false, Ordering::SeqCst);
     E_TAKEN.store(false, Ordering::SeqCst);
     MASK_PENDING.store(false, Ordering::SeqCst);
+    // The bar hidden: no switcher box stands (the bar takes it away as it hides), and
+    // no taken press is remembered across the hiding.
+    ALT_TAB_OPEN.store(false, Ordering::SeqCst);
+    ALT_TAB_TAKEN.store(0, Ordering::SeqCst);
 }
 
 /// Whether a Windows key pressed while the bar showed is REALLY held now (`real`: GetAsyncKeyState of
@@ -259,11 +314,87 @@ fn post(vk: u32) {
     unsafe { PostMessageW(BAR.load(Ordering::SeqCst) as HWND, WM_START_KEY.id(), vk as usize, 0) };
 }
 
+/// One key event offered to the classic switcher: true when it was taken (swallowed,
+/// and posted to the bar unless it was a taken press's release). Only Alt+Tab and,
+/// while the box stands, Tab/Esc/Enter/the arrows/Alt's release can be taken, by
+/// `decide_key`; everything else returns false and the hook goes on as before.
+fn alt_tab_key(k: &KBDLLHOOKSTRUCT, wparam: WPARAM) -> bool {
+    use bevel_core::alt_tab::{Key, KeyDecision, Press, decide_key};
+    let key = match k.vkCode as u16 {
+        VK_TAB => Key::Tab,
+        VK_ESCAPE => Key::Escape,
+        VK_RETURN => Key::Enter,
+        VK_LEFT => Key::Left,
+        VK_RIGHT => Key::Right,
+        VK_UP => Key::Up,
+        VK_DOWN => Key::Down,
+        // Either Alt (VK_MENU is the generic one some keyboards report).
+        0xA4 | 0xA5 | VK_MENU => Key::Alt,
+        _ => return false,
+    };
+    if key == Key::Escape && DRAGGING.load(Ordering::Relaxed) {
+        return false;
+    }
+    // Nothing to decide: the switcher is off, no box stands, and no taken press is
+    // waiting for its release (the common case, kept to three atomic reads).
+    let idle = !ALT_TAB.load(Ordering::Relaxed)
+        && !ALT_TAB_OPEN.load(Ordering::Relaxed)
+        && ALT_TAB_TAKEN.load(Ordering::Relaxed) == 0;
+    if idle {
+        return false;
+    }
+    let up = matches!(wparam as u32, WM_KEYUP | WM_SYSKEYUP);
+    // SAFETY: plain queries (the state from before this key event).
+    let held = |key: u16| unsafe { GetAsyncKeyState(i32::from(key)) } < 0;
+    let bit = alt_tab_bit(key);
+    let press = Press {
+        enabled: ALT_TAB.load(Ordering::Relaxed),
+        active: true,
+        open: ALT_TAB_OPEN.load(Ordering::Relaxed),
+        injected: k.flags & LLKHF_INJECTED != 0,
+        up,
+        key,
+        alt: held(VK_MENU),
+        shift: held(VK_SHIFT),
+        ctrl: held(VK_CONTROL),
+        win: held(VK_LWIN) || held(VK_RWIN),
+        taken: bit != 0 && ALT_TAB_TAKEN.load(Ordering::Relaxed) & bit != 0,
+    };
+    match decide_key(press) {
+        KeyDecision::Pass => false,
+        KeyDecision::Swallow => {
+            if up {
+                ALT_TAB_TAKEN.fetch_and(!bit, Ordering::Relaxed);
+            }
+            true
+        }
+        decision => {
+            if bit != 0 {
+                ALT_TAB_TAKEN.fetch_or(bit, Ordering::Relaxed);
+            }
+            if matches!(decision, KeyDecision::Open { .. }) {
+                ALT_TAB_OPEN.store(true, Ordering::Relaxed);
+            }
+            if let Some(action) = crate::alt_tab::encode(decision) {
+                // SAFETY: posting to our own bar window (a stale handle just fails).
+                unsafe { PostMessageW(BAR.load(Ordering::SeqCst) as HWND, crate::alt_tab::WM_ALT_TAB.id(), action, 0) };
+            }
+            true
+        }
+    }
+}
+
 /// Kept tiny: Windows drops hooks that keep the keyboard waiting.
 unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 && ACTIVE.load(Ordering::Relaxed) {
         // SAFETY: for HC_ACTION, lParam points to a KBDLLHOOKSTRUCT.
         let k = unsafe { &*(lparam as *const KBDLLHOOKSTRUCT) };
+        // Alt+Tab and the open switcher box's keys (lot 3): taken by the core's rule,
+        // posted to the bar, swallowed here. Esc during a task button's drag stays the
+        // drag's (below), so it is not offered to the switcher then.
+        if alt_tab_key(k, wparam) {
+            return 1;
+        }
         // Esc during a task button's drag, typed or sent by a program (a test's): the bar's.
         // Its release is swallowed too.
         if k.vkCode == u32::from(VK_ESCAPE) {

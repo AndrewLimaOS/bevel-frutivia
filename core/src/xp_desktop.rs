@@ -311,7 +311,7 @@ pub fn picture(d: &Desktop, i: usize, large: bool) -> Option<Icon> {
         Shown::System(System::MyNetworkPlaces) => own(NETWORK),
         Shown::System(System::InternetExplorer) => own(INTERNET),
         Shown::System(System::RecycleBin) => own(if d.recycle_full { BIN_FULL } else { BIN_EMPTY }),
-        Shown::System(System::WindowsExplorer | System::OutlookExpress) => None,
+        Shown::System(System::WindowsExplorer | System::OutlookExpress | System::Computer | System::UserFiles | System::Network | System::ControlPanel) => None,
         Shown::Folder => own(FOLDER),
         _ if large => None,
         // A file whose picture cannot be had: the plain one for an unknown file, never nothing.

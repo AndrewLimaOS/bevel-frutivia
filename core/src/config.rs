@@ -1,5 +1,6 @@
 //! The settings file: a few `name = value` lines that a person can edit in Notepad.
 
+
 use crate::programs::Shown;
 use crate::scale::{Scale, Way, scale_for_dpi};
 use crate::theme::{Depth, Era};
@@ -36,6 +37,10 @@ pub struct Config {
     /// What Windows key + E opens while Bevel95's bar shows and the look has Bevel95's own folder
     /// windows (Bevel95 Settings, Taskbar page; 2026-12-09).
     pub win_e: WinE,
+    /// What Alt+Tab opens while Bevel95's bar shows (`alt_tab` in settings.txt; lot 3):
+    /// the look's own classic switcher, or the host Windows' (`alt_tab::Look`; Windows
+    /// 3.1 keeps its Task List either way).
+    pub alt_tab: AltTab,
     /// A program's windows share one task button (Bevel95 Settings, Taskbar page: Windows XP's
     /// "Group similar taskbar buttons"); off, one button per window, as in 95, 98 and 2000.
     pub group: bool,
@@ -249,6 +254,35 @@ pub enum WinE {
     Windows,
 }
 
+/// What Alt+Tab opens (`alt_tab` in settings.txt, lot 3): the look's own classic
+/// switcher (classic, the default — 95/98/2000's icon box, XP's, Vista/7's thumbnail
+/// grid) while the bar shows, or always the host Windows' own switcher (windows). The
+/// classic one is taken by the same low-level keyboard hook as the Windows key, only
+/// for Alt+Tab and the open box's own keys, and goes away with the bar; nothing outside
+/// this process is changed either way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AltTab {
+    #[default]
+    Classic,
+    Windows,
+}
+
+impl AltTab {
+    pub const ALL: [AltTab; 2] = [AltTab::Classic, AltTab::Windows];
+
+    /// The name in settings.txt.
+    pub fn setting(self) -> &'static str {
+        match self {
+            AltTab::Classic => "classic",
+            AltTab::Windows => "windows",
+        }
+    }
+
+    pub fn from_setting(value: &str) -> Option<AltTab> {
+        AltTab::ALL.into_iter().find(|a| a.setting().eq_ignore_ascii_case(value.trim()))
+    }
+}
+
 impl WinE {
     pub const ALL: [WinE; 2] = [WinE::Classic, WinE::Windows];
 
@@ -323,6 +357,7 @@ impl Default for Config {
             programs: Shown::Everything,
             windows_key: WindowsKey::Find,
             win_e: WinE::Classic,
+            alt_tab: AltTab::Classic,
             group: true,
             quick_search: QuickSearch::Programs,
             battery_percent: false,
@@ -448,6 +483,12 @@ windows_key = find
 # windows (95, 98, 2000; XP with xp_folders = own): classic (Bevel95's Windows Explorer on My
 # Computer) or windows (Windows' own File Explorer). Shift+Win+E always opens Windows' own.
 win_e = classic
+
+# What Alt+Tab opens while Bevel95's bar shows: classic (the look's own switcher: the
+# 95/98/2000 icon box, XP's, or Vista/7's thumbnail grid; Esc cancels, letting Alt go
+# chooses) or windows (the host Windows' own switcher, untouched). Windows 3.1 keeps
+# its Task List either way, and Win+Tab is always Windows' own.
+alt_tab = classic
 
 # Task buttons: yes gives a program's windows one button (as Windows XP's \"Group similar
 # taskbar buttons\"), no gives every window a button of its own (as Windows 95, 98 and 2000).
@@ -609,6 +650,10 @@ pub fn parse(text: &str) -> (Config, Vec<String>) {
             "win_e" => match WinE::from_setting(&value) {
                 Some(w) => config.win_e = w,
                 None => warn("win_e must be classic or windows"),
+            },
+            "alt_tab" => match AltTab::from_setting(&value) {
+                Some(a) => config.alt_tab = a,
+                None => warn("alt_tab must be classic or windows"),
             },
             "quick_search" => match QuickSearch::from_setting(&value) {
                 Some(q) => config.quick_search = q,
@@ -830,6 +875,20 @@ mod tests {
         assert_eq!(parse(DEFAULT_FILE).0.win_e, WinE::Classic);
         for w in WinE::ALL {
             assert_eq!(parse(&with_setting(DEFAULT_FILE, "win_e", w.setting())).0.win_e, w);
+        }
+    }
+
+    /// `alt_tab` (lot 3): classic by default (also in a file from before it), either
+    /// word in any case, a wrong word warned of and the default kept.
+    #[test]
+    fn reads_what_alt_tab_opens() {
+        assert_eq!(parse("era = win98\n").0.alt_tab, AltTab::Classic);
+        assert_eq!(parse("alt_tab = Windows\n").0.alt_tab, AltTab::Windows);
+        let (c, w) = parse("alt_tab = flip\n");
+        assert_eq!((c.alt_tab, w.len()), (AltTab::Classic, 1));
+        assert_eq!(parse(DEFAULT_FILE).0.alt_tab, AltTab::Classic);
+        for a in AltTab::ALL {
+            assert_eq!(parse(&with_setting(DEFAULT_FILE, "alt_tab", a.setting())).0.alt_tab, a);
         }
     }
 

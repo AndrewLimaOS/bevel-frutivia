@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 pub mod about;
+pub mod alt_tab;
 pub mod appwiz;
 mod art;
 pub mod art_file;
@@ -33,6 +34,7 @@ pub mod desktop_art;
 pub mod desktop_icons;
 pub mod dialog;
 pub mod display;
+pub mod era_assets;
 pub mod disk_box;
 pub mod drag;
 pub mod droplist;
@@ -44,6 +46,7 @@ pub mod flag;
 pub mod flyout;
 pub mod folder;
 pub mod freecell;
+pub mod gadgets;
 pub mod gui_watch;
 pub mod hearts;
 pub mod help;

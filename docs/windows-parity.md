@@ -25,15 +25,15 @@ weeks, L = month+ / high risk. Audited 2026-12-16 against the code.
 |---|---|---|---|---|---|---|---|
 | Taskbar | — (by design) | done | done | done | done (Luna) | done (Basic) | done (Basic+Aero) |
 | Start menu | Program Manager | done | done | done | done, 2 columns | done, 2 columns | done, 2 columns |
-| Own desktop | done | done | done | done | done | **missing** | **missing** |
+| Own desktop | done | done | done | done | done | done | done |
 | Tray (third-party icons) | — | done | done | done | done | done | done + overflow |
 | Quick Launch / pinned | — | partial | done | done | done | done | pinned |
 | Start search | — | — | — | — | — | partial | done |
 | Show desktop | — | partial | done | done | done | done | done + Peek |
 | Aero Peek / previews | — | — | — | — | — | missing | done (Aero) |
 | Jump Lists | — | — | — | — | — | missing | done (Aero) |
-| Gadgets / Sidebar | — | — | — | — | — | **missing** | **missing** |
-| Classic Alt-Tab / Flip 3D | Task List | missing | missing | missing | missing | missing | missing |
+| Gadgets / Sidebar | — | — | — | — | — | done | done (loose) |
+| Classic Alt-Tab / Flip 3D | Task List | done | done | done | done | done (no Flip 3D) | done (no Flip 3D) |
 
 Known limits: bar only on the bottom edge of the primary monitor;
 no calendar flyout on Vista/7; the 7 overflow rule is our own, not
@@ -226,7 +226,56 @@ allows; the Win32 hosts still need a real Windows run — open each
 new exe, play with mouse/keyboard, check persistence in
 %LOCALAPPDATA%, screen saver /s /p /c and opt-in registration
 restore, Task Manager End Task on a disposable process, MSConfig
-startup write/undo in regedit. Next lots, in order: classic
-Alt-Tab, Vista/7 own desktop, IE 6 skin + tabs, applet screens
-(Mouse/Keyboard/Sounds/Accessibility), Sidebar gadgets, Character
-Map, Spider Solitaire, Chess Titans, Purble Place.
+startup write/undo in regedit. Lot 3 (2026-12-16) adds classic Alt-Tab per era (MRU model and
+switcher in `core/src/alt_tab.rs`, hook taking only Alt+Tab and the
+box keys, `alt_tab = classic|windows` in settings, DWM thumbnails
+on Vista/7 with icon fallback; Win+Tab Flip 3D deliberately not
+recreated — a flat cascade would be a different thing with its
+name, so Win+Tab stays the host's), the Vista/7 own desktop
+(era icon sets, snap grid, translucent selection, context menus,
+real Desktop items and Recycle Bin state, shell places opening for
+real, Personalize opening our Control Panel), and Sidebar/gadgets
+(clock, calendar, CPU/RAM meter, photo slideshow, notes; Vista
+docked column, 7 loose gadgets, persisted). Core tests: 1662
+passed; Windows GNU cross-check of the bar clean. Proof pending on
+real Windows: Alt-Tab hook/overlay/thumbnails and activation,
+desktop focus/Win+D/menus/snap, gadgets drag/topmost, pack
+wallpaper/sound with hash check.
+
+## User asset pack (decision 2026-12-16)
+
+Everything possible without touching system files, including
+sounds and wallpapers, from the user's own ISOs — never generic
+AI-made art, and never Microsoft assets committed to this public
+repo or baked into a public Frutivia ISO. The repo carries the
+extractor (`tools/dev/extract-era-assets.py`), manifests and
+expected hashes; the user builds a local pack
+(`<data>/assets/<era>/manifest.txt` plus files) from media they
+supply. ISOs are read-only and intact: SHA-256 verified before
+and after extraction against the recorded hashes; extracted
+assets are byte-for-byte identical (no recompression,
+transcoding, resizing or resampling; decompressing a cabinet/SZDD
+container to its original bytes is the only transform), the
+manifest pins each file's SHA-256 and the source ISO's, loading
+verifies the hash before use, and any format conversion for
+playback/display happens only in memory at runtime. Recreated art
+is drawn by code from measurements, never AI-generated imagery;
+the Frutivia flavor keeps its own identity. Extractor proven
+locally on the XP and 98 SE ISOs (list + MSZIP pipeline); XP/98
+cabinet members need expand.exe/cabextract, WIM (Vista/7) needs
+wimlib/7z. **The Vista SP2 x64 and Windows 7 SP1 x64 ISOs are
+currently missing from the work folder** (gone ~15:20 on
+2026-12-16, likely a quota cleanup by other work; recorded hashes
+kept), so Vista/7 pack paths in the extractor are documented
+UNVERIFIED and those looks use the neutral code-drawn fallback
+until the media return and are measured.
+
+Release rule (2026-12-16): public GitHub release and Internet
+Archive item only when Bevel Frutivia is complete; branch pushes
+continue meanwhile. This file is the checklist of what remains:
+IE 6 skin + tabs and Organize Favorites/history UI, applet screens
+(Mouse/Keyboard/Sounds/Accessibility), Character Map, Spider
+Solitaire, Chess Titans, Purble Place, Internet games vs local AI,
+Flip 3D decision, Vista/7 pack measurement once ISOs return,
+real-Windows proof of every host, login screens and portable
+Linux build/packages (queued lots).

@@ -139,18 +139,14 @@ impl BarCommand {
     /// What the command switches, when it switches something that shows nothing under `style`
     /// (XP's or 7's) but would change what a classic look gets (the bar then refuses it, whichever
     /// menu or Quick Search entry asked: the review of brief 114, finding 5). The desktop shows
-    /// under XP since the XP desktop (2026-11-29), and so does Quick Launch since XP's own band
-    /// (decisions.md, "Quick Launch", XP); under 7 neither shows.
+    /// under XP since the XP desktop (2026-11-29) and under Vista/7 since their own desktop
+    /// (2026-12-16), and Quick Launch under XP since its own band (decisions.md, "Quick Launch",
+    /// XP) and under Vista; under 7 Quick Launch alone still shows nothing.
     pub fn shows_nothing_under(self, style: crate::theme::BarStyle) -> Option<&'static str> {
-        // Vista (2026-12-09): no classic desktop either, but its own Quick Launch.
-        if style == crate::theme::BarStyle::Vista {
-            return matches!(self, BarCommand::DesktopOn | BarCommand::DesktopOff).then_some("the classic desktop");
-        }
         if style != crate::theme::BarStyle::Seven {
             return None;
         }
         match self {
-            BarCommand::DesktopOn | BarCommand::DesktopOff => Some("the classic desktop"),
             BarCommand::QuickLaunch => Some("Toolbars > Quick Launch"),
             BarCommand::QuickLaunchClose => Some("Quick Launch's Close"),
             _ => None,
@@ -997,7 +993,8 @@ mod tests {
     fn switches_that_show_nothing_under_xp_and_7() {
         use crate::theme::BarStyle;
         let refused = |style| -> Vec<BarCommand> { BarCommand::ALL.iter().copied().filter(|c| c.shows_nothing_under(style).is_some()).collect() };
-        assert_eq!(refused(BarStyle::Seven), [BarCommand::DesktopOn, BarCommand::DesktopOff, BarCommand::QuickLaunch, BarCommand::QuickLaunchClose]);
+        assert_eq!(refused(BarStyle::Seven), [BarCommand::QuickLaunch, BarCommand::QuickLaunchClose]);
+        assert!(refused(BarStyle::Vista).is_empty(), "Vista has its desktop and its Quick Launch");
         assert!(refused(BarStyle::Xp).is_empty(), "XP has its desktop and its Quick Launch");
         assert!(refused(BarStyle::Classic).is_empty());
         let quick_refused: Vec<BarCommand> = crate::quick::commands()
@@ -1007,7 +1004,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert!(quick_refused.starts_with(&[BarCommand::DesktopOn, BarCommand::DesktopOff]), "Quick Search's two desktop entries: {quick_refused:?}");
+        assert!(!quick_refused.contains(&BarCommand::DesktopOn), "7 has its desktop now: {quick_refused:?}");
         // And greyed in the menus: Colors under XP and 7, the desktop's entry under 7 only.
         for desktop in [false, true] {
             let own = Own { desktop, desktop_key: true, find_key: false };
@@ -1016,9 +1013,7 @@ mod tests {
             };
             assert!(greyed(BarStyle::Classic).is_empty());
             let under = greyed(BarStyle::Seven);
-            assert_eq!(under.len(), 2, "{under:?}");
-            assert_eq!(under[0], "Colors");
-            assert!(under[1].contains("desktop"));
+            assert_eq!(under, ["Colors"], "the desktop's entry is live under 7 since its desktop");
             assert_eq!(greyed(BarStyle::Xp), ["Colors"]);
         }
         assert!(!toolbars_menu_in(true, BarStyle::Classic).entries[TOOLBARS_QUICK_LAUNCH].disabled);

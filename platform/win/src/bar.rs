@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use bevel_core::bar_menu::{self, BarCommand};
-use bevel_core::config::{self, Config, QuickSearch, StartOptions, TaskbarOptions, WinE, WindowsKey};
+use bevel_core::config::{self, AltTab, Config, QuickSearch, StartOptions, TaskbarOptions, WinE, WindowsKey};
 use bevel_core::datetime::Moment;
 use bevel_core::desktop::DesktopCommand;
 use bevel_core::dialog::DialogKind;
@@ -336,6 +336,7 @@ fn register_messages() {
     bevel_winkit::on_top::WM_RAISE_LINES.id();
     // Posted by the keyboard hook's thread at Win+E (2026-12-09): registered before the hook runs.
     keys::WM_EXPLORE.id();
+    crate::alt_tab::WM_ALT_TAB.id();
 }
 
 /// `WM_TEST_ICON_CHOICE`: the test icon's choice set; answers how many icons it was set for.
@@ -542,6 +543,8 @@ pub struct App {
     pub windows_key: WindowsKey,
     /// What Windows key + E opens (`win_e`; Bevel95 Settings, Taskbar page; 2026-12-09).
     pub win_e: WinE,
+    /// What Alt+Tab opens (`alt_tab` in settings.txt; lot 3).
+    pub alt_tab: AltTab,
     /// A program's windows share one task button (Bevel95 Settings, Taskbar page); the task
     /// list carries it out (`TaskList::group`).
     pub group: bool,
@@ -1263,6 +1266,7 @@ pub fn run() -> u32 {
             programs_shown: settings.programs,
             windows_key: settings.windows_key,
             win_e: settings.win_e,
+            alt_tab: settings.alt_tab,
             group: settings.group,
             quick_search: settings.quick_search,
             battery_percent: settings.battery_percent,
@@ -1763,11 +1767,12 @@ pub fn classic_desktop_shows() -> bool {
     with_app(|app| app.ours && desktop_wanted(app)).unwrap_or(false)
 }
 
-/// Whether the classic desktop is wanted: switched on (not under 7 and Vista), or always under
-/// Windows 3.1 (2026-12-10: its desktop holds the minimized windows; the `desktop` setting itself
-/// is not changed).
+/// Whether Bevel95's desktop is wanted: switched on (the classic one, XP's, or
+/// Vista's/7's own since 2026-12-16), or always under Windows 3.1 (2026-12-10:
+/// its desktop holds the minimized windows; the `desktop` setting itself is not
+/// changed).
 fn desktop_wanted(app: &App) -> bool {
-    app.bar_style.is_bar_less() || (app.desktop && !app.bar_style.is_seven_like())
+    app.bar_style.is_bar_less() || app.desktop
 }
 
 /// Bevel95's own desktop shows while it is switched on and our bar is showing, in the color of
@@ -1889,10 +1894,7 @@ fn toggle_desktop() {
         log(&format!("{}: ignored under the Windows 3.1 style (its desktop always shows)", bar_menu::DESKTOP_KEY));
         return;
     }
-    // Under 7 it shows nothing; under XP it is XP's desktop (2026-11-29).
-    if with_app(|app| app.bar_style).is_some_and(|s| s.is_seven_like()) && xp_refuses("the classic desktop") {
-        return;
-    }
+    // Under XP it is XP's desktop (2026-11-29), under Vista/7 theirs (2026-12-16).
     popup::close(false);
     log(&format!("{}: the classic desktop {}", bar_menu::DESKTOP_KEY, if on { "off" } else { "on" }));
     set_desktop(!on);
@@ -1943,7 +1945,11 @@ fn run_desktop_command_now(code: usize, by_keyboard: bool, ticket: u32) {
         && matches!(c, Open | Explore | Cut | Copy | CreateShortcut | Delete | Rename | ItemProperties | EmptyRecycleBin)
     {
         let kinds: Vec<_> = targets.iter().map(|t| t.kind).collect();
-        let offered = bevel_core::desktop::desktop_item_entries(&kinds).contains(&Some(c));
+        let offered = if with_app(|app| app.bar_style.is_seven_like()).unwrap_or(false) {
+            bevel_core::desktop::later_item_entries(&kinds).contains(&Some(c))
+        } else {
+            bevel_core::desktop::desktop_item_entries(&kinds).contains(&Some(c))
+        };
         // Alt+Enter with nothing selected: the desktop's own Properties.
         if c == ItemProperties && targets.is_empty() {
             properties_window::open_settings_on(Page::Desktop);
@@ -2005,7 +2011,16 @@ fn run_desktop_command_now(code: usize, by_keyboard: bool, ticket: u32) {
             desktop::ask_take_off(&targets, by_keyboard);
         }
         Some(Delete) => crate::confirm_window::ask_delete(targets, by_keyboard),
-        Some(EmptyRecycleBin) => crate::confirm_window::ask_empty(by_keyboard),
+        Some(EmptyRecycleBin) => {
+            // Vista/7's recycle sound, from the era pack when it holds one.
+            if let Some(style) = with_app(|app| app.bar_style).filter(|s| s.is_seven_like()) {
+                crate::era_assets::play(
+                    bevel_core::era_assets::PackEra::of(theme::Era::Win2000, style),
+                    "sounds/empty-recycle-bin",
+                );
+            }
+            crate::confirm_window::ask_empty(by_keyboard);
+        }
         Some(Rename) => {
             if let Some(t) = targets.into_iter().next() {
                 desktop::rename(t.id);
@@ -2029,6 +2044,16 @@ fn run_desktop_command_now(code: usize, by_keyboard: bool, ticket: u32) {
         Some(DesktopCommand::QuickSearch) => open_find(),
         Some(DesktopCommand::Support) => about_window::open_page(bevel_core::about::Part::Support),
         Some(DesktopCommand::UpdatePage) => about_window::open_page(bevel_core::about::Part::Updates),
+        // The Vista/7 desktop's own entries: Personalize opens Bevel95's own
+        // Control Panel, Screen resolution today's Windows' Display settings, and
+        // View's choices go to the desktop's thread.
+        Some(DesktopCommand::Personalize) => crate::start_menu::open_target(bevel_core::start::Target::ControlPanel),
+        Some(DesktopCommand::ScreenResolution) => crate::window_list::launch(WINDOWS_DISPLAY_SETTINGS),
+        Some(DesktopCommand::IconLarge) => desktop::set_icon_px(96),
+        Some(DesktopCommand::IconMedium) => desktop::set_icon_px(48),
+        Some(DesktopCommand::IconSmall) => desktop::set_icon_px(32),
+        Some(DesktopCommand::AlignToGrid) => desktop::toggle_align_grid(),
+        Some(DesktopCommand::ShowDesktopIcons) => desktop::toggle_show_icons(),
         // Only a drive in a folder window has it (the desktop shows no drives).
         Some(DesktopCommand::UnlockDrive) | None => {}
     }
@@ -4466,6 +4491,24 @@ fn tick(bar: HWND) {
     if let Some(ours) = with_app(|app| explore_is_ours(app.win_e, app.bar_style, start_menu::xp_own_folders())) {
         keys::set_explore(ours);
     }
+    // Classic Alt-Tab (lot 3): ours while the bar shows, the look has a switcher and
+    // settings say classic; the hook takes nothing else. Gadgets follow the look.
+    if let Some((on, gadget_era, showing)) = with_app(|app| {
+        (
+            app.alt_tab == AltTab::Classic
+                && bevel_core::alt_tab::Look::of(app.era, app.bar_style).is_some(),
+            match app.bar_style {
+                theme::BarStyle::Vista => Some(bevel_core::gadgets::GadgetEra::Vista),
+                theme::BarStyle::Seven => Some(bevel_core::gadgets::GadgetEra::Seven),
+                _ => None,
+            },
+            app.ours,
+        )
+    }) {
+        crate::alt_tab::set_enabled(on && showing);
+        crate::gadgets::sync(if showing { gadget_era } else { None });
+    }
+    crate::alt_tab::tick();
     // Under the XP style: an icon went inactive, or the opened notification area closes (GitHub
     // issue 13). The paint works out what holds now.
     if with_app(|app| app.xp_tray_wake.is_some_and(|w| Instant::now() >= w) && std::mem::take(&mut app.xp_tray_wake).is_some()).unwrap_or(false) {
@@ -6166,6 +6209,8 @@ fn on_destroy(bar: HWND) {
     desktop::hide();
     quick_launch::stop();
     tip::destroy();
+    crate::alt_tab::close();
+    crate::gadgets::end();
     keys::uninstall();
     // SAFETY: our own window, timers, hotkey and shell hook.
     unsafe {
@@ -7075,6 +7120,10 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         // Windows key + E, taken by the keyboard hook (2026-12-09): asked again here, as the look
         // may have changed since the press; an open menu of ours closes first.
+        m if m == crate::alt_tab::WM_ALT_TAB.id() => {
+            crate::alt_tab::on_key(wparam);
+            return 0;
+        }
         m if m == keys::WM_EXPLORE.id() => {
             let ours_now = with_app(|app| explore_is_ours(app.win_e, app.bar_style, start_menu::xp_own_folders())).unwrap_or(false);
             if ours() && ours_now {

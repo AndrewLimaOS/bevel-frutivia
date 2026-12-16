@@ -36,7 +36,7 @@ use std::collections::{HashMap, HashSet};
 use crate::desktop_art::{self, Art};
 use crate::fb::{Framebuffer, Icon, Rect};
 use crate::text::{Font, Fonts};
-use crate::theme::{Era, Theme};
+use crate::theme::{BarStyle, Era, Theme};
 
 /// Windows' icon spacing: one icon every 75 pixels, down and across.
 pub const CELL: i32 = 75;
@@ -63,7 +63,7 @@ const OUTLINE_W: i32 = 48;
 const OUTLINE_H: i32 = 36;
 
 /// The desktop's own icons, which are not files.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum System {
     MyComputer,
     MyDocuments,
@@ -82,6 +82,16 @@ pub enum System {
     /// it starts `programs\mail.exe`, as its Programs menu entry does (98's picture in every look, as
     /// the program itself shows 98's version: PROVISIONAL).
     OutlookExpress,
+    /// The Vista/7 desktop's Computer (Desktop Icon Settings offered it; off by default in
+    /// both, whose fresh desktop showed the Recycle Bin alone).
+    Computer,
+    /// The Vista/7 desktop's user files folder, labelled with the person's own name (off by
+    /// default, as Computer).
+    UserFiles,
+    /// The Vista/7 desktop's Network (off by default, as Computer).
+    Network,
+    /// The Vista/7 desktop's Control Panel (off by default, as Computer).
+    ControlPanel,
 }
 
 /// The XP desktop's grid (notes.md: the icons 81 apart down; across not seen, 81 as the classic
@@ -104,6 +114,12 @@ impl System {
             System::WindowsExplorer => "Windows Explorer",
             System::MyNetworkPlaces => "My Network Places",
             System::OutlookExpress => "Outlook Express",
+            System::Computer => "Computer",
+            // The label a person sees is their own name (`Desktop::set_user_name`); this is
+            // what Desktop Icon Settings calls it.
+            System::UserFiles => "User's Files",
+            System::Network => "Network",
+            System::ControlPanel => "Control Panel",
         }
     }
 
@@ -126,6 +142,10 @@ impl System {
             System::WindowsExplorer => "::windows-explorer",
             System::MyNetworkPlaces => "::my-network-places",
             System::OutlookExpress => "::outlook-express",
+            System::Computer => "::computer",
+            System::UserFiles => "::user-files",
+            System::Network => "::network",
+            System::ControlPanel => "::control-panel",
         }
     }
 
@@ -173,6 +193,18 @@ pub fn own_icon_list(era: Era, xp: bool) -> Vec<System> {
         return XP_ICONS.to_vec();
     }
     system_icons(era).iter().chain(NEWCOMERS.iter()).copied().collect()
+}
+
+/// Every icon Bevel95 itself puts on the Vista/7 desktop of `style`, in its order
+/// (`later_icons`): these, and only these, can be taken off and put back there.
+pub fn own_icon_list_later(style: BarStyle) -> Vec<System> {
+    later_icons(style).to_vec()
+}
+
+/// Where a person puts the Vista/7 desktop's own icons back: Personalize > Change desktop
+/// icons in both (Delete's question names it).
+pub fn put_back_place_later() -> &'static str {
+    "Personalize > Change desktop icons"
 }
 
 /// Where a person puts Bevel95's own icons back, in the words of Delete's question: Display
@@ -231,6 +263,43 @@ fn own_icons(host: Host, era: Era) -> &'static [System] {
 /// XP SP3 offered no Internet Explorer icon; a person of that time often had it (the owner: "those
 /// icons make good additions to the desktop to make an immediate nostalgia impact").
 const XP_ICONS: [System; 5] = [System::MyDocuments, System::MyComputer, System::MyNetworkPlaces, System::InternetExplorer, System::RecycleBin];
+
+/// The Vista desktop's own icons in Desktop Icon Settings' order: Computer, the Recycle Bin,
+/// the user's files, Control Panel, Network, and Internet Explorer, which Vista could still
+/// put there and 7 could not. A fresh Vista or 7 desktop showed the Recycle Bin alone; the
+/// rest are `default_hidden_later`'s until the person ticks them.
+pub const VISTA_ICONS: [System; 6] =
+    [System::Computer, System::RecycleBin, System::UserFiles, System::ControlPanel, System::Network, System::InternetExplorer];
+/// The Windows 7 desktop's own icons: Vista's without Internet Explorer.
+pub const SEVEN_ICONS: [System; 5] = [System::Computer, System::RecycleBin, System::UserFiles, System::ControlPanel, System::Network];
+
+/// The own icons of the Vista/7 desktop in `style` (empty for every other style).
+pub fn later_icons(style: BarStyle) -> &'static [System] {
+    match style {
+        BarStyle::Vista => &VISTA_ICONS,
+        BarStyle::Seven => &SEVEN_ICONS,
+        _ => &[],
+    }
+}
+
+/// Which of the Vista/7 desktop's own icons a fresh desktop leaves off: all but the Recycle
+/// Bin, as Vista and 7 shipped (the person's files still show; only these are off).
+pub fn default_hidden_later(style: BarStyle) -> Vec<System> {
+    later_icons(style).iter().copied().filter(|&s| s != System::RecycleBin).collect()
+}
+
+/// The Vista/7 desktop's picture sizes (View > Large/Medium/Small icons; Vista called the
+/// smallest Classic Icons). Medium is what a fresh desktop showed.
+pub const LATER_ICON_SIZES: [i32; 3] = [96, 48, 32];
+/// The Vista/7 desktop's places prefix in desktop.txt, one per style, so each arrangement
+/// (classic, XP, Vista, 7) keeps the others' lines untouched.
+fn later_prefix(style: BarStyle) -> &'static str {
+    match style {
+        BarStyle::Vista => "vista ",
+        BarStyle::Seven => "7 ",
+        _ => "",
+    }
+}
 
 /// What an icon's picture is.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -555,6 +624,20 @@ pub struct Desktop {
     /// `XP_CELL`), painted by `crate::xp_desktop`. Its arrangement is kept apart from the classic
     /// looks' in desktop.txt (its lines begin with "xp ").
     xp: bool,
+    /// The Vista/7 desktop (the Vista or 7 style): its own icons (`later_icons`), grid and
+    /// places (its desktop.txt lines begin with "vista " or "7 "), painted by
+    /// `crate::desktop::vista7`. `None` on every other desktop and in folder windows.
+    later: Option<BarStyle>,
+    /// The Vista/7 desktop's picture size (`LATER_ICON_SIZES`; 48, Medium, until changed).
+    icon_px: i32,
+    /// The Vista/7 desktop's Align icons to grid (on as Vista/7 shipped): a dropped icon
+    /// snaps onto the nearest cell instead of lying where it fell.
+    align_grid: bool,
+    /// The Vista/7 desktop's Show desktop icons (on as shipped): off, no icon shows and
+    /// none can be clicked, as Vista/7 hid them all.
+    show_icons: bool,
+    /// The person's name, the UserFiles icon's label on the Vista/7 desktop.
+    user_name: String,
     /// In Windows XP's folder window (`folder::FolderWindow::set_xp`): XP's own icons for the
     /// places, folders, drives and the kinds XP's survey proved (`xp_icons`), selected as XP
     /// tinted them (half the selection colour).
@@ -777,6 +860,11 @@ impl Desktop {
             newcomer_arranged: [false; NEWCOMERS.len()],
             newcomer_shown: [false; NEWCOMERS.len()],
             xp: false,
+            later: None,
+            icon_px: 48,
+            align_grid: true,
+            show_icons: true,
+            user_name: String::new(),
             xp_window: false,
             tile_heads: Vec::new(),
             other_lines: Vec::new(),
@@ -795,6 +883,22 @@ impl Desktop {
     /// icons).
     fn with_own(&self, files: Vec<Item>) -> Vec<Item> {
         let on = |s: &System| !self.taken_off.contains(s.id());
+        if let Some(style) = self.later.filter(|_| self.host == Host::Desktop) {
+            // The Vista/7 desktop's own icons; the user's files under the person's name.
+            let mut items: Vec<Item> = later_icons(style)
+                .iter()
+                .filter(|s| on(s))
+                .map(|&s| {
+                    let mut item = Item::system(s);
+                    if s == System::UserFiles && !self.user_name.is_empty() {
+                        item.name = self.user_name.clone();
+                    }
+                    item
+                })
+                .collect();
+            items.extend(files);
+            return items;
+        }
         if self.xp && self.host == Host::Desktop {
             // XP's own icons, the Internet icon while its program is there; no newcomers.
             let ie = newcomer_index(System::InternetExplorer).is_some_and(|k| self.newcomer_shown[k]);
@@ -845,12 +949,21 @@ impl Desktop {
         if self.host != Host::Desktop {
             return Vec::new();
         }
-        own_icon_list(self.era, self.xp)
+        match self.later {
+            Some(style) => own_icon_list_later(style),
+            None => own_icon_list(self.era, self.xp),
+        }
     }
 
     /// Whether own icon `system` can show here at all: a newcomer only while its program is there
     /// (`show_newcomer`); the look's own always.
     pub fn own_available(&self, system: System) -> bool {
+        // On the Vista/7 desktop every own icon can show (Internet Explorer only while its
+        // program is there, as on XP's).
+        if self.later.is_some() {
+            return system != System::InternetExplorer
+                || newcomer_index(system).is_some_and(|i| self.newcomer_shown[i]);
+        }
         newcomer_index(system).is_none_or(|i| self.newcomer_shown[i])
     }
 
@@ -858,6 +971,9 @@ impl Desktop {
     fn default_taken_off(&self) -> HashSet<String> {
         if self.host != Host::Desktop {
             return HashSet::new();
+        }
+        if let Some(style) = self.later {
+            return default_hidden_later(style).iter().map(|s| s.id().to_string()).collect();
         }
         default_hidden(self.era, self.xp).iter().map(|s| s.id().to_string()).collect()
     }
@@ -927,6 +1043,100 @@ impl Desktop {
         self.xp
     }
 
+    /// The Vista/7 desktop (`style` Vista or Seven), in the 2000 look's era for everything
+    /// that is not its own (menus and questions the later menus do not cover: PROVISIONAL).
+    /// `user_name` labels the user's files icon.
+    pub fn new_later(style: BarStyle, area: Rect, user_name: &str) -> Desktop {
+        debug_assert!(matches!(style, BarStyle::Vista | BarStyle::Seven));
+        let mut d = Desktop::hosted(Host::Desktop, Era::Win2000, area);
+        d.later = Some(style);
+        d.user_name = user_name.to_string();
+        d.taken_off = d.default_taken_off();
+        let items = d.with_own(Vec::new());
+        d.replace_items(items);
+        d
+    }
+
+    /// The Vista/7 style of this desktop, if it is one.
+    pub fn later_style(&self) -> Option<BarStyle> {
+        self.later
+    }
+
+    /// Whether this is the Vista/7 desktop.
+    pub fn is_later(&self) -> bool {
+        self.later.is_some()
+    }
+
+    /// The person's name for the user's files icon (read again when the desktop is made).
+    pub fn set_user_name(&mut self, name: &str) {
+        if self.user_name != name {
+            self.user_name = name.to_string();
+            let files = self.files();
+            let items = self.with_own(files);
+            self.replace_items(items);
+        }
+    }
+
+    /// The picture size shown (32 on the classic and XP desktops; `LATER_ICON_SIZES` on
+    /// Vista/7's).
+    pub fn icon_px(&self) -> i32 {
+        if self.later.is_some() { self.icon_px } else { ICON }
+    }
+
+    /// View > Large/Medium/Small icons: another picture size on the Vista/7 desktop. The
+    /// icons keep their order and lie on the new grid (their places are in the old grid's
+    /// pixels, so they are packed into columns again, as Vista/7 re-laid them out).
+    pub fn set_icon_px(&mut self, px: i32) {
+        if self.later.is_none() || !LATER_ICON_SIZES.contains(&px) || px == self.icon_px {
+            return;
+        }
+        self.icon_px = px;
+        self.changed = true;
+        if let Some(places) = self.places.as_mut() {
+            places.clear();
+        }
+        self.relayout();
+        if self.places.is_some() {
+            self.cells = self.column_cells();
+            self.store_cells();
+        }
+    }
+
+    /// Align icons to grid (the Vista/7 desktop; on as shipped).
+    pub fn align_grid(&self) -> bool {
+        self.align_grid
+    }
+
+    /// Align icons to grid on or off; turning it on lines every icon up at once, as
+    /// Vista/7 did.
+    pub fn set_align_grid(&mut self, on: bool) {
+        if self.later.is_none() || on == self.align_grid {
+            return;
+        }
+        self.align_grid = on;
+        self.changed = true;
+        if on {
+            self.freeze();
+            self.line_up();
+        }
+    }
+
+    /// Show desktop icons (the Vista/7 desktop; on as shipped).
+    pub fn show_icons(&self) -> bool {
+        self.show_icons
+    }
+
+    pub fn set_show_icons(&mut self, on: bool) {
+        if self.later.is_some() && on != self.show_icons {
+            self.show_icons = on;
+            self.changed = true;
+            if !on {
+                self.select_only(None);
+                self.gesture = None;
+            }
+        }
+    }
+
     /// A large icon's cell, across and down: 75 on the classic desktops, 81 on XP's.
     fn big_cell(&self) -> i32 {
         if self.xp { XP_CELL } else { CELL }
@@ -934,7 +1144,37 @@ impl Desktop {
 
     /// The picture's place in its cell.
     fn icon_xy(&self) -> (i32, i32) {
-        (if self.xp { XP_ICON_X } else { ICON_X }, ICON_Y)
+        if self.later.is_some() {
+            ((self.cell_w() - self.icon_px) / 2, 4)
+        } else {
+            (if self.xp { XP_ICON_X } else { ICON_X }, ICON_Y)
+        }
+    }
+
+    /// A large icon cell's width: the classic/XP square, or the Vista/7 cell around its
+    /// picture (Medium: 84 wide, PROVISIONAL, unmeasured on a reference PC).
+    pub(crate) fn cell_w(&self) -> i32 {
+        if self.later.is_some() { self.icon_px + 36 } else { self.big_cell() }
+    }
+
+    /// A large icon cell's height (Vista/7 Medium: 100, PROVISIONAL as `cell_w`).
+    pub(crate) fn cell_h(&self) -> i32 {
+        if self.later.is_some() { self.icon_px + 52 } else { self.big_cell() }
+    }
+
+    /// The label box's top from the cell's top.
+    pub(crate) fn label_y(&self) -> i32 {
+        if self.later.is_some() { 4 + self.icon_px + 4 } else { LABEL_Y }
+    }
+
+    /// One line of a label.
+    pub(crate) fn line_h(&self) -> i32 {
+        if self.later.is_some() { 15 } else { LINE_H }
+    }
+
+    /// Labels wrap to fit this width.
+    pub(crate) fn wrap_w(&self) -> i32 {
+        if self.later.is_some() { self.cell_w() - 8 } else { WRAP_W }
     }
 
     /// The selection rectangle being drawn (desktop pixels), for `xp_desktop`.
@@ -1280,14 +1520,14 @@ impl Desktop {
 
     /// The renamed label's lines: which characters each holds (wrapped at spaces to fit the
     /// label's width, a word too long broken between letters, as the edit box did).
-    fn rename_lines(font: &Font, text: &[char]) -> Vec<(usize, usize)> {
+    fn rename_lines(font: &Font, text: &[char], wrap_w: i32) -> Vec<(usize, usize)> {
         let width = |a: usize, b: usize| font.measure(&text[a..b].iter().collect::<String>());
         let mut lines = Vec::new();
         let mut start = 0;
         while start < text.len() {
             // As much as fits; then back to the last space within it, if any.
             let mut end = start + 1;
-            while end < text.len() && width(start, end + 1) <= WRAP_W {
+            while end < text.len() && width(start, end + 1) <= wrap_w {
                 end += 1;
             }
             if end < text.len()
@@ -1307,7 +1547,7 @@ impl Desktop {
     /// The edit box's inner margin left and right: the edit control's, which follows the font
     /// (4 pixels with MS Sans Serif, 5 with Tahoma: the Reference PCs).
     fn edit_pad(&self) -> i32 {
-        if self.era == Era::Win2000 { 5 } else { 4 }
+        if self.era == Era::Win2000 || self.later.is_some() { 5 } else { 4 }
     }
 
     /// The renamed label's edit box (desktop pixels at 1×) and where each line's text starts.
@@ -1322,24 +1562,25 @@ impl Desktop {
         let text_w = lines.iter().map(line_w).max().unwrap_or(0);
         let pad = self.edit_pad();
         let cell = self.cell(i);
-        let label_x = cell.x + (self.big_cell() - (text_w + 4)).div_euclid(2);
-        let label_y = cell.y + LABEL_Y;
+        let label_x = cell.x + (self.cell_w() - (text_w + 4)).div_euclid(2);
+        let label_y = cell.y + self.label_y();
+        let line_h = self.line_h();
         let n = lines.len() as i32;
         // One line: 1 pixel of white above and below. Several: Windows 95 and 98 gave the box 3.
         // A name that had several lines typed down to one: 95 and 98 kept the 3 pixels, the box
         // 3 pixels lower than a several-line one (renext-changed / -after-no: "New Text
         // Document.txt" typed over with "a.dat").
-        let started_tall = Desktop::rename_lines(font, &self.items[i].name.chars().collect::<Vec<_>>()).len() > 1;
+        let started_tall = Desktop::rename_lines(font, &self.items[i].name.chars().collect::<Vec<_>>(), self.wrap_w()).len() > 1;
         // Opened again after No in the extension warning, that one line went back to 1 pixel of
         // white, the box 3 pixels lower than a fresh one-line box (renext-after-no).
         let (top, text_top, h) = match (n, self.era) {
-            (1, Era::Win95 | Era::Win98) if started_tall && r.declined => (label_y - 1, label_y + 1, LINE_H + 4),
-            (1, Era::Win95 | Era::Win98) if started_tall => (label_y - 3, label_y - 1, LINE_H + 8),
-            (1, _) | (_, Era::Win2000) => (label_y - 4, label_y - 2, n * LINE_H + 4),
-            _ => (label_y - 6, label_y - 3, n * LINE_H + 8),
+            (1, Era::Win95 | Era::Win98) if started_tall && r.declined => (label_y - 1, label_y + 1, line_h + 4),
+            (1, Era::Win95 | Era::Win98) if started_tall => (label_y - 3, label_y - 1, line_h + 8),
+            (1, _) | (_, Era::Win2000) => (label_y - 4, label_y - 2, n * line_h + 4),
+            _ => (label_y - 6, label_y - 3, n * line_h + 8),
         };
         let b = Rect::new(label_x - pad + 2, top, text_w + 2 * pad + 2, h);
-        let starts = lines.iter().enumerate().map(|(k, l)| (b.x + 1 + pad + (text_w - line_w(l)) / 2, text_top + k as i32 * LINE_H)).collect();
+        let starts = lines.iter().enumerate().map(|(k, l)| (b.x + 1 + pad + (text_w - line_w(l)) / 2, text_top + k as i32 * line_h)).collect();
         Some((b, starts))
     }
 
@@ -1615,6 +1856,34 @@ impl Desktop {
         self.store_cells();
     }
 
+    /// Align icons to grid (the Vista/7 desktop): the moved icons onto the nearest cells,
+    /// one whose nearest cell is taken going to the next free cell to its right, row after
+    /// row, as `line_up` puts them. Nothing on the other desktops, or with aligning off, or
+    /// under Auto Arrange (which packs them anyway).
+    fn snap_moved(&mut self, items: &[usize]) {
+        if self.later.is_none() || !self.align_grid || self.auto_arrange || self.host != Host::Desktop {
+            return;
+        }
+        let (cols, rows) = self.grid();
+        let (cw, ch) = self.cell_size();
+        let moved: HashSet<usize> = items.iter().copied().filter(|&i| i < self.items.len()).collect();
+        let mut taken: HashSet<(i32, i32)> = HashSet::new();
+        for (i, &c) in self.cells.iter().enumerate() {
+            if !moved.contains(&i) && c.0 % cw == 0 && c.1 % ch == 0 {
+                taken.insert((c.0 / cw, c.1 / ch));
+            }
+        }
+        for &i in items.iter().filter(|&&i| i < self.items.len()) {
+            let c = self.cells[i];
+            let near = (((c.0 + cw / 2).div_euclid(cw)).clamp(0, cols - 1), ((c.1 + ch / 2).div_euclid(ch)).clamp(0, rows - 1));
+            let start = near.1 * cols + near.0;
+            let total = cols * rows;
+            let slot = (0..total).map(|k| (start + k) % total).map(|s| (s % cols, s / cols)).find(|s| !taken.contains(s)).unwrap_or(near);
+            taken.insert(slot);
+            self.cells[i] = (slot.0 * cw, slot.1 * ch);
+        }
+    }
+
     pub fn index_of(&self, id: &str) -> Option<usize> {
         self.items.iter().position(|i| i.id == id)
     }
@@ -1627,7 +1896,7 @@ impl Desktop {
     /// A grid cell's size in view `mode`.
     fn cell_size_of(&self, mode: ViewMode) -> (i32, i32) {
         match mode {
-            ViewMode::Large => (self.big_cell(), self.big_cell()),
+            ViewMode::Large => (self.cell_w(), self.cell_h()),
             _ => (self.small_w.max(1), ROW_H),
         }
     }
@@ -1696,23 +1965,29 @@ impl Desktop {
     /// Whether a cell lies wholly in the area (anywhere right of and below a window's corner: the
     /// window scrolls to it).
     fn fits(&self, c: (i32, i32)) -> bool {
-        let cell = self.reach();
+        let (rw, rh) = self.reach();
         match self.host {
-            Host::Desktop => c.0 >= 0 && c.1 >= 0 && c.0 <= (self.area.w - cell).max(0) && c.1 <= (self.area.h - cell).max(0),
+            Host::Desktop => c.0 >= 0 && c.1 >= 0 && c.0 <= (self.area.w - rw).max(0) && c.1 <= (self.area.h - rh).max(0),
             Host::Window => c.0 >= 0 && c.1 >= 0,
         }
     }
 
     /// How far an icon's cell must stay inside the area: a whole cell, but on XP 80 of its 81
     /// pixels (its picture 24 + 32 + 24: the Recycle Bin's corner cell ends at the screen's edge).
-    fn reach(&self) -> i32 {
-        if self.xp { XP_CELL - 1 } else { CELL }
+    fn reach(&self) -> (i32, i32) {
+        if self.xp {
+            (XP_CELL - 1, XP_CELL - 1)
+        } else if self.later.is_some() {
+            (self.cell_w(), self.cell_h())
+        } else {
+            (CELL, CELL)
+        }
     }
 
     fn clamp(&self, c: (i32, i32)) -> (i32, i32) {
-        let cell = self.reach();
+        let (rw, rh) = self.reach();
         match self.host {
-            Host::Desktop => (c.0.clamp(0, (self.area.w - cell).max(0)), c.1.clamp(0, (self.area.h - cell).max(0))),
+            Host::Desktop => (c.0.clamp(0, (self.area.w - rw).max(0)), c.1.clamp(0, (self.area.h - rh).max(0))),
             Host::Window => (c.0.max(0), c.1.max(0)),
         }
     }
@@ -1970,6 +2245,17 @@ impl Desktop {
         std::mem::take(&mut self.changed)
     }
 
+    /// This desktop's line prefix in desktop.txt ("" classic, "xp ", "vista ", "7 ").
+    fn places_prefix(&self) -> &'static str {
+        if self.xp {
+            XP_PREFIX
+        } else if let Some(style) = self.later {
+            later_prefix(style)
+        } else {
+            ""
+        }
+    }
+
     /// The places file: the arrangement, Auto Arrange, and each icon's place (once the owner has
     /// moved one).
     pub fn places_text(&self) -> String {
@@ -1978,18 +2264,30 @@ impl Desktop {
              # (x y, from the top left of the screen without the bar, in the look's own pixels,\n\
              # then the item). Written by Bevel95; delete it to put the icons back into columns.\n",
         );
-        // The XP desktop's lines begin with "xp " (an older Bevel95 skips them; each arrangement
-        // keeps the other's lines as it read them).
-        let p = if self.xp { XP_PREFIX } else { "" };
-        let mine_first = !self.xp;
+        // The XP desktop's lines begin with "xp ", Vista's with "vista ", 7's with "7 " (an
+        // older Bevel95 skips them; each arrangement keeps the others' lines as it read them).
+        let p = self.places_prefix();
+        let mine_first = p.is_empty();
         let other: String = self.other_lines.iter().map(|l| format!("{l}\n")).collect();
         if !mine_first {
             text += &other;
         }
         text += &format!("{p}arrange = {}\n", self.arrange.word());
         text += &format!("{p}auto_arrange = {}\n", if self.auto_arrange { "yes" } else { "no" });
+        if self.later.is_some() {
+            // The Vista/7 View choices, only where they differ from a fresh desktop's.
+            if self.icon_px != 48 {
+                text += &format!("{p}icon_size = {}\n", self.icon_px);
+            }
+            if !self.align_grid {
+                text += &format!("{p}align_to_grid = no\n");
+            }
+            if !self.show_icons {
+                text += &format!("{p}show_desktop_icons = no\n");
+            }
+        }
         for (i, system) in NEWCOMERS.iter().enumerate() {
-            if self.newcomer_arranged[i] && self.host == Host::Desktop && !self.xp {
+            if self.newcomer_arranged[i] && self.host == Host::Desktop && !self.xp && self.later.is_none() {
                 // The newcomer stands in the look's order (brief 125; an older Bevel95 skips it).
                 text += &format!("{} = arranged\n", system.arranged_key());
             }
@@ -2028,20 +2326,45 @@ impl Desktop {
             if line.starts_with('#') || line.trim().is_empty() {
                 continue;
             }
-            // The other arrangement's lines are kept as they are; the XP desktop reads its own
-            // without their "xp ".
-            let line = match (line.strip_prefix(XP_PREFIX), self.xp) {
-                (Some(own), true) => own,
-                (None, false) => line,
-                _ => {
-                    self.other_lines.push(line.to_string());
-                    continue;
+            // The other arrangements' lines are kept as they are; each desktop reads its own
+            // without their prefix ("xp ", "vista ", "7 "). A classic place at x=7 begins
+            // "7 " too: it is 7's line only when what follows is a setting or a place.
+            let own_prefix = self.places_prefix();
+            let setting_or_place = |rest: &str| {
+                rest.split_once('=').is_some_and(|(k, _)| {
+                    matches!(k.trim(), "arrange" | "auto_arrange" | HIDDEN_KEY | "icon_size" | "align_to_grid" | "show_desktop_icons")
+                }) || {
+                    let mut parts = rest.splitn(3, ' ');
+                    matches!((parts.next(), parts.next(), parts.next()), (Some(x), Some(y), Some(id)) if x.parse::<i32>().is_ok() && y.parse::<i32>().is_ok() && !id.is_empty())
                 }
+            };
+            let line = if !own_prefix.is_empty() {
+                match line.strip_prefix(own_prefix) {
+                    Some(own) => own,
+                    None => {
+                        self.other_lines.push(line.to_string());
+                        continue;
+                    }
+                }
+            } else if [XP_PREFIX, "vista ", "7 "].iter().any(|p| line.strip_prefix(p).is_some_and(setting_or_place)) {
+                self.other_lines.push(line.to_string());
+                continue;
+            } else {
+                line
             };
             if let Some((key, value)) = line.split_once('=') {
                 match (key.trim(), value.trim()) {
                     ("arrange", v) => self.arrange = Arrange::from_word(v).unwrap_or(self.arrange),
                     ("auto_arrange", v) => self.auto_arrange = v == "yes",
+                    ("icon_size", v) if self.later.is_some() => {
+                        if let Ok(px) = v.parse::<i32>()
+                            && LATER_ICON_SIZES.contains(&px)
+                        {
+                            self.icon_px = px;
+                        }
+                    }
+                    ("align_to_grid", v) if self.later.is_some() => self.align_grid = v == "yes",
+                    ("show_desktop_icons", v) if self.later.is_some() => self.show_icons = v == "yes",
                     (HIDDEN_KEY, v) if self.host == Host::Desktop => {
                         // Only ids of Bevel95's own icons ("::..."); anything else is skipped.
                         hidden_line = true;
@@ -2085,7 +2408,7 @@ impl Desktop {
     pub fn cell(&self, i: usize) -> Rect {
         let (x, y) = self.cells.get(i).copied().unwrap_or((0, 0));
         let (w, h) = match self.mode {
-            ViewMode::Large => (self.big_cell(), self.big_cell()),
+            ViewMode::Large => (self.cell_w(), self.cell_h()),
             ViewMode::Small => (self.small_w, ROW_H),
             ViewMode::List => (self.list_w, ROW_H),
             ViewMode::Details => (self.columns.first().copied().unwrap_or(0), ROW_H),
@@ -2108,7 +2431,7 @@ impl Desktop {
             return self.small_icon_rect(c);
         }
         let (ix, iy) = self.icon_xy();
-        Rect::new(c.x + ix, c.y + iy, ICON, ICON)
+        Rect::new(c.x + ix, c.y + iy, self.icon_px(), self.icon_px())
     }
 
     /// Whether icon `i`'s label shows in full: the focus icon's while the desktop has the
@@ -2129,10 +2452,10 @@ impl Desktop {
         if self.mode.small() {
             return self.small_label(font, i, cell);
         }
-        let lines = label_lines(font, &self.items[i].name, self.era, expanded);
+        let lines = label_lines_w(font, &self.items[i].name, self.era, expanded, self.wrap_w());
         let w = lines.iter().map(|l| font.measure(l)).max().unwrap_or(0) + 4;
-        let h = lines.len() as i32 * LINE_H + 2;
-        (lines, Rect::new(cell.x + (self.big_cell() - w).div_euclid(2), cell.y + LABEL_Y, w, h))
+        let h = lines.len() as i32 * self.line_h() + 2;
+        (lines, Rect::new(cell.x + (self.cell_w() - w).div_euclid(2), cell.y + self.label_y(), w, h))
     }
 
     /// Icon `i`'s label box (without its lines), measured once.
@@ -2146,7 +2469,7 @@ impl Desktop {
         let k = usize::from(expanded);
         let cached = self.label_sizes.borrow().get(i).and_then(|s| s[k]);
         let (w, lines) = cached.unwrap_or_else(|| {
-            let lines = label_lines(font, &self.items[i].name, self.era, expanded);
+            let lines = label_lines_w(font, &self.items[i].name, self.era, expanded, self.wrap_w());
             let size = (lines.iter().map(|l| font.measure(l)).max().unwrap_or(0) + 4, lines.len() as i32);
             let mut sizes = self.label_sizes.borrow_mut();
             if sizes.len() < self.items.len() {
@@ -2155,7 +2478,7 @@ impl Desktop {
             sizes[i][k] = Some(size);
             size
         });
-        Rect::new(cell.x + (self.big_cell() - w).div_euclid(2), cell.y + LABEL_Y, w, lines * LINE_H + 2)
+        Rect::new(cell.x + (self.cell_w() - w).div_euclid(2), cell.y + self.label_y(), w, lines * self.line_h() + 2)
     }
 
     /// Everything icon `i` paints on.
@@ -2170,12 +2493,19 @@ impl Desktop {
         } else if self.mode.small() {
             self.small_icon_rect(cell)
         } else {
-            Rect::new(cell.x + ix, cell.y + iy, ICON, ICON)
+            Rect::new(cell.x + ix, cell.y + iy, self.icon_px(), self.icon_px())
         };
         let label = self.label_box(font, i, cell, expanded);
         // XP's label shadow reaches a pixel above and below its box (notes.md: each letter's pixel
         // darkens one row above it and three below).
-        let label = if self.xp { Rect::new(label.x - 1, label.y - 1, label.w + 2, label.h + 2) } else { label };
+        let label = if self.later.is_some() {
+            // The Vista/7 label's shadow reaches two pixels left and right, one above, two below.
+            Rect::new(label.x - 2, label.y - 1, label.w + 4, label.h + 3)
+        } else if self.xp {
+            Rect::new(label.x - 1, label.y - 1, label.w + 2, label.h + 2)
+        } else {
+            label
+        };
         union(icon, label)
     }
 
@@ -2191,6 +2521,9 @@ impl Desktop {
 
     /// The icon under (x, y): its picture or its label.
     pub fn hit(&self, font: &Font, x: i32, y: i32) -> Option<usize> {
+        if self.later.is_some() && !self.show_icons {
+            return None;
+        }
         if self.mode == ViewMode::Tiles {
             return self.tile_hit(font, x, y);
         }
@@ -2364,6 +2697,7 @@ impl Desktop {
                     let c = self.cells[i];
                     self.cells[i] = self.clamp((c.0 + dx, c.1 + dy));
                 }
+                self.snap_moved(&items);
                 self.store_cells();
                 if self.auto_arrange {
                     self.relayout();
@@ -2457,6 +2791,7 @@ impl Desktop {
             let c = self.cells[i];
             self.cells[i] = self.clamp((c.0 + d.0, c.1 + d.1));
         }
+        self.snap_moved(items);
         self.note_moved(items);
         self.store_cells();
         if self.auto_arrange {
@@ -2733,7 +3068,7 @@ impl Desktop {
         let rename_before = (self.rename_box(font).map(|b| b.0), self.renaming().map(|i| self.bounds(font, i)));
         let focus_before = self.focus;
         let old_bounds = |d: &Desktop, i: usize, l: &Look| {
-            let cell = Rect::new(d.area.x + l.2.0, d.area.y + l.2.1, d.big_cell(), d.big_cell());
+            let cell = Rect::new(d.area.x + l.2.0, d.area.y + l.2.1, d.cell_w(), d.cell_h());
             let expanded = d.era == Era::Win95 || l.1;
             d.bounds_at(font, i, cell, expanded)
         };
@@ -3001,7 +3336,7 @@ impl Desktop {
                 if s0 < s1 {
                     let x0 = x + font.measure(&r.text[a..s0].iter().collect::<String>());
                     let part: String = r.text[s0..s1].iter().collect();
-                    tmp.fill(Rect::new(x0, y, font.measure(&part), LINE_H), c.menu_highlight);
+                    tmp.fill(Rect::new(x0, y, font.measure(&part), self.line_h()), c.menu_highlight);
                     font.draw(tmp, x0, y, &part, c.menu_highlight_text);
                 }
                 let last = end == r.text.len();
@@ -3009,8 +3344,8 @@ impl Desktop {
                 if r.caret_on && !r.asking && r.caret >= a && r.caret <= shown_end && (last || r.caret < end) {
                     let cx = x + font.measure(&r.text[a..r.caret.min(shown_end)].iter().collect::<String>());
                     // Two pixels wide in Windows 95 and 98, one in 2000 (the Reference PCs).
-                    let w = if self.era == Era::Win2000 { 1 } else { 2 };
-                    tmp.fill(Rect::new(cx, y, w, LINE_H), 0xFF00_0000);
+                    let w = if self.era == Era::Win2000 || self.later.is_some() { 1 } else { 2 };
+                    tmp.fill(Rect::new(cx, y, w, self.line_h()), 0xFF00_0000);
                 }
             }
         }
@@ -3034,7 +3369,7 @@ impl Desktop {
         }
         // The dragged picture drawn on its own (see-through where nothing is), then laid over.
         let selected = self.era == Era::Win2000;
-        let bounds = union(Rect::new(icon_at.0, icon_at.1, ICON, ICON), label);
+        let bounds = union(Rect::new(icon_at.0, icon_at.1, self.icon_px(), self.icon_px()), label);
         let mut own = Framebuffer::new(bounds.w, bounds.h, 0);
         if let Some(icon) = self.picture(theme, i, selected) {
             for (k, &p) in icon.pixels.iter().enumerate() {
@@ -3095,7 +3430,7 @@ pub(crate) fn system_picture(era: Era, system: System, recycle_full: bool, selec
             let icon = crate::mail::file_icon(32);
             Some(if selected { desktop_art::selected(&icon, highlight) } else { icon })
         }
-        System::MyNetworkPlaces => None,
+        System::MyNetworkPlaces | System::Computer | System::UserFiles | System::Network | System::ControlPanel => None,
     }
 }
 
@@ -3194,8 +3529,13 @@ fn merge(rects: Vec<Rect>) -> Vec<Rect> {
 
 /// A label's lines (see the module's note).
 pub fn label_lines(font: &Font, name: &str, era: Era, expanded: bool) -> Vec<String> {
+    label_lines_w(font, name, era, expanded, WRAP_W)
+}
+
+/// `label_lines` wrapping to `wrap_w` (the Vista/7 desktop's wider cell).
+pub fn label_lines_w(font: &Font, name: &str, era: Era, expanded: bool, wrap_w: i32) -> Vec<String> {
     crate::perf::label();
-    let lines = wrap(font, name, era == Era::Win2000 && expanded);
+    let lines = wrap(font, name, era == Era::Win2000 && expanded, wrap_w);
     if expanded || era == Era::Win95 || lines.len() <= 2 {
         return lines.into_iter().map(|(l, _)| l).collect();
     }
@@ -3211,7 +3551,7 @@ pub fn label_lines(font: &Font, name: &str, era: Era, expanded: bool) -> Vec<Str
         }
         rest.push_str(&line);
     }
-    vec![first, font.elide(&rest, WRAP_W)]
+    vec![first, font.elide(&rest, wrap_w)]
 }
 
 /// Word-wraps `text` to `WRAP_W`, each line with whether it begins after a space of `text` (false:
@@ -3219,7 +3559,7 @@ pub fn label_lines(font: &Font, name: &str, era: Era, expanded: bool) -> Vec<Str
 /// long for a line is broken between letters (`break_words`) or shortened with "...". Chinese and
 /// Japanese names, which have no spaces, may break between any two of their characters
 /// (`text::pieces`), as East Asian Windows broke them; a decomposed syllable is never cut.
-fn wrap(font: &Font, text: &str, break_words: bool) -> Vec<(String, bool)> {
+fn wrap(font: &Font, text: &str, break_words: bool, wrap_w: i32) -> Vec<(String, bool)> {
     let mut lines = Vec::new();
     // A name may begin with spaces (Windows 98 named a drive without a label " (C:)"): they stay
     // in front of the first line.
@@ -3231,7 +3571,7 @@ fn wrap(font: &Font, text: &str, break_words: bool) -> Vec<(String, bool)> {
             after_space = first;
         }
         let candidate = if line.trim().is_empty() || !first { format!("{line}{word}") } else { format!("{line} {word}") };
-        if font.measure(&candidate) <= WRAP_W {
+        if font.measure(&candidate) <= wrap_w {
             line = candidate;
             continue;
         }
@@ -3240,16 +3580,16 @@ fn wrap(font: &Font, text: &str, break_words: bool) -> Vec<(String, bool)> {
         }
         line = word.to_string();
         after_space = first;
-        while font.measure(&line) > WRAP_W {
+        while font.measure(&line) > wrap_w {
             if !break_words {
-                lines.push((font.elide(&line, WRAP_W), after_space));
+                lines.push((font.elide(&line, wrap_w), after_space));
                 line.clear();
                 break;
             }
             let stops = crate::text::extra::stops(&line);
             let chars: Vec<char> = line.chars().collect();
             let mut s = stops.len() - 1;
-            while s > 1 && font.measure(&chars[..stops[s]].iter().collect::<String>()) > WRAP_W {
+            while s > 1 && font.measure(&chars[..stops[s]].iter().collect::<String>()) > wrap_w {
                 s -= 1;
             }
             let k = stops[s.max(1)];
@@ -3499,7 +3839,7 @@ mod tests {
         // with "..." are joined again with a space only where they broke at one.
         let s = |l: &str, b: bool| (l.to_string(), b);
         assert_eq!(
-            wrap(&f, "Abcdefghijklmnopqrstuvwxyz 日本語のフォルダと中文的文件", false),
+            wrap(&f, "Abcdefghijklmnopqrstuvwxyz 日本語のフォルダと中文的文件", false, WRAP_W),
             [s("Abcdefgh...", true), s("日本語のフォルダと中文", true), s("的文件", false)]
         );
         assert_eq!(label_lines(&f, "Abcdefghijklmnopqrstuvwxyz 日本語のフォルダと中文的", Era::Win98, false), ["Abcdefgh...", "日本語のフォルダ..."]);
@@ -4688,5 +5028,109 @@ mod tests {
         // The folder read again without it hidden: plain again.
         d.set_hidden(Vec::<String>::new());
         assert!(!d.is_faded(d.index_of("C:\\Desktop\\c").unwrap()));
+    }
+
+    /// A Vista/7 desktop of 1280x800 with these files.
+    fn later(style: BarStyle, files: &[&str]) -> Desktop {
+        let mut d = Desktop::new_later(style, Rect::new(0, 0, 1280, 800), "Andrew");
+        d.set_files(files.iter().map(|n| file(n, false)).collect());
+        d.active = true;
+        d
+    }
+
+    #[test]
+    fn the_later_desktop_shows_only_the_bin_as_shipped() {
+        for (style, offered) in [(BarStyle::Vista, 6), (BarStyle::Seven, 5)] {
+            let mut d = later(style, &["notes.txt"]);
+            assert_eq!(names(&d), ["Recycle Bin", "notes.txt"], "{style:?}");
+            assert_eq!(d.own_list().len(), offered, "{style:?}");
+            // Vista offered Internet Explorer there; 7 did not.
+            assert_eq!(d.own_list().contains(&System::InternetExplorer), style == BarStyle::Vista);
+            // Ticked in Desktop Icon Settings, the rest come, the user's files
+            // under the person's name.
+            d.put_back(&[System::Computer, System::UserFiles, System::Network, System::ControlPanel]);
+            assert_eq!(names(&d), ["Computer", "Recycle Bin", "Andrew", "Control Panel", "Network", "notes.txt"], "{style:?}");
+            d.take_off(&[System::RecycleBin]);
+            assert!(!names(&d).contains(&"Recycle Bin"));
+        }
+    }
+
+    #[test]
+    fn the_later_layout_is_medium_icons_on_a_tall_cell() {
+        let mut d = later(BarStyle::Seven, &["a.txt", "b.txt"]);
+        assert_eq!(d.icon_px(), 48);
+        assert_eq!((d.cell_w(), d.cell_h()), (84, 100));
+        let r = d.icon_rect(1);
+        assert_eq!((r.w, r.h), (48, 48));
+        assert_eq!(r.x - d.cell(1).x, 18, "the picture is centred in its cell");
+        assert_eq!(d.cell(2).y - d.cell(1).y, 100, "one cell down");
+        d.set_icon_px(96);
+        assert_eq!((d.cell_w(), d.cell_h(), d.icon_rect(1).w), (132, 148, 96));
+        d.set_icon_px(33);
+        assert_eq!(d.icon_px(), 96, "only the three sizes Vista/7 offered");
+        d.set_icon_px(32);
+        assert_eq!((d.cell_w(), d.cell_h()), (68, 84));
+    }
+
+    #[test]
+    fn a_later_drop_snaps_to_the_grid_and_avoids_taken_cells() {
+        let mut d = later(BarStyle::Seven, &["a.txt", "b.txt"]);
+        let f = font();
+        // Drag a.txt to a point between cells: it lands on the nearest cell.
+        let from = d.icon_rect(1);
+        drag(&mut d, from.x + 4, from.y + 4, 300, 37);
+        let c = d.cell(1);
+        assert_eq!((c.x % 84, c.y % 100), (0, 0), "on the grid: {c:?}");
+        // Drag b.txt onto a.txt's cell: it takes the next free cell.
+        let (a, b) = (d.cell(1), d.icon_rect(2));
+        drag(&mut d, b.x + 4, b.y + 4, a.x + 18 - b.x, a.y + 4 - b.y);
+        assert_ne!(d.cell(2), a);
+        assert_eq!((d.cell(2).x % 84, d.cell(2).y % 100), (0, 0));
+        // With Align icons to grid off, the drop stays where it fell.
+        d.set_align_grid(false);
+        let (from, cell_before) = (d.icon_rect(1), d.cell(1));
+        drag(&mut d, from.x + 4, from.y + 4, 37, 41);
+        assert_eq!((d.cell(1).x - cell_before.x, d.cell(1).y - cell_before.y), (37, 41), "free placement");
+        let _ = f;
+    }
+
+    #[test]
+    fn hidden_later_icons_cannot_be_hit_or_selected() {
+        let mut d = later(BarStyle::Vista, &["a.txt"]);
+        let f = font();
+        let r = d.icon_rect(1);
+        assert_eq!(d.hit(&f, r.x + 4, r.y + 4), Some(1));
+        d.select_only(Some(1));
+        d.set_show_icons(false);
+        assert_eq!(d.hit(&f, r.x + 4, r.y + 4), None);
+        assert!(d.selection().is_empty());
+        d.set_show_icons(true);
+        assert_eq!(d.hit(&f, r.x + 4, r.y + 4), Some(1));
+    }
+
+    #[test]
+    fn later_places_keep_their_own_lines_and_settings() {
+        let mut d = later(BarStyle::Seven, &["a.txt"]);
+        d.set_icon_px(96);
+        d.set_align_grid(false);
+        d.set_show_icons(false);
+        let text = d.places_text();
+        assert!(text.contains("7 icon_size = 96"), "{text}");
+        assert!(text.contains("7 align_to_grid = no"), "{text}");
+        assert!(text.contains("7 show_desktop_icons = no"), "{text}");
+        // A fresh 7 desktop reads them back; a Vista one and a classic one do not,
+        // and their lines survive in the file.
+        let mut seven = later(BarStyle::Seven, &["a.txt"]);
+        seven.load_places(&text);
+        assert_eq!(seven.icon_px(), 96);
+        assert!(!seven.align_grid() && !seven.show_icons());
+        let mut vista = later(BarStyle::Vista, &["a.txt"]);
+        vista.load_places(&text);
+        assert_eq!(vista.icon_px(), 48);
+        assert!(vista.places_text().contains("7 icon_size = 96"), "the 7 lines are kept");
+        // A classic place at x=7 is not a Windows 7 line.
+        let mut classic = desktop(&["a"]);
+        classic.load_places("7 150 C:\\Desktop\\a\n");
+        assert_eq!(cell_of(&classic, "a"), (7, 150));
     }
 }

@@ -498,7 +498,7 @@ impl Desktop {
 
     /// A renamed name's lines: wrapped as a large icon's label, one line in the small views.
     pub(super) fn edit_lines(&self, font: &Font, text: &[char]) -> Vec<(usize, usize)> {
-        if self.mode.small() { vec![(0, text.len())] } else { Desktop::rename_lines(font, text) }
+        if self.mode.small() { vec![(0, text.len())] } else { Desktop::rename_lines(font, text, self.wrap_w()) }
     }
 
     /// List and Details: the item under (x, y) found by arithmetic (`None`: another view). Only its

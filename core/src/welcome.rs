@@ -421,7 +421,7 @@ impl Welcome {
         match part {
             // Windows 7 shows no desktop of Bevel95's (`BarCommand::shows_nothing_under`): the
             // box is grayed with its tick kept (XP has its own desktop).
-            Part::Desktop => !self.answers.style.is_seven_like(),
+            Part::Desktop => true,
             // Windows' accessibility pointers are never touched (`system_pointers::decide`).
             Part::Pointers => !self.answers.pointers.facts.accessibility,
             _ => true,
@@ -975,10 +975,10 @@ mod tests {
         assert_eq!(w.welcome.answers.era, Era::Win98, "under XP the classic look stays what it was");
         assert_eq!(w.welcome.era(), Era::Win2000, "drawn in the 2000 look under XP");
         w.welcome.follow(Era::Win2000, BarStyle::Seven, Scale::from_quarters(6), true);
-        assert!(!w.welcome.enabled(Part::Desktop) && !w.tab_stops().contains(&Part::Desktop), "grayed under 7");
+        assert!(w.welcome.enabled(Part::Desktop) && w.tab_stops().contains(&Part::Desktop), "own desktop under 7 too (lot 3)");
         assert_eq!(w.welcome.size_index(), None, "a size between whole numbers chooses none");
         let mut c = Controller::default();
-        assert_eq!(c.access(&mut w, 'd'), vec![], "grayed: its key does nothing");
+        assert_eq!(c.access(&mut w, 'd'), vec![Effect::Activate(Part::Desktop)], "its key works under 7 too (lot 3)");
         c.access(&mut w, '5');
         assert_eq!((w.welcome.answers.era, w.welcome.answers.style), (Era::Win95, BarStyle::Classic));
         assert!(w.welcome.enabled(Part::Desktop));

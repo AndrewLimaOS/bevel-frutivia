@@ -192,6 +192,57 @@ pub struct Look {
     pub win31: bool,
 }
 
+/// The Vista/7 desktop's style, when this look is Vista's or 7's (its own desktop,
+/// `bevel_core::desktop::vista7`): the theme carries the bar style, so `Look` needs
+/// no new field and the bar's construction of it is unchanged.
+pub fn later_style(look: &Look) -> Option<bevel_core::theme::BarStyle> {
+    look.theme.bar_style.is_seven_like().then_some(look.theme.bar_style)
+}
+
+/// The Vista/7 desktop's View choices as they stand, for its menu's ticks: written
+/// by the desktop's thread (`save_if_changed`), read by the bar's (the menu).
+static LATER_VIEW: Mutex<Option<bevel_core::desktop::LaterView>> = Mutex::new(None);
+
+pub fn later_view() -> Option<bevel_core::desktop::LaterView> {
+    LATER_VIEW.lock().ok().and_then(|v| *v)
+}
+
+/// The era asset pack's wallpaper for `style`, decoded in memory (the file itself
+/// is never rewritten): `wallpaper/default` in the person's own pack, its
+/// SHA-256 verified against the manifest before use, as Athrio ordered
+/// (2026-12-16). None while the pack has none -- the neutral aurora drawn by
+/// code stands then. Read once per style; a pack extracted while the bar runs is
+/// met at the next start.
+fn pack_wallpaper(style: bevel_core::theme::BarStyle) -> Option<std::sync::Arc<bevel_core::display::Picture>> {
+    use bevel_core::era_assets::{self as pack, PackEra};
+    static READ: Mutex<Option<(bevel_core::theme::BarStyle, Option<std::sync::Arc<bevel_core::display::Picture>>)>> = Mutex::new(None);
+    if let Some((read_style, picture)) = READ.lock().ok().and_then(|r| r.clone())
+        && read_style == style
+    {
+        return picture;
+    }
+    let era = PackEra::of(Era::Win2000, style);
+    let dir = crate::log::data_dir().join("assets").join(era.dir());
+    let picture = (|| {
+        let text = std::fs::read_to_string(dir.join("manifest.txt")).ok()?;
+        let (manifest, _warnings) = pack::parse_manifest(&text);
+        let file = manifest.file("wallpaper/default")?;
+        let want = manifest.sha256("wallpaper/default")?;
+        let bytes = std::fs::read(dir.join(file)).ok()?;
+        if bevel_core::package::sha256(&bytes) != want {
+            log("desktop: the era pack's wallpaper does not match its manifest fingerprint; not used");
+            return None;
+        }
+        let picture = bevel_core::jpeg::decode(&bytes)?;
+        log("desktop: the era pack's wallpaper (the owner's own medium, fingerprint verified)");
+        Some(std::sync::Arc::new(picture))
+    })();
+    if let Ok(mut read) = READ.lock() {
+        *read = Some((style, picture.clone()));
+    }
+    picture
+}
+
 /// A minimized window as an icon on the 3.1 desktop (`win31.rs` makes them on the bar's thread).
 #[derive(Clone, Debug)]
 pub struct Win31Icon {
@@ -356,7 +407,13 @@ static WM_ITEMS: Private = Private::new("Bevel95.Desktop.Items");
 /// Shows the desktop in `look`; if it is showing already, it takes the look (a new look, size
 /// or screen). The window is made on the desktop's own thread (`run`); nothing here waits.
 pub fn show(look: Look) {
-    let color = if look.xp { bevel_core::xp_desktop::DESKTOP } else { look.theme.colors.desktop };
+    let color = if look.xp {
+        bevel_core::xp_desktop::DESKTOP
+    } else if later_style(&look).is_some() {
+        bevel_core::desktop::vista7::DESKTOP
+    } else {
+        look.theme.colors.desktop
+    };
     COLOR.store(colorref(color), Ordering::SeqCst);
     let era = look.theme.era;
     if let Ok(mut l) = LOOK.lock() {
@@ -818,6 +875,13 @@ use bevel_winkit::log::{counted, worth_a_line};
 static WM_ARRANGE: Private = Private::new("Bevel95.Desktop.Arrange");
 const LAYOUT_AUTO: usize = 100;
 const LAYOUT_LINE_UP: usize = 101;
+/// The Vista/7 desktop's View entries (`WM_ARRANGE` codes): icon sizes, Align
+/// icons to grid, Show desktop icons.
+const LAYOUT_ICON_LARGE: usize = 102;
+const LAYOUT_ICON_MEDIUM: usize = 103;
+const LAYOUT_ICON_SMALL: usize = 104;
+const LAYOUT_ALIGN_GRID: usize = 105;
+const LAYOUT_SHOW_ICONS: usize = 106;
 /// Sent by a live test (`private/probes/desktop-move`): which icon is at (wParam, lParam), window
 /// pixels? Answers with a number made from its item's id (`id_code`), or 0 if none is there. It
 /// only answers, so a test can make sure an icon is its own before it touches it.
@@ -1122,6 +1186,25 @@ pub fn line_up() {
     post_layout(LAYOUT_LINE_UP);
 }
 
+/// View > Large/Medium/Small icons (the Vista/7 desktop).
+pub fn set_icon_px(px: i32) {
+    post_layout(match px {
+        96 => LAYOUT_ICON_LARGE,
+        32 => LAYOUT_ICON_SMALL,
+        _ => LAYOUT_ICON_MEDIUM,
+    });
+}
+
+/// View > Align icons to grid (the Vista/7 desktop).
+pub fn toggle_align_grid() {
+    post_layout(LAYOUT_ALIGN_GRID);
+}
+
+/// View > Show desktop icons (the Vista/7 desktop).
+pub fn toggle_show_icons() {
+    post_layout(LAYOUT_SHOW_ICONS);
+}
+
 use bevel_core::desktop_icons::System;
 
 /// Posted to the desktop window: Bevel95's own icons to take off or put back are waiting in
@@ -1158,7 +1241,11 @@ pub fn ask_take_off(targets: &[Target], by_keyboard: bool) {
     let systems: Vec<System> = targets.iter().filter_map(|t| if let ItemKind::System(s) = t.kind { Some(s) } else { None }).collect();
     // Where they come back: Display Properties > Effects in 98 and 2000, Desktop Icons in 95 and XP.
     let place = crate::bar::with_app(|app| {
-        bevel_core::desktop_icons::put_back_place(app.era, app.bar_style == bevel_core::theme::BarStyle::Xp)
+        if app.bar_style.is_seven_like() {
+            bevel_core::desktop_icons::put_back_place_later()
+        } else {
+            bevel_core::desktop_icons::put_back_place(app.era, app.bar_style == bevel_core::theme::BarStyle::Xp)
+        }
     })
     .unwrap_or_else(|| bevel_core::desktop_icons::put_back_place(bevel_core::theme::Era::Win95, false));
     let question = match targets {
@@ -1302,6 +1389,16 @@ fn with_state_value<R>(hwnd: HWND, change: impl FnOnce(&mut State, &Font) -> (R,
 /// Writes the places file when the places, the arrangement or Auto Arrange changed.
 fn save_if_changed(view: &mut Desktop) {
     AUTO_ARRANGE.store(view.auto_arrange(), Ordering::SeqCst);
+    if view.is_later()
+        && let Ok(mut later) = LATER_VIEW.lock()
+    {
+        *later = Some(bevel_core::desktop::LaterView {
+            icon_px: view.icon_px(),
+            auto_arrange: view.auto_arrange(),
+            align_grid: view.align_grid(),
+            show_icons: view.show_icons(),
+        });
+    }
     publish_own_icons(view);
     if view.take_changed()
         && let Err(e) = bevel_winkit::state_file::save(&places_file(), &view.places_text())
@@ -1322,7 +1419,8 @@ fn repaint(hwnd: HWND, st: &mut State, r: Rect) {
     if r.w <= 0 || r.h <= 0 {
         return;
     }
-    let d = if let Some(xp) = st.xp.as_mut() {
+    let d = if st.look.xp {
+        let xp = st.xp.as_mut().expect("the XP ground is made with the look");
         // The XP desktop: painted straight at the screen's pixels. The person's own items above
         // size 1: Windows' picture at the box's size, read by the bar's store off this thread
         // (`seven_store`: a stand-in until it arrives, tried again, a repaint when it comes).
@@ -1330,6 +1428,14 @@ fn repaint(hwnd: HWND, st: &mut State, r: Rect) {
         crate::seven_store::want_sized(crate::seven_store::Asker::Desktop, &xp_desktop::live_wants(&st.view, st.look.scale, st.look.xp_upscaled));
         let live = |file: &str, n: i32| crate::seven_store::picture_at(file, n);
         xp_desktop::paint_with(&mut xp.out, &xp.ground, &st.view, st.look.theme, &st.look.font, st.look.scale, st.look.xp_upscaled, r, &live)
+    } else if later_style(&st.look).is_some() {
+        // The Vista/7 desktop: painted straight at the screen's pixels, as XP's;
+        // the person's own items at the icon size chosen, from the bar's store.
+        use bevel_core::desktop::vista7;
+        let xp = st.xp.as_mut().expect("the Vista/7 ground is made with the look");
+        crate::seven_store::want_sized(crate::seven_store::Asker::Desktop, &vista7::live_wants(&st.view, st.look.scale));
+        let live = |file: &str, n: i32| crate::seven_store::picture_at(file, n);
+        vista7::paint_with(&mut xp.out, &xp.ground, &st.view, st.look.theme, &st.look.font, st.look.scale, r, &live)
     } else if st.look.win31 {
         win31_paint(st, r);
         st.look.scale.dirty(r)
@@ -1437,9 +1543,14 @@ fn carry_exit_place(view: &mut Desktop, files: &[bevel_core::desktop_icons::Item
 /// selection; does nothing if nothing changed, unless `force`. The first time, the places file is
 /// read before the items.
 fn rebuild(hwnd: HWND, force: bool) {
-    let Some(look) = LOOK.lock().ok().and_then(|l| l.clone()) else {
+    let Some(mut look) = LOOK.lock().ok().and_then(|l| l.clone()) else {
         return;
     };
+    // The Vista/7 desktop's labels are Segoe UI 9pt, whatever font the bar handed
+    // over (its Tahoma is for the classic menus).
+    if later_style(&look).is_some() {
+        look.font = bevel_core::text::segoe(12, false).clone();
+    }
     let screen = virtual_screen();
     let s = look.scale;
     let work = work_area(&screen);
@@ -1451,16 +1562,23 @@ fn rebuild(hwnd: HWND, force: bool) {
         screen_rects.iter().map(|r| Rect::new(s.old(r.left), s.old(r.top), s.old_cover(rect_w(r)), s.old_cover(rect_h(r)))).collect();
     STATE.with(|c| {
         let mut borrow = c.borrow_mut();
-        // From a classic look to XP's or back: another desktop with its own icons and places
-        // (desktop.txt is read again for it; the old one saved every change already).
-        if borrow.as_ref().is_some_and(|st| st.look.xp != look.xp) {
+        // From one desktop to another (classic, XP's, Vista's, 7's): another desktop
+        // with its own icons and places (desktop.txt is read again for it; the old
+        // one saved every change already).
+        let kind = |l: &Look| (l.xp, later_style(l));
+        if borrow.as_ref().is_some_and(|st| kind(&st.look) != kind(&look)) {
             if let Some(old) = borrow.take()
                 && old.timer.is_some()
             {
                 // SAFETY: our own window's timer.
                 unsafe { KillTimer(hwnd, DRAG_TIMER) };
             }
-            log(if look.xp { "desktop: the XP desktop" } else { "desktop: the classic desktop" });
+            log(match (look.xp, later_style(&look)) {
+                (true, _) => "desktop: the XP desktop",
+                (_, Some(bevel_core::theme::BarStyle::Vista)) => "desktop: the Vista desktop",
+                (_, Some(_)) => "desktop: the Windows 7 desktop",
+                _ => "desktop: the classic desktop",
+            });
         }
         // The picture is made again only for a new choice, look, colors, size or screens; a new
         // work area alone (the bar moved, resized or hid) keeps it.
@@ -1498,8 +1616,15 @@ fn rebuild(hwnd: HWND, force: bool) {
                 (old.view, Some(old.fb))
             }
             None => {
-                // The XP desktop (2026-11-29) or the look's classic one.
-                let mut view = if look.xp { Desktop::new_xp(area) } else { Desktop::new(look.era, area) };
+                // The XP desktop (2026-11-29), the Vista/7 desktop (2026-12-16) or
+                // the look's classic one.
+                let mut view = if look.xp {
+                    Desktop::new_xp(area)
+                } else if let Some(style) = later_style(&look) {
+                    Desktop::new_later(style, area, &crate::start_menu::user_name())
+                } else {
+                    Desktop::new(look.era, area)
+                };
                 // The look's Internet icon (brief 125), while Bevel95's browser is there.
                 view.show_internet(crate::start_menu::own_program_target("explorer-web.exe").is_some());
                 // Windows Explorer (2026-11-29), while Bevel95's folder program is there.
@@ -1536,9 +1661,38 @@ fn rebuild(hwnd: HWND, force: bool) {
         // none. The old picture is let go first, so that two are never held at once.
         // The XP desktop's ground at the screen's own pixels (Bliss stretched over each screen),
         // made for a new size or screens; kept for a new work area.
-        let xp = match (look.xp, keep_picture, old_xp) {
+        let later = later_style(&look);
+        let xp = match (look.xp || later.is_some(), keep_picture, old_xp) {
             (false, ..) => None,
             (true, true, Some(old)) => Some(old),
+            (true, ..) if later.is_some() => {
+                // The Vista/7 ground at the screen's own pixels: the person's own
+                // picture when they chose one, else the era pack's wallpaper when
+                // the pack holds it, else the neutral aurora drawn by code.
+                let style = later.expect("checked above");
+                let started = Instant::now();
+                let rects: Vec<Rect> = screen_rects.iter().map(|r| Rect::new(r.left, r.top, rect_w(r), rect_h(r))).collect();
+                if let Some(got) = look.picture.as_ref().filter(|g| g.picture.is_none()) {
+                    crate::pictures::needed_again(got.reading);
+                }
+                let own = look.background.own().and(look.picture.as_ref().and_then(|g| g.picture.as_deref()));
+                let pack = own.is_none().then(|| pack_wallpaper(style)).flatten();
+                let (choice, read) = match (own, pack.as_deref()) {
+                    (Some(p), _) => (look.background.clone(), Some(p)),
+                    (None, Some(p)) => (
+                        bevel_core::display::Choice {
+                            wallpaper: Some(bevel_core::desktop::vista7::ERA_PACK_WALLPAPER.to_string()),
+                            show: bevel_core::display::Show::Stretch,
+                            pattern: None,
+                        },
+                        Some(p),
+                    ),
+                    (None, None) => (look.background.clone(), None),
+                };
+                let ground = bevel_core::desktop::vista7::ground(rect_w(&screen), rect_h(&screen), &rects, style, &choice, read);
+                log(&format!("desktop: the Vista/7 ground over {}x{} ({} screens) in {} ms", ground.width, ground.height, rects.len().max(1), started.elapsed().as_millis()));
+                Some(XpPixels { out: ground.clone(), ground })
+            }
             (true, ..) => {
                 let started = Instant::now();
                 let rects: Vec<Rect> = screen_rects.iter().map(|r| Rect::new(r.left, r.top, rect_w(r), rect_h(r))).collect();
@@ -1553,7 +1707,7 @@ fn rebuild(hwnd: HWND, force: bool) {
                 Some(XpPixels { out: ground.clone(), ground })
             }
         };
-        if look.xp {
+        if look.xp || later.is_some() {
             view.set_background(None);
         } else if !keep_picture {
             view.set_background(None);
@@ -1579,7 +1733,7 @@ fn rebuild(hwnd: HWND, force: bool) {
         // The 1x picture of the whole desktop: the old one again when its size stayed.
         // (The XP desktop keeps only the 1x size here: its pixels are `xp`'s.)
         let fb = match old_fb {
-            _ if look.xp => Framebuffer { width: size.0, height: size.1, pixels: Vec::new() },
+            _ if look.xp || later.is_some() => Framebuffer { width: size.0, height: size.1, pixels: Vec::new() },
             Some(fb) if (fb.width, fb.height) == size && fb.pixels.len() == (size.0 * size.1) as usize => fb,
             _ => Framebuffer::new(size.0, size.1, look.theme.colors.desktop),
         };
@@ -1849,10 +2003,33 @@ pub unsafe extern "system" fn keys_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
 pub fn open_item(id: String) {
     // My Computer, folders, (98, 2000) My Documents and the Recycle Bin open in Bevel95's own
     // folder windows (folders.exe); files open as Windows' own.
-    let (era, xp) = LOOK.lock().ok().and_then(|l| l.as_ref().map(|l| (Some(l.era), l.xp))).unwrap_or((None, false));
+    let (era, xp, later) = LOOK
+        .lock()
+        .ok()
+        .and_then(|l| l.as_ref().map(|l| (Some(l.era), l.xp, later_style(l))))
+        .unwrap_or((None, false, None));
     // XP folder windows: under the XP style the 2000 look's folder program draws XP's window,
-    // unless `xp_folders = windows`.
-    let era = if xp { crate::start_menu::xp_own_folders().then_some(bevel_core::theme::Era::Win2000) } else { era };
+    // unless `xp_folders = windows`. The Vista/7 desktop opens in today's Windows
+    // (era None: ShellExecute on the shell: places), as its bar style's folders do.
+    let era = if later.is_some() {
+        None
+    } else if xp {
+        crate::start_menu::xp_own_folders().then_some(bevel_core::theme::Era::Win2000)
+    } else {
+        era
+    };
+    // Vista/7's navigation click, from the era pack when it holds one; silence else.
+    if let Some(style) = later {
+        crate::era_assets::play(
+            bevel_core::era_assets::PackEra::of(bevel_core::theme::Era::Win2000, style),
+            "sounds/navigate",
+        );
+    }
+    // The Vista/7 Control Panel icon: Bevel95's own Control Panel, as Personalize.
+    if id == "::control-panel" {
+        crate::start_menu::open_target(bevel_core::start::Target::ControlPanel);
+        return;
+    }
     let folder = if id == "::my-documents" && era != Some(bevel_core::theme::Era::Win95) {
         crate::start_menu::documents_folder().map(|p| p.to_string_lossy().into_owned())
     } else {
@@ -1907,7 +2084,9 @@ pub fn open_item(id: String) {
             return;
         }
         let target = match id.as_str() {
-            "::my-computer" => String::from("shell:::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"),
+            "::my-computer" | "::computer" => String::from("shell:::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"),
+            "::user-files" => String::from("shell:Profile"),
+            "::network" => String::from("shell:NetworkPlacesFolder"),
             "::recycle-bin" => String::from("shell:RecycleBinFolder"),
             "::my-network-places" => String::from("shell:NetworkPlacesFolder"),
             "::my-documents" => match crate::start_menu::documents_folder() {
@@ -1984,6 +2163,10 @@ fn item_kind(id: &str) -> String {
         "::internet-explorer" => String::from("Internet Explorer"),
         "::windows-explorer" => String::from("Windows Explorer"),
         "::my-network-places" => String::from("My Network Places"),
+        "::computer" => String::from("Computer"),
+        "::user-files" => String::from("the user's files"),
+        "::network" => String::from("Network"),
+        "::control-panel" => String::from("Control Panel"),
         _ if id.starts_with("::") => String::from("one of the desktop's own icons"),
         _ => crate::log::target_kind(std::path::Path::new(id)),
     }
@@ -2118,6 +2301,7 @@ fn dest_of(item: &bevel_core::desktop_icons::Item) -> bevel_winkit::dragdrop::De
         ItemKind::Folder | ItemKind::Drive => Dest::Folder(std::path::PathBuf::from(&item.id)),
         ItemKind::System(System::RecycleBin) => Dest::RecycleBin,
         ItemKind::System(System::MyDocuments) => crate::start_menu::documents_folder().map_or(Dest::Refuse, Dest::Folder),
+        ItemKind::System(System::UserFiles) => bevel_winkit::shell::profile_folder().map_or(Dest::Refuse, Dest::Folder),
         _ => Dest::Refuse,
     }
 }
@@ -3049,7 +3233,8 @@ pub unsafe extern "system" fn desktop_proc(hwnd: HWND, msg: u32, wparam: WPARAM,
         }
         m if m == WM_LIVE_PICTURES.id() => {
             LIVE_TOLD.store(false, Ordering::SeqCst);
-            // Only the XP desktop draws them; painted again whole (a lookup per item, no file call).
+            // Only the XP and Vista/7 desktops draw them; painted again whole (a
+            // lookup per item, no file call).
             with_state(hwnd, |st, _| if st.xp.is_some() { everything(st) } else { Vec::new() });
             return 0;
         }
@@ -3058,6 +3243,11 @@ pub unsafe extern "system" fn desktop_proc(hwnd: HWND, msg: u32, wparam: WPARAM,
                 let dirty = st.view.update(font, |v| match wparam {
                     LAYOUT_AUTO => v.set_auto_arrange(!v.auto_arrange()),
                     LAYOUT_LINE_UP => v.line_up(),
+                    LAYOUT_ICON_LARGE => v.set_icon_px(96),
+                    LAYOUT_ICON_MEDIUM => v.set_icon_px(48),
+                    LAYOUT_ICON_SMALL => v.set_icon_px(32),
+                    LAYOUT_ALIGN_GRID => v.set_align_grid(!v.align_grid()),
+                    LAYOUT_SHOW_ICONS => v.set_show_icons(!v.show_icons()),
                     i => {
                         if let Some(&by) = bevel_core::desktop_icons::Arrange::ALL.get(i) {
                             v.set_arrange(by);

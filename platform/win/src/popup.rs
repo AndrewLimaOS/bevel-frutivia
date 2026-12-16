@@ -134,6 +134,9 @@ pub enum Kind {
     /// Its Arrange Icons, New and Bevel95 submenus.
     DesktopArrange,
     DesktopNew,
+    /// The Vista/7 desktop menu's View and Sort by submenus.
+    DesktopView,
+    DesktopSort,
     /// The desktop's Bevel95 submenu (true: it starts with "Updated version available!").
     DesktopOwn(bool),
     /// The menu on the selected desktop icons, of these kinds: entry i is
@@ -499,21 +502,26 @@ static DESKTOP_UNDO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 
 /// Opens the right-click menu of Bevel95's desktop for a click at screen point (x, y).
 pub fn open_desktop_menu(bar: HWND, x: i32, y: i32) {
-    let Some(era) = with_app(|app| app.era) else {
+    let Some((era, style)) = with_app(|app| (app.era, app.bar_style)) else {
         return;
     };
     let can_paste = crate::file_ops::clipboard_has_files();
     // Undo shows while there is something to take back (the list the folder windows share).
     let undo = bevel_winkit::undo::last();
     DESKTOP_UNDO.store(undo.is_some(), std::sync::atomic::Ordering::SeqCst);
-    let menu = Menu { show_keys: era.always_shows_keys(), ..bevel_core::desktop::menu_with_undo(era, can_paste, undo.as_ref()) };
+    // Vista's and 7's own desktop menu under their styles (2026-12-16).
+    let menu = if style.is_seven_like() {
+        bevel_core::desktop::menu_later_with_undo(style, can_paste, undo.as_ref())
+    } else {
+        Menu { show_keys: era.always_shows_keys(), ..bevel_core::desktop::menu_with_undo(era, can_paste, undo.as_ref()) }
+    };
     open_root(bar, Kind::Desktop, menu, MenuStyle::Popup, At::Point(x, y));
 }
 
 /// Opens the menu on the selected desktop icons (`desktop::targets_of(ticket)`) for a click at
 /// screen point (x, y).
 pub fn open_desktop_item_menu(bar: HWND, x: i32, y: i32, ticket: u32) {
-    let Some(era) = with_app(|app| app.era) else {
+    let Some((era, style)) = with_app(|app| (app.era, app.bar_style)) else {
         return;
     };
     let targets = crate::desktop::targets_of(ticket);
@@ -525,7 +533,11 @@ pub fn open_desktop_item_menu(bar: HWND, x: i32, y: i32, ticket: u32) {
     // file or a shortcut to one (GitHub issue 51; a shortcut read within `elevate::MENU_PATIENCE`).
     let chosen: Vec<(String, bevel_core::desktop::ItemKind)> = targets.into_iter().map(|t| (t.id, t.kind)).collect();
     let offer = bevel_winkit::elevate::offer_for(&chosen);
-    let menu = Menu { show_keys: era.always_shows_keys(), ..bevel_core::desktop::desktop_item_menu_offering(era, &kinds, crate::desktop::recycle_full(), offer) };
+    let menu = if style.is_seven_like() {
+        bevel_core::desktop::later_item_menu_offering(&kinds, crate::desktop::recycle_full(), offer)
+    } else {
+        Menu { show_keys: era.always_shows_keys(), ..bevel_core::desktop::desktop_item_menu_offering(era, &kinds, crate::desktop::recycle_full(), offer) }
+    };
     open_root(bar, Kind::DesktopItem(kinds, ticket, offer), menu, MenuStyle::Popup, At::Point(x, y));
 }
 
@@ -1019,6 +1031,26 @@ fn submenu_of(level: usize, index: usize) -> Option<(Kind, Menu, MenuStyle)> {
             Kind::DesktopOwn(newer) if bevel_core::desktop::own_entry_for(index, *newer) == Some(bevel_core::desktop::OwnEntry::MonitorLines) => {
                 Want::Ready(Kind::MonitorLines, bar_menu::monitor_lines_menu(app.monitor_lines, app.scale), MenuStyle::Popup)
             }
+            Kind::Desktop if app.bar_style.is_seven_like() => match bevel_core::desktop::entry_at_later(app.bar_style, DESKTOP_UNDO.load(std::sync::atomic::Ordering::SeqCst), index)? {
+                bevel_core::desktop::LaterEntry::View => {
+                    let view = crate::desktop::later_view().unwrap_or(bevel_core::desktop::LaterView {
+                        icon_px: 48,
+                        auto_arrange: false,
+                        align_grid: true,
+                        show_icons: true,
+                    });
+                    Want::Ready(Kind::DesktopView, bevel_core::desktop::view_menu_later(app.bar_style, view), MenuStyle::Popup)
+                }
+                bevel_core::desktop::LaterEntry::SortBy => {
+                    Want::Ready(Kind::DesktopSort, bevel_core::desktop::sort_menu_later(app.bar_style), MenuStyle::Popup)
+                }
+                bevel_core::desktop::LaterEntry::New => Want::Ready(Kind::DesktopNew, bevel_core::desktop::new_menu(), MenuStyle::Popup),
+                bevel_core::desktop::LaterEntry::Bevel95 => {
+                    let newer = crate::update_check::newer().is_some();
+                    Want::Ready(Kind::DesktopOwn(newer), bevel_core::desktop::own_menu_with(crate::bar::desktop_key(), app.windows_key == bevel_core::config::WindowsKey::Find, newer), MenuStyle::Popup)
+                }
+                bevel_core::desktop::LaterEntry::Command(_) => return None,
+            },
             Kind::Desktop => match bevel_core::desktop::entry_at_with_undo(app.era, DESKTOP_UNDO.load(std::sync::atomic::Ordering::SeqCst), index)? {
                 bevel_core::desktop::Entry::ArrangeIcons => {
                     Want::Ready(Kind::DesktopArrange, bevel_core::desktop::arrange_menu(crate::desktop::auto_arrange()), MenuStyle::Popup)
@@ -1958,9 +1990,31 @@ fn choose(level: usize, index: usize) {
         Kind::Power => {
             Action::Open(if index == 0 { crate::status::power_options() } else { crate::status::POWER_METER.to_string() })
         }
-        Kind::Desktop => match with_app(|app| bevel_core::desktop::entry_at_with_undo(app.era, DESKTOP_UNDO.load(std::sync::atomic::Ordering::SeqCst), index)).flatten() {
-            Some(bevel_core::desktop::Entry::Command(command)) => Action::Desktop(command, 0),
+        Kind::Desktop => match with_app(|app| {
+            if app.bar_style.is_seven_like() {
+                match bevel_core::desktop::entry_at_later(app.bar_style, DESKTOP_UNDO.load(std::sync::atomic::Ordering::SeqCst), index) {
+                    Some(bevel_core::desktop::LaterEntry::Command(command)) => Some(command),
+                    _ => None,
+                }
+            } else {
+                match bevel_core::desktop::entry_at_with_undo(app.era, DESKTOP_UNDO.load(std::sync::atomic::Ordering::SeqCst), index) {
+                    Some(bevel_core::desktop::Entry::Command(command)) => Some(command),
+                    _ => None,
+                }
+            }
+        })
+        .flatten()
+        {
+            Some(command) => Action::Desktop(command, 0),
             _ => return,
+        },
+        Kind::DesktopView => match bevel_core::desktop::view_at_later(index) {
+            Some(command) => Action::Desktop(command, 0),
+            None => return,
+        },
+        Kind::DesktopSort => match bevel_core::desktop::sort_at_later(index) {
+            Some(command) => Action::Desktop(command, 0),
+            None => return,
         },
         Kind::DesktopArrange => match bevel_core::desktop::arrange_at(index) {
             Some(command) => Action::Desktop(command, 0),
@@ -1974,7 +2028,11 @@ fn choose(level: usize, index: usize) {
             Some(command) => Action::Desktop(command, 0),
             None => return,
         },
-        Kind::DesktopItem(kinds, ticket, offer) => match bevel_core::desktop::desktop_item_at_offering(&kinds, offer, index) {
+        Kind::DesktopItem(kinds, ticket, offer) => match if with_app(|app| app.bar_style.is_seven_like()).unwrap_or(false) {
+            bevel_core::desktop::later_item_at_offering(&kinds, offer, index)
+        } else {
+            bevel_core::desktop::desktop_item_at_offering(&kinds, offer, index)
+        } {
             Some(command) => Action::Desktop(command, ticket),
             None => return,
         },

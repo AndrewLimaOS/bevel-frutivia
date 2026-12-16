@@ -389,7 +389,7 @@ mod tests {
             assert!(under.iter().all(|c| !matches!(c.action, Action::Bar(b) if b.shows_nothing_under(style).is_some())));
         }
         let seven = commands_under(BarStyle::Seven);
-        assert!(!seven.iter().any(|c| c.action == Action::Bar(BarCommand::DesktopOn) || c.action == Action::Bar(BarCommand::DesktopOff)));
+        assert!(seven.iter().any(|c| c.action == Action::Bar(BarCommand::DesktopOn)), "7 has its desktop since 2026-12-16");
         assert!(commands_under(BarStyle::Xp).iter().any(|c| c.action == Action::Bar(BarCommand::DesktopOn)), "XP has its desktop");
         assert_eq!(style(), BarStyle::Classic, "the classic style until the bar says otherwise");
     }
