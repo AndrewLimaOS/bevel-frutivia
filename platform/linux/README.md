@@ -14,10 +14,12 @@ only shows the pixels and feeds the bar its data:
   installer in Frutivia OS. It is not in the prototype yet, and its art pack stays
   separate from the generic one, so the Frutivia ISO never carries Microsoft art.
 
-This is prototype v0. It proves the core paints the bar outside Windows, headless
-and in a real X11 window. It does not yet react to input or know about real
-windows: the task buttons, tray icons and titles are demo data (`src/demo.rs`),
-only the clock is real.
+This is prototype v1. It proves the core paints the bar outside Windows, headless
+and in a real X11 window, and that input works there: hover, the interactive
+Start menu of every era, task buttons, tray and clock clicks, Super to open.
+It does not yet know about real windows: the task buttons, tray icons, menu
+programs and titles are demo data (`src/demo.rs`), only the clock is real, and
+choosing a menu entry is logged, not launched.
 
 ## Build and run
 
@@ -26,7 +28,7 @@ Needs Rust (stable) and, for the X11 window, libX11 at build and run time
 (already in the workspace lockfile); the X11 window talks to libX11 directly.
 
 ```sh
-# Paint every look offscreen, one PNG each (no display needed):
+# Paint every look offscreen, bar and open Start menu, one PNG each:
 cargo run -p bevel-linux -- --png /tmp/bevel-linux --era all --width 1280 --scale 2
 
 # One look, pixel-exact at 1x:
@@ -38,7 +40,24 @@ cargo run -p bevel-linux -- --x11 --era win95 --scale 2
 # Headless X11 (as in CI), with a screenshot read back from the root window:
 xvfb-run -a -s "-screen 0 1280x720x24" \
   cargo run -p bevel-linux -- --x11 --era 7 --seconds 1 --screenshot /tmp/x11-win7.png
+
+# The input proof: synthetic XTest clicks drive the real event path (open the
+# menu by clicking Start, hover, Esc, reopen with Super, choose an entry, click
+# a task), screenshotting each step and asserting the menu's state:
+xvfb-run -a -s "-screen 0 1280x720x24" \
+  cargo run -p bevel-linux -- --selftest /tmp/bevel-linux --era win95 --scale 2
 ```
+
+In the X11 window: click Start (or the orb) or press Super to open the era's
+Start menu; hover highlights entries, Up/Down move the highlight, Enter or a
+click chooses (logged to the terminal), Esc, Super, Start again or a click
+outside closes. Task buttons toggle their active state; tray, clock, pinned
+and Show-desktop clicks are logged. Hover glow is the XP/Vista/7 styles' own
+(`Bar::pointer`); the classic looks do not light up under the pointer, as the
+originals did not. Super is grabbed on the root window; a desktop that already
+owns it refuses the grab (counted X error, no crash) and Start still opens by
+click. `--selftest` loads libXtst at run time (dlopen), so the bar itself
+never links it.
 
 `--era` takes `win95`, `win98`, `win2000`, `xp`, `vista`, `7` or `all`
 (Windows 3.1 has no taskbar). `--width` is the PNG's width; the bar is painted
@@ -76,10 +95,18 @@ The minimal API the Windows bar uses, and this prototype reuses unchanged:
   shipped build must carry the `.dat` beside the program, like the Windows
   flavor, instead of embedding the pictures.
 
-The X11 window (`src/x11.rs`) is the minimum that proves the painting reaches
-the screen: a `_NET_WM_WINDOW_TYPE_DOCK` window the painted size, along the
-bottom edge, `XPutImage` on map and on Expose, and an optional screenshot read
-back with `XGetImage`. No input handling yet.
+The X11 layer (`src/x11.rs`) is a `_NET_WM_WINDOW_TYPE_DOCK` bar window along
+the bottom edge and an override-redirect `_NET_WM_WINDOW_TYPE_POPUP_MENU`
+window for the Start menu, both `XPutImage`d from the core's painting. While
+the menu is open the pointer and keyboard are grabbed, as real menus do, so
+clicks outside and Esc reach it. Input routing that needs no X11 types — which
+part of the bar a point is over, from the `BarLayout` `paint_bar` returns, and
+how the menu highlight steps with the arrow keys — lives in `src/shell.rs`
+with unit tests. The menus themselves are the core's own constructors, the
+same ones the Windows flavor opens with (`start::menu`, `xp_start::menu_in`,
+`seven_start::vista_menu`, `seven_start::menu`), laid out through
+`start::layout_root` and painted by `paint::paint_menu`; only the programs in
+them are demo data.
 
 ## Next steps
 
@@ -91,10 +118,11 @@ back with `XGetImage`. No input handling yet.
    EWMH; Wayland foreign-toplevel), the tray (StatusNotifierItem over D-Bus,
    plus the legacy XEmbed tray on X11), network/battery/volume from the
    system, and the clock ticking once a minute.
-3. **Input**: hit-testing from the `BarLayout` `paint_bar` already returns —
-   Start button, task buttons, tray, clock — then the interactive Start menu
-   (the core already paints it: `paint::paint_menu`, `seven_start`,
-   `vista_start`, `xp_start`).
+3. **Deeper input**: submenu cascades (Programs and friends are logged, not
+   opened yet), right-click menus (the bar's own, a task's, the tray's),
+   dragging task buttons, tooltips, the 7 style's search box and All Programs
+   list, access keys, and launching what a menu entry stands for (`.desktop`
+   entries on Linux) instead of logging it.
 4. **The Frutivia flavor**: its own theme/art pack over this layer (orb,
    Glass/Liquid Glass, original skeuomorphic icons, Ocean sounds, the
    three shared languages, sound accessibility), packaged for Frutivia OS

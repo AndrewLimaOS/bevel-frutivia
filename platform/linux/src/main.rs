@@ -1,10 +1,16 @@
-//! Bevel Frutivia on Linux, prototype v0: the classic taskbar painted by `bevel-core`
+//! Bevel Frutivia on Linux, prototype v1: the classic taskbar painted by `bevel-core`
 //! (the same platform-independent core the Windows bar uses), shown two ways:
 //!
 //!   bevel-linux --png <folder> [--era <look>|all] [--width 1280] [--scale 2]
-//!       Paint the bar offscreen and write one PNG per look (no display needed).
+//!       Paint the bar and its open Start menu offscreen, one PNG each per look
+//!       (no display needed).
 //!   bevel-linux --x11 [--era <look>] [--scale 2] [--seconds N] [--screenshot <file.png>]
-//!       Open the bar as an X11 dock window along the bottom of the screen.
+//!       Open the bar as an X11 dock window along the bottom of the screen, with
+//!       mouse and keyboard input: hover, the Start menu, task buttons, tray.
+//!   bevel-linux --selftest <folder> [--era <look>] [--scale 2]
+//!       The X11 window driven by synthetic XTest clicks (open the menu, hover,
+//!       Esc, reopen, choose an entry), screenshotting each step: the input
+//!       proof that runs under Xvfb with no person at the pointer.
 //!
 //! The looks are the generic flavors: faithful to each era, exactly as the Windows
 //! flavor paints them. The Frutivia flavor (its own identity, replacing win4wine in
@@ -12,13 +18,15 @@
 //! the prototype yet. See README.md in this folder.
 
 mod demo;
+mod shell;
 mod x11;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use bevel_core::fb::Framebuffer;
-use bevel_core::paint;
+use bevel_core::fb::{Framebuffer, Rect};
+use bevel_core::layout::BarLayout;
+use bevel_core::paint::{self, Bar, Menu, MenuLayout, MenuStyle};
 use bevel_core::scale;
 use bevel_core::text::{Font, Fonts};
 use bevel_core::theme::{self, BarStyle, Depth, Era, Theme};
@@ -78,17 +86,63 @@ fn fonts_of(theme: &Theme) -> (Font, Font) {
 /// it by the whole-number `scale` the way the Windows bar enlarges its 1x painting
 /// (nearest pixels: whole sizes stay pixel-exact).
 pub fn render_bar(look: Look, width: i32, scale_factor: i32) -> Framebuffer {
+    render_bar_state(look, width, scale_factor, &demo::bar(look)).0
+}
+
+/// Paints `bar` (the caller's live state: Start pressed while its menu is open,
+/// the pointer part under the mouse, the active task) and returns the picture
+/// enlarged by `scale_factor` with the 1x layout `paint_bar` computed, which is
+/// what input hit-tests against (`shell::hit_bar`).
+pub fn render_bar_state(look: Look, width: i32, scale_factor: i32, bar: &Bar) -> (Framebuffer, BarLayout) {
     let theme = look.theme();
     let (regular, bold) = fonts_of(theme);
     let fonts = Fonts { regular: &regular, bold: &bold };
     let mut fb = Framebuffer::new(width, theme.bar.height, 0xFF00_0000);
-    let bar = demo::bar(look);
-    paint::paint_bar(&mut fb, theme, &fonts, &bar);
-    if scale_factor > 1 {
-        scale::upscale(&fb, scale_factor)
-    } else {
-        fb
-    }
+    let layout = paint::paint_bar(&mut fb, theme, &fonts, bar);
+    let fb = if scale_factor > 1 { scale::upscale(&fb, scale_factor) } else { fb };
+    (fb, layout)
+}
+
+/// A look's Start menu, laid out and painted: the menu data (its hover is the
+/// caller's to move), its style, the 1x layout input hit-tests against
+/// (`MenuLayout::hit`), and the picture enlarged by the whole-number scale, as
+/// the Windows flavor enlarges every menu but the 7 style's at native DPI (the
+/// prototype enlarges that one too; native-DPI painting is fidelity work).
+pub struct MenuRender {
+    pub menu: Menu,
+    pub style: MenuStyle,
+    pub layout: MenuLayout,
+    pub fb: Framebuffer,
+}
+
+/// Lays out and paints the demo Start menu for `look` in a room `room` 1x pixels
+/// high (the screen above the bar), with `hover` highlighted.
+pub fn render_menu(look: Look, room: i32, hover: Option<usize>, scale_factor: i32) -> MenuRender {
+    let theme = look.theme();
+    let (regular, bold) = fonts_of(theme);
+    let fonts = Fonts { regular: &regular, bold: &bold };
+    let (mut menu, style) = demo::start_menu(look, room);
+    menu.hover = hover;
+    // The same layout entry point the Windows bar opens menus through: XP's and
+    // 7's menus lay themselves out, the classic ones follow their era's rule for
+    // a menu longer than the screen (95 columns, 98 scrolling, 2000 columns).
+    let long = bevel_core::start::long_rule(look.era, bevel_core::start::LongKind::Other, false);
+    let screen = Rect::new(0, 0, 4096, room * scale_factor);
+    let layout = bevel_core::start::layout_root(
+        theme,
+        &fonts,
+        look.era,
+        &menu,
+        style,
+        long,
+        0,
+        scale::Scale::whole(scale_factor),
+        screen,
+    );
+    let mut fb = Framebuffer::new(layout.width, layout.height, 0xFF00_0000);
+    paint::paint_menu(&mut fb, theme, &fonts, &menu, style, &layout);
+    let fb = if scale_factor > 1 { scale::upscale(&fb, scale_factor) } else { fb };
+    MenuRender { menu, style, layout, fb }
 }
 
 /// Writes a framebuffer (`0xAARRGGBB` pixels) as an RGBA PNG.
@@ -114,7 +168,7 @@ pub fn write_png(fb: &Framebuffer, path: &Path) -> Result<(), String> {
 /// place the file is made) and says so: that keeps the pictures inside this binary,
 /// which a shipped Linux build must not do (it will carry the `.dat` beside it, like
 /// the Windows flavor, so the generic art pack and the Frutivia art pack stay apart).
-fn install_art() -> Result<String, String> {
+pub fn install_art() -> Result<String, String> {
     use bevel_core::art_file;
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Some(path) = std::env::var_os("BEVEL95_DAT") {
@@ -154,6 +208,7 @@ struct Options {
 enum Mode {
     Png(PathBuf),
     X11,
+    Selftest(PathBuf),
 }
 
 fn parse_args() -> Result<Options, String> {
@@ -169,6 +224,10 @@ fn parse_args() -> Result<Options, String> {
             }
             "--x11" => {
                 options.mode = Mode::X11;
+                mode_chosen = true;
+            }
+            "--selftest" => {
+                options.mode = Mode::Selftest(PathBuf::from(value("--selftest")?));
                 mode_chosen = true;
             }
             "--era" => {
@@ -200,7 +259,7 @@ fn parse_args() -> Result<Options, String> {
 }
 
 fn usage() -> String {
-    "usage:\n  bevel-linux --png <folder> [--era win95|win98|win2000|xp|vista|7|all] [--width 1280] [--scale 2]\n  bevel-linux --x11 [--era <look>] [--scale 2] [--seconds N] [--screenshot <file.png>]"
+    "usage:\n  bevel-linux --png <folder> [--era win95|win98|win2000|xp|vista|7|all] [--width 1280] [--scale 2]\n  bevel-linux --x11 [--era <look>] [--scale 2] [--seconds N] [--screenshot <file.png>]\n  bevel-linux --selftest <folder> [--era <look>] [--scale 2]"
         .into()
 }
 
@@ -218,12 +277,26 @@ fn run() -> Result<(), String> {
                 let path = folder.join(format!("bevel-linux-{}-{}x{}.png", look.slug, fb.width, fb.height));
                 write_png(&fb, &path)?;
                 println!("{} ({}): {}x{} -> {}", look.title(), look.slug, fb.width, fb.height, path.display());
+                // The open Start menu, its first selectable entry highlighted, in
+                // the room a 720-row screen leaves above the bar.
+                let room = 720 / options.scale - look.theme().bar.height;
+                let probe = render_menu(look, room, None, 1);
+                let hover = shell::step_hover(&probe.menu, probe.style, None, 1);
+                let menu = render_menu(look, room, hover, options.scale);
+                let path = folder.join(format!("menu-{}.png", look.slug));
+                write_png(&menu.fb, &path)?;
+                println!("{} Start menu: {}x{} -> {}", look.title(), menu.fb.width, menu.fb.height, path.display());
             }
             Ok(())
         }
         Mode::X11 => {
             let look = options.era.unwrap_or(LOOKS[0]);
-            x11::run(look, options.scale, options.seconds, options.screenshot.as_deref())
+            x11::run(look, options.scale, options.seconds, options.screenshot.as_deref(), None)
+        }
+        Mode::Selftest(folder) => {
+            std::fs::create_dir_all(folder).map_err(|e| format!("cannot make {}: {e}", folder.display()))?;
+            let look = options.era.unwrap_or(LOOKS[0]);
+            x11::run(look, options.scale, 0, None, Some(folder))
         }
     }
 }

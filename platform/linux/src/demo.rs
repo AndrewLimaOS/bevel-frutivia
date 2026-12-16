@@ -138,3 +138,59 @@ pub fn bar(look: Look) -> Bar {
     }
     bar
 }
+
+/// The signed-in user the demo Start menus name. A real host reads it from the
+/// system account; the prototype signs Andrew in.
+pub const USER: &str = "Andrew";
+
+/// What each demo tray icon is called, for the click log, in `bar`'s tray order.
+pub fn tray_names(look: Look) -> &'static [&'static str] {
+    let _ = look;
+    &["Network", "Power", "Volume"]
+}
+
+/// The demo Start menu for a look, and its style: the same constructors the
+/// Windows flavor opens with (`start::menu`, `xp_start::menu_in`,
+/// `seven_start::vista_menu`, `seven_start::menu`), fed demo programs instead of
+/// the shell's. `room` is the height above the bar in 1x pixels; the XP, Vista
+/// and 7 menus shorten themselves to it, as the originals did on short screens.
+pub fn start_menu(look: Look, room: i32) -> (bevel_core::paint::Menu, bevel_core::paint::MenuStyle) {
+    use bevel_core::config::StartOptions;
+    use bevel_core::paint::MenuStyle;
+    use bevel_core::{icons, seven_start, start, xp_start};
+    match look.style {
+        BarStyle::Classic => (
+            start::menu(look.era, StartOptions::default(), USER, |e| icons::start_icon(look.era, e)),
+            MenuStyle::Start,
+        ),
+        BarStyle::Xp => {
+            let pic = |kind| Some(sp::xp_window(kind, 32));
+            let pinned = vec![
+                ("Internet".to_string(), pic(ClassicWindow::Folder)),
+                ("E-mail".to_string(), pic(ClassicWindow::Notepad)),
+            ];
+            let often = vec![
+                ("Notepad".to_string(), pic(ClassicWindow::Notepad)),
+                ("My Documents".to_string(), pic(ClassicWindow::MyDocuments)),
+                ("Windows Explorer".to_string(), pic(ClassicWindow::Folder)),
+                ("My Computer".to_string(), pic(ClassicWindow::MyComputer)),
+            ];
+            (xp_start::menu_in(USER, &pinned, &often, room), MenuStyle::XpStart)
+        }
+        BarStyle::Vista | BarStyle::Seven => {
+            let pic = |kind| Some(sp::seven_window(kind, 32));
+            let programs = vec![
+                ("Notepad".to_string(), pic(ClassicWindow::Notepad)),
+                ("Windows Explorer".to_string(), pic(ClassicWindow::Folder)),
+                ("My Computer".to_string(), pic(ClassicWindow::MyComputer)),
+                ("My Documents".to_string(), pic(ClassicWindow::MyDocuments)),
+            ];
+            if look.style == BarStyle::Vista {
+                (seven_start::vista_menu(USER, &programs, room, false), MenuStyle::SevenStart)
+            } else {
+                (seven_start::menu(USER, &programs, room, bevel_core::seven::Dpi::default()), MenuStyle::SevenStart)
+            }
+        }
+        BarStyle::Win31 => unreachable!("Windows 3.1 has no taskbar; it is not in LOOKS"),
+    }
+}
