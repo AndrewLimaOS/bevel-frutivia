@@ -1322,7 +1322,9 @@ thread_local! {
 #[cfg_attr(test, allow(dead_code))]
 fn setup_look(era: Era, depth: Depth, scale: bevel_core::scale::Scale) -> bevel_winkit::kit::Look {
     match SETUP_STYLE.with(Cell::get) {
-        bevel_core::theme::BarStyle::Xp => bevel_winkit::look::for_look_in(Era::Win2000, Depth::TrueColor, scale, bevel_core::theme::BarStyle::Xp),
+        style @ (bevel_core::theme::BarStyle::Xp | bevel_core::theme::BarStyle::Vista | bevel_core::theme::BarStyle::Seven) => {
+            bevel_winkit::look::for_look_in(Era::Win2000, Depth::TrueColor, scale, style)
+        }
         _ => bevel_winkit::look::for_look(era, depth, scale),
     }
 }

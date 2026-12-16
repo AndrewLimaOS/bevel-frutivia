@@ -17,7 +17,8 @@ weeks, L = month+ / high risk. Audited 2026-12-16 against the code.
 > own programs still draw a 95/98/2000 window under them. Vista's bar
 > is Basic; 7 has switchable Aero; the Aero window frame for own
 > programs is measured and drawn in the core (`core/src/aero_frame.rs`,
-> lot 5) but the window host does not compose it yet (see below). Fidelity of the
+> lot 5) and composed by the window host since lot 6 (see below).
+> Fidelity of the
 > generic flavors also still depends on the generic art pack, which is
 > not GPL — recreating that art is the hidden cost of XP/Vista/7.
 
@@ -44,9 +45,8 @@ read from the host.
 ## Window behavior of applications
 
 Only Bevel95's own windows wear the era's frame today (classic
-95/98/2000, Luna under XP, Aero/Basic glass on 7 property sheets;
-the general Vista/7 Aero frame is in the core, host composition
-pending).
+95/98/2000, Luna under XP, the Vista/7 Aero frame composed by the
+window host since lot 6, Aero/Basic glass on 7 property sheets).
 Third-party windows are never touched: no subclassing, no injected
 hooks, no overlay frame. That is deliberate — an overlay frame or a
 global hook would be fragile (mixed DPI, UWP captions, fullscreen),
@@ -301,8 +301,8 @@ IE 3, IE 6's own toolbar pictures, a web view per tab, Explorer
 Bars, Find/Print/Save, applet screens System/Fonts and Add/Remove
 under XP/7, Character Map, Spider Solitaire, Chess Titans, Purble
 Place, Internet games vs local AI, Flip 3D decision, Vista/7 pack
-completion (reader exactness, icons), Aero frame host
-composition, real-Windows proof of every host.
+completion (reader exactness, icons), real-Windows proof of
+every host.
 
 Amplification after lot 3 (2026-12-16): the extractor now reads
 the real containers — LZX in pure Python (XP, 98), MSZIP/stored/
@@ -383,3 +383,43 @@ so the kit needs a horizontal displacement too; until then
 Vista/7 own windows keep the classic frame in the host. Proof
 pending on real Windows, as for every host. Still no
 release/tag/Archive until complete.
+
+Lot 6 (2026-12-16): the Aero frame composed in the window host.
+`bevel_winkit::kit`'s composition is generalized from Luna's
+vertical displacement to (sideways, down, below) by era frame:
+classic (0, 0, 0), Luna (0, taller, 0), Aero (5, 8, 5) fixed,
+(4, 7, 4) sizable, (0, 11, 0) maximized -- the classic picture
+displaced so its contents land inside the Aero client, the glass
+frame, icon, title and minimize/maximize/restore/close (and a
+dialog's "?", and a fixed window's disabled Maximize) drawn over
+its edges by `aero_frame::compose`, caption presses handed to the
+form at its classic caption (dragging, double-click
+maximize/restore, the icon's menu, the buttons), resize hit-testing
+on the 8-pixel Aero border, maximized/restored displacement
+following WM_SIZE without moving the window Windows placed. Wired
+where the look asks for it: own programs under the Vista/7 bar
+styles (`platform/winkit/src/look.rs`, glass from the person's
+window colour made opaque), the bar's own windows and questions,
+and Setup over a Vista/7 copy. A form that paints its own era
+frame (the 7 property sheets) records no classic frame and is not
+composed over. Still provisional: Vista's caption buttons and 7's
+minimize/maximize widths (lot 5); the glass is opaque simulated
+colour (no capture of what is behind the window, so no Aero
+transparency), the composed corners are square (no round-corner
+region), the menu bar under the Aero caption is the classic one
+displaced, and program contents still draw in the 2000 look's
+colours under the frame. Proof pending on real Windows: the whole
+composition (painting, caption hit-testing, drag, resize,
+maximize/restore, fractional scales, drop-down lists past the
+frame), as for every host. Still no release/tag/Archive until
+complete.
+
+Also lot 6, on the Linux side (Athrio, 2026-12-16): the menus show
+the person's own name from the system -- the real name from
+`/etc/passwd`'s GECOS field whole, else the account name, else
+`$USER`, else an honest "User" (root shows root; `$BEVEL_LINUX_USER`
+overrides for demos/tests) -- in the Frutivia flavor's menu and
+the XP/Vista/7 menus alike (`platform/linux/src/demo.rs`,
+`resolve_user_name`, unit-tested with injected inputs). Credits
+and About keep Andrew Lima as the author.
+

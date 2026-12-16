@@ -936,7 +936,7 @@ mod tests {
             let windows_bold = render(face, 11, true).unwrap().with_period_glyphs();
             assert!(regular == windows && bold == windows_bold, "{face}");
             let theme = bevel_core::theme::theme_in(era, depth);
-            let old = crate::kit::Look { theme, regular: windows, bold: windows_bold, scale: bevel_core::scale::Scale::whole(1) };
+            let old = crate::kit::Look { theme, regular: windows, bold: windows_bold, scale: bevel_core::scale::Scale::whole(1), aero: None };
             assert!(painted == window(&old, era), "{era:?} {depth:?}: the window differs");
             assert!(painted.contains(&theme.colors.text), "{era:?} {depth:?}: its words are drawn");
         }

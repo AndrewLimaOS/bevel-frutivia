@@ -30,12 +30,18 @@
 //! 9 pt black on a white glow, as `aero_controls::frame` draws it for
 //! property sheets.
 //!
-//! The window host (`bevel_winkit::kit`) does not compose this frame yet:
-//! its Luna composition only displaces the classic picture down, and the
-//! Aero frame is 5 pixels wider each side than the classic one, so the
-//! kit needs a horizontal displacement too. Until then Vista/7 own
-//! windows keep the classic frame in the host, and this module is the
-//! measured geometry, painting and hit-testing it will compose.
+//! The window host (`bevel_winkit::kit`) composes this frame since lot 6
+//! (2026-12-16): the classic picture is displaced by `displacement`
+//! (sideways as well as down -- the Aero border is 8, the classic frame
+//! 3 or 4), `compose` paints the frame over it, and the caption's clicks
+//! are handed to the form at its classic caption (`classic_point`), as
+//! the Luna composition does under XP. Maximized, the sides and bottom
+//! add nothing (DWM puts them past the screen's edges) and the buttons
+//! sit flush with the right edge; only the taller caption displaces the
+//! contents. The glass is opaque simulated colour: the host does not
+//! capture what is behind the window, so Aero transparency and the
+//! round top corners are not reproduced (the window's corners are
+//! square), and nothing here has run on real Windows yet.
 
 use crate::fb::{Framebuffer, Icon, Rect};
 
@@ -49,6 +55,8 @@ pub enum Era {
 /// A caption button.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Button {
+    /// A dialog's "?" (context help), left of Close as on Vista/7.
+    Help,
     Minimize,
     Maximize,
     Restore,
@@ -136,6 +144,172 @@ pub fn in_caption(era: Era, width: i32, minimize: bool, maximize: Option<Button>
     y >= 0 && y < TOP && button_at(era, width, minimize, maximize, x, y).is_none()
 }
 
+/// One caption button as it shows: where it sits, whether it can be
+/// pressed, and whether it is held down.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlacedButton {
+    pub button: Button,
+    pub rect: Rect,
+    pub enabled: bool,
+    pub pressed: bool,
+}
+
+/// The caption buttons `present` (left to right) in a window `width`
+/// wide, touching each other, close last; maximized, they sit flush
+/// with the right edge (DWM puts the frame past it), else `close_right`
+/// inside it.
+pub fn place_buttons(era: Era, width: i32, present: &[Button], maximized: bool) -> Vec<(Button, Rect)> {
+    let total: i32 = present.iter().map(|b| era.button_size(*b).0).sum();
+    let right = if maximized { 0 } else { era.close_right() };
+    let mut x = width - right - total;
+    present
+        .iter()
+        .map(|&b| {
+            let (w, h) = era.button_size(b);
+            let r = Rect::new(x, 0, w, h);
+            x += w;
+            (b, r)
+        })
+        .collect()
+}
+
+// --- Composing the frame round a classic picture (lot 6) ---
+//
+// Every own window's contents are laid out for the classic frame
+// (`window`: 3 pixels fixed, 4 sizable, none maximized, an 18-row
+// caption, the contents from row 22/23/19). The Aero frame is wider
+// (8) and its caption taller (30 rows above the client), so the
+// classic picture is displaced sideways and down and the frame drawn
+// over its edges: the classic caption and frame are covered, the
+// contents (menu bar included) untouched, exactly as Luna does under
+// XP with a vertical displacement only. Maximized, DWM puts the
+// sides and bottom past the screen's edges, so only the caption
+// displaces.
+
+/// How far the classic picture moves inside the Aero window for a
+/// frame of `kind`: (sideways, down, extra rows below it). Fixed:
+/// 8-3 each side and below, 30-22 above the contents. Sizable: 8-4,
+/// 30-23. Maximized: no sides or bottom, 30-19.
+pub const fn displacement(kind: crate::luna::Kind) -> (i32, i32, i32) {
+    use crate::luna::Kind;
+    match kind {
+        Kind::Fixed => (BORDER - 3, TOP - 22, BORDER - 3),
+        Kind::Sizable => (BORDER - 4, TOP - 23, BORDER - 4),
+        Kind::Maximized => (0, TOP - 19, 0),
+    }
+}
+
+/// The Aero window's size round a classic picture of `size`.
+pub const fn outer_size(kind: crate::luna::Kind, size: (i32, i32)) -> (i32, i32) {
+    let (dx, dy, bottom) = displacement(kind);
+    (size.0 + 2 * dx, size.1 + dy + bottom)
+}
+
+/// The client inside the Aero window round a classic picture of
+/// `size`: where the classic contents show (the menu bar's row
+/// included), the glass everywhere else.
+pub const fn composed_client(kind: crate::luna::Kind, size: (i32, i32)) -> Rect {
+    let (w, h) = outer_size(kind, size);
+    match kind {
+        crate::luna::Kind::Maximized => Rect::new(0, TOP, w, h - TOP),
+        _ => client(w, h),
+    }
+}
+
+/// The classic button a caption button answers for, and back: a
+/// maximized window's Maximize is Restore.
+fn classic_button(button: Button) -> crate::window::TitleButton {
+    use crate::window::TitleButton;
+    match button {
+        Button::Help => TitleButton::Help,
+        Button::Minimize => TitleButton::Minimize,
+        Button::Maximize | Button::Restore => TitleButton::Maximize,
+        Button::Close => TitleButton::Close,
+    }
+}
+
+/// The caption buttons a classic frame record shows, as Aero places
+/// them in the composed window.
+pub fn record_buttons(era: Era, rec: &crate::luna::Record) -> Vec<PlacedButton> {
+    let maximized = rec.kind == crate::luna::Kind::Maximized;
+    let present: Vec<Button> = rec
+        .buttons
+        .iter()
+        .map(|b| match b.button {
+            crate::window::TitleButton::Help => Button::Help,
+            crate::window::TitleButton::Minimize => Button::Minimize,
+            crate::window::TitleButton::Maximize if maximized => Button::Restore,
+            crate::window::TitleButton::Maximize => Button::Maximize,
+            crate::window::TitleButton::Close => Button::Close,
+        })
+        .collect();
+    let width = outer_size(rec.kind, rec.size).0;
+    place_buttons(era, width, &present, maximized)
+        .into_iter()
+        .zip(&rec.buttons)
+        .map(|((button, rect), classic)| PlacedButton { button, rect, enabled: classic.enabled, pressed: classic.pressed })
+        .collect()
+}
+
+/// The caption button under `(x, y)` of the composed window, if any
+/// (a disabled one still answers: it is not caption to drag by).
+pub fn record_button_at(era: Era, rec: &crate::luna::Record, x: i32, y: i32) -> Option<PlacedButton> {
+    record_buttons(era, rec).into_iter().find(|b| b.rect.contains(x, y))
+}
+
+/// Whether `(x, y)` of the composed window is on the caption (for
+/// dragging): the rows above the client, outside the buttons.
+pub fn record_in_caption(era: Era, rec: &crate::luna::Record, x: i32, y: i32) -> bool {
+    y >= 0 && y < TOP && record_button_at(era, rec, x, y).is_none()
+}
+
+/// Where a point `(x, y)` of the composed window that lies in the Aero
+/// caption goes for the form to handle as a press on its own classic
+/// caption: a button's classic middle for an Aero button, the classic
+/// icon's middle for the Aero icon (the system menu), else the same
+/// column (un-displaced) on the classic caption's middle row, kept
+/// left of the classic buttons (dragging, the double click that
+/// maximizes or restores).
+pub fn classic_point(era: Era, rec: &crate::luna::Record, x: i32, y: i32) -> (i32, i32) {
+    if let Some(b) = record_button_at(era, rec, x, y)
+        && let Some(classic) = rec.buttons.iter().find(|c| c.button == classic_button(b.button))
+    {
+        return (classic.rect.x + classic.rect.w / 2, classic.rect.y + classic.rect.h / 2);
+    }
+    let (dx, _, _) = displacement(rec.kind);
+    let f = rec.kind.frame();
+    if rec.icon.is_some() && (ICON_AT.0..ICON_AT.0 + 16).contains(&x) && (ICON_AT.1..ICON_AT.1 + 16).contains(&y) {
+        return (f + 10, f + 9);
+    }
+    let right = rec.buttons.iter().map(|b| b.rect.x).min().unwrap_or(rec.size.0 - f) - 3;
+    ((x - dx).clamp(f, right.max(f)), f + 9)
+}
+
+/// Composes the Aero window round the classic picture `classic` (what
+/// the form painted, `rec` describing its frame): the picture
+/// displaced, the glass frame, icon, title and buttons over its
+/// edges, `hot` under the pointer and `held` pressed (the record's
+/// own pressed state counts too).
+pub fn compose(
+    classic: &Framebuffer,
+    rec: &crate::luna::Record,
+    era: Era,
+    hot: Option<Button>,
+    held: Option<Button>,
+    glass: u32,
+) -> Framebuffer {
+    let (dx, dy, _) = displacement(rec.kind);
+    let (w, h) = outer_size(rec.kind, rec.size);
+    let mut fb = Framebuffer::new(w.max(1), h.max(1), 0);
+    fb.blit(classic, dx, dy);
+    let placed: Vec<PlacedButton> = record_buttons(era, rec)
+        .into_iter()
+        .map(|b| PlacedButton { pressed: b.pressed || held == Some(b.button), ..b })
+        .collect();
+    paint_placed(&mut fb, era, &rec.title, rec.icon.as_ref(), rec.active, &placed, hot, glass, composed_client(rec.kind, rec.size));
+    fb
+}
+
 fn mix(a: u32, b: u32, num: i32, den: i32) -> u32 {
     let ch = |s: u32| {
         let (x, y) = (((a >> s) & 255) as i32, ((b >> s) & 255) as i32);
@@ -163,8 +337,28 @@ pub fn paint(
     held: Option<Button>,
     glass: u32,
 ) {
+    let placed: Vec<PlacedButton> = buttons(era, fb.width, minimize, maximize)
+        .into_iter()
+        .map(|(button, rect)| PlacedButton { button, rect, enabled: true, pressed: held == Some(button) })
+        .collect();
+    paint_placed(fb, era, title, icon, active, &placed, hot, glass, client(fb.width, fb.height));
+}
+
+/// `paint` with the buttons already placed (states included) and the
+/// client rectangle given (maximized, the client reaches the sides).
+#[allow(clippy::too_many_arguments)]
+pub fn paint_placed(
+    fb: &mut Framebuffer,
+    era: Era,
+    title: &str,
+    icon: Option<&Icon>,
+    active: bool,
+    placed: &[PlacedButton],
+    hot: Option<Button>,
+    glass: u32,
+    inside: Rect,
+) {
     let (w, h) = (fb.width, fb.height);
-    let inside = client(w, h);
     // The glass: lighter at the top, the colour itself through the
     // caption, a little darker down the sides. Vista's is the darker of
     // the two eras' at the same colour.
@@ -192,7 +386,7 @@ pub fn paint(
     // The title: black on a white glow (the glow drawn as the title in
     // white at the eight neighbouring places, then the title itself).
     let font = crate::text::segoe_caption();
-    let room = buttons(era, w, minimize, maximize).first().map_or(w - BORDER, |(_, r)| r.x) - TITLE_X - 4;
+    let room = placed.first().map_or(w - BORDER, |b| b.rect.x) - TITLE_X - 4;
     let mut shown = title.to_string();
     while font.measure(&shown) > room && shown.len() > 1 {
         shown.pop();
@@ -205,15 +399,19 @@ pub fn paint(
         }
     }
     font.draw(fb, TITLE_X, TITLE_Y, &shown, if active { 0xFF00_0000 } else { 0xFF43_4E54 });
-    for (button, r) in buttons(era, w, minimize, maximize) {
-        paint_button(fb, era, button, r, active, hot == Some(button), held == Some(button), base);
+    for b in placed {
+        paint_button(fb, b, active, hot == Some(b.button) && b.enabled, base);
     }
 }
 
-/// One caption button: a glassy plate (red for a hot or held close), its
-/// edge lines and its glyph drawn by code at the measured 13-pixel size.
-fn paint_button(fb: &mut Framebuffer, _era: Era, button: Button, r: Rect, active: bool, hot: bool, held: bool, glass: u32) {
+/// One caption button: a glassy plate (red for a hot or held close; a
+/// disabled one, a fixed window's Maximize, paler with a gray glyph),
+/// its edge lines and its glyph drawn by code at the measured
+/// 13-pixel size.
+fn paint_button(fb: &mut Framebuffer, placed: &PlacedButton, active: bool, hot: bool, glass: u32) {
+    let (button, r, held) = (placed.button, placed.rect, placed.pressed);
     let face = match (button, hot || held) {
+        _ if !placed.enabled => mix(glass, 0xFFF2_F2F2, 1, 2),
         (Button::Close, true) if held => 0xFFB4_2A1E,
         (Button::Close, true) => 0xFFD8_4632,
         (_, true) if held => mix(glass, 0xFF00_0000, 1, 4),
@@ -227,9 +425,19 @@ fn paint_button(fb: &mut Framebuffer, _era: Era, button: Button, r: Rect, active
     }
     let edge = mix(face, 0xFF00_0000, 2, 5);
     fb.frame(r, edge, edge);
-    let ink = if button == Button::Close && (hot || held) { 0xFFFF_FFFF } else { 0xFF1A_1A1A };
+    let ink = if !placed.enabled {
+        0xFF8A_8A8A
+    } else if button == Button::Close && (hot || held) {
+        0xFFFF_FFFF
+    } else {
+        0xFF1A_1A1A
+    };
     let (gx, gy) = (r.x + (r.w - GLYPH) / 2, r.y + (r.h - GLYPH) / 2);
     match button {
+        Button::Help => {
+            let font = crate::text::segoe_caption();
+            font.draw(fb, r.x + (r.w - font.measure("?")) / 2, gy, "?", ink);
+        }
         Button::Minimize => {
             fb.fill(Rect::new(gx + 1, gy + GLYPH - 4, GLYPH - 2, 3), ink);
         }
@@ -312,5 +520,109 @@ mod tests {
         let mut vista = Framebuffer::new(320, 200, 0xFFFF_FFFF);
         paint(&mut vista, Era::Vista, "Untitled", None, false, true, Some(Button::Maximize), None, None, 0xFF6B_B8FC);
         assert_ne!(vista.get(160, 15), fb.get(160, 15));
+    }
+
+    /// The composition (lot 6): the classic picture displaced sideways
+    /// and down so its contents land inside the Aero client, by frame
+    /// kind; maximized only the caption displaces and the buttons sit
+    /// flush with the right edge.
+    #[test]
+    fn composition_displaces_the_classic_picture() {
+        use crate::luna::Kind;
+        assert_eq!(displacement(Kind::Fixed), (5, 8, 5));
+        assert_eq!(displacement(Kind::Sizable), (4, 7, 4));
+        assert_eq!(displacement(Kind::Maximized), (0, 11, 0));
+        assert_eq!(outer_size(Kind::Fixed, (400, 300)), (410, 313));
+        assert_eq!(outer_size(Kind::Sizable, (400, 300)), (408, 311));
+        assert_eq!(outer_size(Kind::Maximized, (400, 300)), (400, 311));
+        // The classic contents (from row 22/23/19, frame 3/4/0) land
+        // exactly inside the composed client.
+        assert_eq!(composed_client(Kind::Fixed, (400, 300)), Rect::new(8, 30, 394, 275));
+        assert_eq!(composed_client(Kind::Sizable, (400, 300)), Rect::new(8, 30, 392, 273));
+        assert_eq!(composed_client(Kind::Maximized, (400, 300)), Rect::new(0, 30, 400, 281));
+        for (kind, frame, contents_y) in [(Kind::Fixed, 3, 22), (Kind::Sizable, 4, 23), (Kind::Maximized, 0, 19)] {
+            let (dx, dy, _) = displacement(kind);
+            let inside = composed_client(kind, (400, 300));
+            assert_eq!((dx + frame, dy + contents_y), (inside.x, inside.y), "{kind:?}");
+        }
+        // Maximized buttons flush right; restored, close 6 inside.
+        let flush = place_buttons(Era::Seven, 400, &[Button::Minimize, Button::Restore, Button::Close], true);
+        assert_eq!(flush.last().unwrap().1, Rect::new(351, 0, 49, 21));
+        let inset = place_buttons(Era::Seven, 400, &[Button::Minimize, Button::Maximize, Button::Close], false);
+        assert_eq!(inset.last().unwrap().1, Rect::new(345, 0, 49, 21));
+    }
+
+    fn record(kind: crate::luna::Kind, buttons: Vec<crate::window::ButtonLook>) -> crate::luna::Record {
+        crate::luna::Record { kind, title: "Untitled".into(), icon: None, active: true, buttons, size: (400, 300), menu_bar: None }
+    }
+
+    /// Record buttons map to Aero places (Help and a disabled Maximize
+    /// included, Restore when maximized), hit-testing and the classic
+    /// point a caption press is handed to the form at.
+    #[test]
+    fn record_buttons_and_classic_point() {
+        use crate::luna::Kind;
+        use crate::window::{ButtonLook, TitleButton, title_button_rect};
+        let look = |button, enabled| ButtonLook { button, rect: title_button_rect(400, button), pressed: false, enabled };
+        // A fixed dialog: "?" and Close.
+        let dialog = record(Kind::Fixed, vec![look(TitleButton::Help, true), look(TitleButton::Close, true)]);
+        let placed = record_buttons(Era::Seven, &dialog);
+        assert_eq!(placed.iter().map(|b| b.button).collect::<Vec<_>>(), [Button::Help, Button::Close]);
+        assert_eq!(placed[1].rect, Rect::new(410 - 55, 0, 49, 21));
+        assert_eq!(placed[0].rect.right(), placed[1].rect.x);
+        let help = placed[0].rect;
+        assert_eq!(classic_point(Era::Seven, &dialog, help.x + 2, help.y + 2), (369, 12));
+        // Caption drag: un-displaced column, classic caption's middle.
+        assert!(record_in_caption(Era::Seven, &dialog, 100, 10));
+        assert_eq!(classic_point(Era::Seven, &dialog, 100, 10), (95, 12));
+        assert!(!record_in_caption(Era::Seven, &dialog, 100, TOP));
+        // A fixed program window's Maximize is disabled, and is not
+        // caption to drag by.
+        let fixed = record(Kind::Fixed, vec![look(TitleButton::Minimize, true), look(TitleButton::Maximize, false), look(TitleButton::Close, true)]);
+        let placed = record_buttons(Era::Vista, &fixed);
+        assert!(!placed[1].enabled);
+        let max = placed[1].rect;
+        assert_eq!(record_button_at(Era::Vista, &fixed, max.x + 2, max.y + 2).unwrap().button, Button::Maximize);
+        assert!(!record_in_caption(Era::Vista, &fixed, max.x + 2, max.y + 2));
+        // Maximized: Restore, flush right, no sideways displacement.
+        let maxed = record(
+            Kind::Maximized,
+            [TitleButton::Minimize, TitleButton::Maximize, TitleButton::Close].map(|b| look(b, true)).to_vec(),
+        );
+        let placed = record_buttons(Era::Seven, &maxed);
+        assert_eq!(placed[1].button, Button::Restore);
+        assert_eq!(placed[2].rect.right(), 400);
+        assert_eq!(classic_point(Era::Seven, &maxed, 100, 10), (100, 9));
+    }
+
+    /// Composing paints glass over the classic frame and caption and
+    /// leaves the contents pixel for pixel where they land.
+    #[test]
+    fn compose_covers_the_classic_frame_not_the_contents() {
+        use crate::luna::Kind;
+        use crate::window::{ButtonLook, TitleButton, title_button_rect};
+        let mut classic = Framebuffer::new(400, 300, 0xFF12_3456);
+        // A marker in the contents (below the classic caption).
+        classic.fill(Rect::new(50, 100, 10, 10), 0xFFAB_CDEF);
+        let rec = record(
+            Kind::Fixed,
+            [TitleButton::Minimize, TitleButton::Maximize, TitleButton::Close]
+                .map(|button| ButtonLook { button, rect: title_button_rect(400, button), pressed: false, enabled: true })
+                .to_vec(),
+        );
+        let fb = compose(&classic, &rec, Era::Seven, None, None, 0xFF6B_B8FC);
+        assert_eq!((fb.width, fb.height), (410, 313));
+        // Contents displaced by (5, 8), untouched.
+        assert_eq!(fb.get(55, 108), 0xFFAB_CDEF);
+        assert_eq!(fb.get(200, 200), 0xFF12_3456);
+        // Caption and sides are glass, not the classic picture.
+        assert_ne!(fb.get(200, 15), 0xFF12_3456);
+        assert_ne!(fb.get(2, 200), 0xFF12_3456);
+        assert_ne!(fb.get(200, 310), 0xFF12_3456);
+        // A held close paints red, as a hot one does.
+        let held = compose(&classic, &rec, Era::Seven, None, Some(Button::Close), 0xFF6B_B8FC);
+        let close = record_buttons(Era::Seven, &rec).last().unwrap().rect;
+        let p = held.get(close.x + 2, close.y + 2);
+        assert!((p >> 16) & 255 > (p >> 8) & 255, "a held close is red: {p:08X}");
     }
 }

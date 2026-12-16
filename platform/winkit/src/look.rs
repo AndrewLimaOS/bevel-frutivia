@@ -15,7 +15,7 @@ use windows_sys::Win32::UI::HiDpi::{
 };
 
 use crate::font;
-use crate::kit::Look;
+use crate::kit::{AeroLook, Look};
 use crate::log::data_dir;
 
 /// Makes this process draw in real screen pixels (the pictures are enlarged by whole numbers
@@ -51,7 +51,13 @@ pub fn load() -> (Era, Look) {
 fn for_settings(settings: &config::Config, scale: Scale) -> Look {
     bevel_core::luna::set_upscaled(settings.xp_upscaled);
     let look = for_look(settings.era, settings.colors, scale);
-    if xp_frame(settings.bar_style) { Look { theme: &theme::WINXP_DIALOGS, ..look } } else { look }
+    if xp_frame(settings.bar_style) {
+        Look { theme: &theme::WINXP_DIALOGS, ..look }
+    } else {
+        // Vista/7: the Aero frame round the 2000 look's windows (lot 6),
+        // its glass the person's window colour made opaque.
+        Look { aero: AeroLook::of(settings.bar_style, settings.seven_color.opaque()), ..look }
+    }
 }
 
 /// Whether windows get XP's frame under the bar style `style`: under XP's, when the shared art
@@ -142,14 +148,28 @@ pub fn programs_shown() -> bevel_core::programs::Shown {
 pub fn for_era(era: Era, scale: Scale) -> Look {
     let settings = settings();
     let look = for_look(era, settings.colors, scale);
-    // The 2000 look under XP's bar style: XP's frame (XP folder windows).
-    if era == Era::Win2000 && xp_frame(settings.bar_style) { Look { theme: &theme::WINXP_DIALOGS, ..look } } else { look }
+    // The 2000 look under XP's bar style: XP's frame (XP folder windows);
+    // under Vista/7's, the Aero frame.
+    if era == Era::Win2000 && xp_frame(settings.bar_style) {
+        Look { theme: &theme::WINXP_DIALOGS, ..look }
+    } else if era == Era::Win2000 {
+        Look { aero: AeroLook::of(settings.bar_style, settings.seven_color.opaque()), ..look }
+    } else {
+        look
+    }
 }
 
 /// `for_look` with the bar's style: the 2000 look under XP's style gets XP's frame (XP folder windows).
 pub fn for_look_in(era: Era, depth: Depth, scale: Scale, style: theme::BarStyle) -> Look {
     let look = for_look(era, depth, scale);
-    if era == Era::Win2000 && xp_frame(style) { Look { theme: &theme::WINXP_DIALOGS, ..look } } else { look }
+    if era == Era::Win2000 && xp_frame(style) {
+        Look { theme: &theme::WINXP_DIALOGS, ..look }
+    } else if era == Era::Win2000 {
+        let glass = bevel_core::seven::glass::Colorization::default().opaque();
+        Look { aero: AeroLook::of(style, glass), ..look }
+    } else {
+        look
+    }
 }
 
 /// The stored letters and theme of `era` in `depth` colors at `scale`. Nothing here asks Windows:
@@ -158,7 +178,7 @@ pub fn for_look(era: Era, depth: Depth, scale: Scale) -> Look {
     let theme = theme::theme_in(era, depth);
     let regular = font::letters(theme.font_face, theme.font_px, false).with_period_glyphs();
     let bold = font::letters(theme.font_face, theme.font_px, true).with_period_glyphs();
-    Look { theme, regular, bold, scale }
+    Look { theme, regular, bold, scale, aero: None }
 }
 
 #[cfg(test)]

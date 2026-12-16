@@ -37,6 +37,7 @@ fn folder<const SECRET: bool>(xp: bool, scale: Scale, (w, h): (i32, i32)) -> Hos
         regular: bevel_core::text::stored("Tahoma", 11, false).unwrap(),
         bold: bevel_core::text::stored("Tahoma", 11, true).unwrap(),
         scale,
+        aero: None,
     };
     let icon = art::small_in(Era::Win2000, xp, art::Small::Folder);
     let size = (w, h - if xp { luna::TALLER } else { 0 });

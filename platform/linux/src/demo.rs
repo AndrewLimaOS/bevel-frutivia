@@ -209,39 +209,96 @@ pub fn tray_names(look: Look) -> &'static [&'static str] {
     &["Network", "Power", "Volume"]
 }
 
-/// The signed-in user's name for the XP/Vista/7 menus: `$BEVEL_LINUX_USER`
-/// when set, else the account's full name's first word (or the account name)
-/// from `/etc/passwd`, else `$USER`. A root session (containers, rescue
-/// shells) is not the desktop this bar is for, so it keeps the prototype's
-/// Andrew instead of greeting "Root".
+/// The signed-in user's name for the menus (XP/Vista/7 and the
+/// Frutivia flavor alike; Athrio, 2026-12-16): the person's own name
+/// from the system, never the author's. `$BEVEL_LINUX_USER` when set
+/// (demos and tests), else the account's real name from `/etc/passwd`'s
+/// GECOS field, else the account name, else `$USER`, else an honest
+/// "User". Credits and About keep Andrew Lima as the author.
 pub fn user_name() -> String {
-    if let Ok(name) = std::env::var("BEVEL_LINUX_USER") {
-        if !name.is_empty() {
-            return name;
-        }
-    }
     // SAFETY: getuid is a plain libc call with no arguments.
     let uid = unsafe { getuid() };
-    if uid != 0 {
-        if let Ok(passwd) = std::fs::read_to_string("/etc/passwd") {
-            for line in passwd.lines() {
-                let fields: Vec<&str> = line.split(':').collect();
-                if fields.len() >= 5 && fields[2].parse::<u32>() == Ok(uid) {
-                    let gecos = fields[4].split(',').next().unwrap_or("").trim();
-                    if !gecos.is_empty() {
-                        return gecos.split_whitespace().next().unwrap_or(gecos).to_string();
+    let passwd = std::fs::read_to_string("/etc/passwd").ok();
+    resolve_user_name(
+        uid,
+        passwd.as_deref(),
+        std::env::var("USER").ok().as_deref(),
+        std::env::var("BEVEL_LINUX_USER").ok().as_deref(),
+    )
+}
+
+/// `user_name`'s decision, pure: every input injected. The GECOS real
+/// name is shown whole (as XP/Vista/7 showed it), with the passwd
+/// convention's `&` standing for the account name capitalized; a root
+/// session shows root's own name, not a stand-in.
+fn resolve_user_name(uid: u32, passwd: Option<&str>, env_user: Option<&str>, override_name: Option<&str>) -> String {
+    if let Some(name) = override_name.map(str::trim).filter(|n| !n.is_empty()) {
+        return name.to_string();
+    }
+    if let Some(passwd) = passwd {
+        for line in passwd.lines() {
+            let fields: Vec<&str> = line.split(':').collect();
+            if fields.len() >= 5 && fields[2].parse::<u32>() == Ok(uid) {
+                let account = fields[0].trim();
+                let gecos = fields[4].split(',').next().unwrap_or("").trim();
+                if !gecos.is_empty() {
+                    let mut name = String::new();
+                    for ch in gecos.chars() {
+                        if ch == '&' {
+                            let mut chars = account.chars();
+                            if let Some(first) = chars.next() {
+                                name.extend(first.to_uppercase());
+                                name.push_str(chars.as_str());
+                            }
+                        } else {
+                            name.push(ch);
+                        }
                     }
-                    return fields[0].to_string();
+                    let name = name.trim().to_string();
+                    if !name.is_empty() {
+                        return name;
+                    }
                 }
-            }
-        }
-        if let Ok(user) = std::env::var("USER") {
-            if !user.is_empty() {
-                return user;
+                if !account.is_empty() {
+                    return account.to_string();
+                }
+                break;
             }
         }
     }
-    "Andrew".into()
+    if let Some(user) = env_user.map(str::trim).filter(|u| !u.is_empty()) {
+        return user.to_string();
+    }
+    "User".into()
+}
+
+#[cfg(test)]
+mod user_name_tests {
+    use super::resolve_user_name;
+
+    const PASSWD: &str = "root:x:0:0:root:/root:/bin/bash\n\
+        athrio:x:1000:1000:Athrio Silva,Room 1,555:/home/athrio:/bin/bash\n\
+        noname:x:1001:1001::/home/noname:/bin/bash\n\
+        amp:x:1002:1002:& User:/home/amp:/bin/bash\n";
+
+    #[test]
+    fn the_persons_own_name_from_the_system() {
+        // The real name whole, from GECOS.
+        assert_eq!(resolve_user_name(1000, Some(PASSWD), Some("ignored"), None), "Athrio Silva");
+        // No real name: the account name.
+        assert_eq!(resolve_user_name(1001, Some(PASSWD), None, None), "noname");
+        // The passwd `&` convention.
+        assert_eq!(resolve_user_name(1002, Some(PASSWD), None, None), "Amp User");
+        // Root shows root, never a stand-in name.
+        assert_eq!(resolve_user_name(0, Some(PASSWD), None, None), "root");
+        // No passwd entry: $USER; nothing at all: an honest fallback.
+        assert_eq!(resolve_user_name(1234, Some(PASSWD), Some("maria"), None), "maria");
+        assert_eq!(resolve_user_name(1234, None, None, None), "User");
+        assert_eq!(resolve_user_name(1234, None, Some("  "), None), "User");
+        // The demo/test override wins, trimmed; empty does not.
+        assert_eq!(resolve_user_name(1000, Some(PASSWD), None, Some("  Demo ")), "Demo");
+        assert_eq!(resolve_user_name(1000, Some(PASSWD), None, Some("")), "Athrio Silva");
+    }
 }
 
 unsafe extern "C" {

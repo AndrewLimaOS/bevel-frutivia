@@ -156,11 +156,11 @@ impl<H: Hosted> Host<H> {
                 })
             })
         });
-        let (ox, mut oy) = self.origin;
+        let (mut ox, mut oy) = self.origin;
         let mut ops: Vec<_> = form_ops.into_iter().map(|op| op.moved(ox, oy)).collect();
         let mut frame_icons = Vec::new();
+        let rec = if self.luna || self.aero { luna::window_frame(recs, (w, h)) } else { None };
         if self.luna {
-            let rec = luna::window_frame(recs, (w, h));
             if let Some(rec) = &rec {
                 let taller = rec.taller();
                 if taller > 0 {
@@ -172,12 +172,40 @@ impl<H: Hosted> Host<H> {
                     fb.height += taller;
                 }
                 let (frame_ops, caption) =
-                    luna::with_icons(factor, || luna::paint(fb, rec, self.luna_hot, &self.look.regular));
+                    luna::with_icons(factor, || luna::paint(fb, rec, self.frame_hot, &self.look.regular));
                 frame_icons = caption;
                 oy -= taller;
                 ops.extend(frame_ops.into_iter().map(|op| op.moved(ox, oy)));
             }
-            *self.luna_rec.borrow_mut() = rec;
+        }
+        if self.aero
+            && let Some(aero) = self.look.aero
+        {
+            // Vista/7's Aero frame round the classic picture (lot 6):
+            // displaced sideways and down, the glass over its edges.
+            // The composed picture is the window's; what is left of the
+            // origin is an open list's reach past it.
+            if let Some(rec) = &rec {
+                let button = |b: bevel_core::window::TitleButton| match b {
+                    bevel_core::window::TitleButton::Help => bevel_core::aero_frame::Button::Help,
+                    bevel_core::window::TitleButton::Minimize => bevel_core::aero_frame::Button::Minimize,
+                    bevel_core::window::TitleButton::Maximize => {
+                        if rec.kind == luna::Kind::Maximized {
+                            bevel_core::aero_frame::Button::Restore
+                        } else {
+                            bevel_core::aero_frame::Button::Maximize
+                        }
+                    }
+                    bevel_core::window::TitleButton::Close => bevel_core::aero_frame::Button::Close,
+                };
+                *fb = bevel_core::aero_frame::compose(fb, rec, aero.era, self.frame_hot.map(button), self.frame_held.map(button), aero.glass);
+                let (dx, dy, _) = bevel_core::aero_frame::displacement(rec.kind);
+                ox -= dx;
+                oy -= dy;
+            }
+        }
+        if self.luna || self.aero {
+            *self.frame_rec.borrow_mut() = rec;
         }
 
         // An open list may extend past the form. When it fits, draw it directly
@@ -195,7 +223,7 @@ impl<H: Hosted> Host<H> {
             release_excess(&mut buffers.list, d.w, d.h);
             buffers.list.reset(d.w, d.h, 0);
             form.paint_drop(&mut buffers.list, self.look.theme, &self.look.fonts());
-            fb.blit(&buffers.list, d.x + ox, d.y + self.origin.1);
+            fb.blit(&buffers.list, d.x + self.origin.0, d.y + self.origin.1);
         } else {
             buffers.list = Framebuffer::default();
         }

@@ -13,7 +13,13 @@ use crate::bar::with_app;
 fn bar_look() -> Option<Look> {
     with_app(|app| {
         let fonts = app.fonts();
-        Look { theme: bevel_core::theme::windows_theme(app.theme), regular: fonts.regular.clone(), bold: fonts.bold.clone(), scale: app.scale }
+        Look {
+            theme: bevel_core::theme::windows_theme(app.theme),
+            regular: fonts.regular.clone(),
+            bold: fonts.bold.clone(),
+            scale: app.scale,
+            aero: bevel_winkit::kit::AeroLook::of(app.theme.bar_style, app.seven_color.opaque()),
+        }
     })
 }
 
