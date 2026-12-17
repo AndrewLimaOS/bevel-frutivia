@@ -1139,7 +1139,7 @@ fn nav_list(tool: Tool) {
     }
     let labels: Vec<&str> = list.iter().map(|(_, label)| label.as_str()).collect();
     if let Some(chosen) = popup_under(Part::Arrow(tool), menus::stack_menu(&labels))
-        && let Some((place, _)) = list.get(chosen).copied()
+        && let Some(place) = list.get(chosen).map(|(place, _)| *place)
     {
         kit::update::<Browser>(|b| {
             if let Some(url) = b.form.stack.jump(place) {

@@ -82,13 +82,15 @@ const SIZES: [usize; 5] = [16, 32, 48, 64, 256];
 
 fn main() {
     println!("cargo:rerun-if-changed=../../tools/build/program_icon.rs");
+    // The build stamp is needed on every Windows target (restore-taskbar reads it with
+    // env!); only the .res resource below is MSVC-only.
+    if env::var("CARGO_PKG_NAME").as_deref() == Ok("restore-taskbar") {
+        build_stamp();
+    }
     if env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
         return;
     }
     let program = env::var("CARGO_PKG_NAME").unwrap();
-    if program == "restore-taskbar" {
-        build_stamp();
-    }
     let (small, large) = match program.as_str() {
         // restore-taskbar.exe wears the bar's own silver B: the desktop's exit shortcut points at it
         // and keeps the picture it always had.
