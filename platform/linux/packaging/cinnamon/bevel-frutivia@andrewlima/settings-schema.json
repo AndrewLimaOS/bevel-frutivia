@@ -15,12 +15,12 @@
     },
     "scale": {
         "type": "spinbutton",
-        "default": 2,
-        "min": 1,
+        "default": 0,
+        "min": 0,
         "max": 4,
         "step": 1,
-        "description": "Scale (whole-number enlargement)",
-        "tooltip": "2 suits most screens; whole numbers stay pixel-exact."
+        "description": "Scale (0 = auto, 1x except 4K-class screens)",
+        "tooltip": "Auto is right for most screens; whole numbers stay pixel-exact."
     },
     "command": {
         "type": "entry",

@@ -94,11 +94,11 @@ cargo run -p bevel-linux -- --png /tmp/bevel-linux --era win95 --width 1280 --sc
 # $WAYLAND_DISPLAY is set, else the X11 strut panel; --x11/--wayland
 # force one). --monitor takes an index, a name, or primary; --no-strut
 # floats it without reserving the strip:
-cargo run -p bevel-linux -- --backend auto --era win95 --scale 2
+cargo run -p bevel-linux -- --backend auto --era win95 --scale auto
 cargo run -p bevel-linux -- --x11 --era 7 --monitor DP-1
 cargo run -p bevel-linux -- --wayland --era xp
 # The Frutivia flavor as the resident panel (sound off unless --sound):
-cargo run -p bevel-linux -- --backend auto --flavor frutivia --scale 2
+cargo run -p bevel-linux -- --backend auto --flavor frutivia --scale auto
 cargo run -p bevel-linux -- --backend auto --flavor frutivia --lang pt --sound
 
 # Headless X11 (as in CI), with a screenshot read back from the root window:
@@ -137,7 +137,19 @@ real programs (with their real icons) and launch on click, until pinning is
 a setting. Tray clicks go to the item (`Activate`, middle
 `SecondaryActivate`, right `ContextMenu`, screen coordinates); Passive
 items and overflow past eight hide behind the XP/7 arrow, which opens them
-out. Clock and Show-desktop clicks are logged. Hover glow is the XP/Vista/7 styles' own
+out. Show desktop asks the WM to show the desktop (`_NET_SHOWING_DESKTOP`
+on X11; minimize-all via foreign-toplevel on Wayland). The fixed Start
+entries act for real (`src/actions.rs`): Computer/Home/Documents and the
+other places open the desktop's own file manager (Dolphin on KDE, Nemo on
+Cinnamon, Nautilus on GNOME, `xdg-open` fallback) at the XDG folder,
+Settings/Control Panel opens systemsettings / cinnamon-settings /
+gnome-control-center, Sleep is `systemctl suspend`, and Restart/Shut
+Down/Log Off ask first (kdialog/zenity/yad) before
+`systemctl reboot`/`poweroff` — with no dialog tool they refuse rather
+than act unconfirmed. `BEVEL_LINUX_DRY_RUN=1` prints commands instead of
+running them. Super+Alt+B hides/shows the bar on X11 (the Frutivia menu
+also carries a visible Hide bar entry); the `bevel-frutivia` launcher
+script toggles the process on any desktop and manages autostart. Hover glow is the XP/Vista/7 styles' own
 (`Bar::pointer`); the classic looks do not light up under the pointer, as the
 originals did not. Super is grabbed on the root window; a desktop that already
 owns it refuses the grab (counted X error, no crash) and Start still opens by
@@ -151,13 +163,18 @@ flavor speaks English first; `--lang pt` (or a Portuguese `$LANG`) is
 complete Portuguese, and `--lang panromana|pangermanika|pansinika` are
 wired with labels falling back to English until Athrio coins their words
 (the signature "La vida nova es bona." shows in every language). Its
-menu search box is decorative for now, places/Settings/About/power
-entries log instead of acting, and its optional Ocean click (`--sound`,
+menu search box is decorative for now, and its optional Ocean click (`--sound`,
 off by default, `--no-sound` always wins) is a short, quiet, synthesized
 droplet played through `pw-play`/`paplay`/`aplay` when one exists —
 sound accessibility is a requirement, so the bar is silent unless asked.
 `packaging/frutivia/bevel-frutivia.desktop` launches it as "Bevel
-Frutivia — Classic Desktop". `--width` is the PNG's width; the bar is painted
+Frutivia — Classic Desktop". `--scale` defaults to `auto`: 1x on ordinary
+screens (1024x768 through 2560x1440), 2x only on 4K-class panels;
+`--scale N` forces a whole number. On X11 the dock pins itself with
+`WM_NORMAL_HINTS` (position/size, SouthWest gravity) and
+`_NET_WM_STATE_ABOVE`, and re-anchors to the bottom edge if the WM moves
+it (KWin beside the Plasma panel); the launcher additionally sets the
+Plasma panel to autohide while the bar stands. `--width` is the PNG's width; the bar is painted
 at 1x by the core and enlarged by the whole-number `--scale` with nearest
 pixels, exactly as the Windows flavor enlarges its 1x painting, so whole sizes
 stay pixel-exact.

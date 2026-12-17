@@ -44,8 +44,12 @@ pub enum MenuAction {
     /// Open the Programs / All Programs cascade with every real program.
     Programs,
     /// A fixed entry of the era (Documents, Control Panel, Shut Down, ...):
-    /// logged for now; each grows its Linux meaning in later steps.
+    /// its Linux meaning is `crate::actions` (real file manager, settings
+    /// and power commands of the running desktop).
     Fixed(String),
+    /// Hide/show the bar itself (the Frutivia menu's visible toggle; the
+    /// global shortcut is Super+Alt+B on X11, the launcher elsewhere).
+    ToggleBar,
     /// A separator or grayed row: nothing.
     None,
 }

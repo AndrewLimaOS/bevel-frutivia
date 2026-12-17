@@ -25,6 +25,7 @@ mkdir -p "$DIST" "$STAGE/usr/bin" "$STAGE/usr/share/applications" \
     "$STAGE/usr/share/cinnamon/applets"
 
 install -m755 "$BIN" "$STAGE/usr/bin/bevel-linux"
+install -m755 "$SCRIPT_DIR/bevel-frutivia" "$STAGE/usr/bin/bevel-frutivia"
 install -m644 "$SCRIPT_DIR/frutivia/bevel-frutivia.desktop" \
     "$STAGE/usr/share/applications/bevel-frutivia.desktop"
 cp -r "$SCRIPT_DIR/cinnamon/bevel-frutivia@andrewlima" \
@@ -36,7 +37,7 @@ install -m644 "$REPO/LICENSE" "$STAGE/usr/share/doc/bevel-frutivia/LICENSE"
 # o dpkg-deb recusa DEBIAN/ fora de 0755–0775).
 find "$STAGE" -type d -exec chmod 755 {} +
 find "$STAGE" -type f -exec chmod a+r {} +
-chmod 755 "$STAGE/usr/bin/bevel-linux"
+chmod 755 "$STAGE/usr/bin/bevel-linux" "$STAGE/usr/bin/bevel-frutivia"
 
 # --- tarball genérico (árvore usr/ + install.sh) ---
 TAR_STAGE="$DIST/$PKG"
@@ -52,6 +53,7 @@ HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 mkdir -p "$PREFIX/bin" "$PREFIX/share/applications" \
     "$PREFIX/share/doc/bevel-frutivia" "$PREFIX/share/cinnamon/applets"
 install -m755 "$HERE/usr/bin/bevel-linux" "$PREFIX/bin/bevel-linux"
+install -m755 "$HERE/usr/bin/bevel-frutivia" "$PREFIX/bin/bevel-frutivia"
 install -m644 "$HERE/usr/share/applications/bevel-frutivia.desktop" \
     "$PREFIX/share/applications/"
 cp -r "$HERE/usr/share/cinnamon/applets/bevel-frutivia@andrewlima" \

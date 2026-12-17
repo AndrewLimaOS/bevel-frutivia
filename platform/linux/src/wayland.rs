@@ -908,7 +908,7 @@ pub fn run(
     let mut globals: Vec<Global> = Vec::new();
     let mut shell = Shell {
         look,
-        scale,
+        scale: if scale == 0 { 1 } else { scale },
         output_w: 1280,
         output_h: 720,
         bar: demo::bar(look),
@@ -1046,6 +1046,11 @@ pub fn run(
         }
         println!("bar output: {} ({}x{})", if output.name.is_empty() { "(unnamed)" } else { &output.name }, shell.output_w, shell.output_h);
     }
+    // Auto scale resolves against the real output (1x except 4K-class),
+    // before the bar surface is sized from it.
+    shell.scale = crate::resolve_scale(scale, shell.output_w, shell.output_h);
+    shell.bar_h = look.theme().bar.height * shell.scale;
+    println!("scale: {}x on a {}x{} output (--scale auto|1|2 overrides)", shell.scale, shell.output_w, shell.output_h);
     let output_object = output.map(|o| o.object).unwrap_or(0);
 
     // The bar surface: anchored bottom/left/right, exclusive zone its
@@ -1601,7 +1606,14 @@ fn bar_press(client: &mut Client, shell: &mut Shell, x: i32, y: i32, button: u32
             Ok(())
         }
         BarHit::ShowDesktop => {
-            println!("Show desktop clicked (logged only)");
+            // No show-desktop request exists in layer-shell/foreign-toplevel;
+            // minimize every window the protocol lets us touch instead.
+            println!("Show desktop clicked (minimizing windows via foreign-toplevel)");
+            if shell.task_protocol == TaskProtocol::Wlr {
+                for window in shell.visible_windows() {
+                    client.conn.send(window.handle, TOP_SET_MINIMIZED, &[])?;
+                }
+            }
             Ok(())
         }
         BarHit::Empty => Ok(()),
@@ -1758,7 +1770,20 @@ fn choose(client: &mut Client, shell: &mut Shell, at: usize, i: usize) -> Result
         }
         MenuAction::Fixed(name) => {
             close_menus(client, shell, "entry chosen")?;
-            println!("menu choice: {name:?} (fixed entry; its Linux meaning is a later step, logged only)");
+            if !crate::actions::run(&name) {
+                println!("menu choice: {name:?} (no Linux meaning mapped yet; logged only)");
+            }
+            Ok(())
+        }
+        MenuAction::ToggleBar => {
+            close_menus(client, shell, "hide bar chosen")?;
+            // Layer-shell has no global shortcut to bring a hidden surface
+            // back, so hiding destroys the bar surface and the launcher
+            // toggle (or the desktop's own shortcut for it) restarts it.
+            if let Some(window) = client.bar_window.take() {
+                client.destroy_window(&window)?;
+            }
+            println!("bar hidden (toggle); the launcher toggle brings it back");
             Ok(())
         }
         MenuAction::None => {

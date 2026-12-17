@@ -2,7 +2,7 @@
 Type=Application
 Name=Bevel Frutivia
 Comment=The classic taskbar (bevel-linux), resident panel with strut/layer-shell
-Exec=bevel-linux --backend auto --era win95 --scale 2
+Exec=bevel-frutivia start
 Icon=preferences-desktop-theme
 Terminal=false
 Categories=Utility;

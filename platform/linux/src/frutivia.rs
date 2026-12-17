@@ -127,7 +127,7 @@ pub struct Labels {
     pub music: &'static str,
     pub downloads: &'static str,
     pub settings: &'static str,
-    pub about: &'static str,
+    pub hide_bar: &'static str,
     pub sleep: &'static str,
     pub restart: &'static str,
     pub shut_down: &'static str,
@@ -146,7 +146,7 @@ pub fn labels(lang: Lang) -> Labels {
             music: "Música",
             downloads: "Downloads",
             settings: "Configurações",
-            about: "Sobre o Bevel Frutivia",
+            hide_bar: "Ocultar barra",
             sleep: "Suspender",
             restart: "Reiniciar",
             shut_down: "Desligar",
@@ -163,7 +163,7 @@ pub fn labels(lang: Lang) -> Labels {
             music: "Music",
             downloads: "Downloads",
             settings: "Settings",
-            about: "About Bevel Frutivia",
+            hide_bar: "Hide bar",
             sleep: "Sleep",
             restart: "Restart",
             shut_down: "Shut down",
@@ -453,7 +453,6 @@ pub enum Glyph {
     Music,
     Downloads,
     Settings,
-    About,
     Program,
     Network,
     Power,
@@ -503,7 +502,7 @@ pub fn glyph_icon(glyph: Glyph, size: i32) -> Icon {
             glass(&mut fb, Rect::new(at(0.08), at(0.08), at(0.84), at(0.84)), rgb(225, 245, 250), rgb(160, 215, 230), rgb(80, 155, 185));
             draw_gear(&mut fb, size, rgb(10, 96, 120));
         }
-        Glyph::About | Glyph::Program => {
+        Glyph::Program => {
             draw_orb(&mut fb, Rect::new(at(0.06), at(0.06), at(0.88), at(0.88)), false, false);
         }
         Glyph::Network => {
@@ -899,8 +898,8 @@ pub struct FrutiviaMenu {
 
 /// Lays out the two-column menu for `apps` in `room` 1x pixels above the
 /// bar. Left: pinned programs (the first real ones, until pinning is a
-/// setting), All Programs, search. Right: places, Settings, About. Bottom:
-/// the signature and the power buttons (logged only, never acted on).
+/// setting), All Programs, search. Right: places, Settings, Hide bar. Bottom:
+/// the signature and the power buttons (real session actions via crate::actions, confirmation before restart/shutdown).
 pub fn menu_layout(apps: &[DesktopApp], room: i32, lang: Lang) -> FrutiviaMenu {
     let labels = labels(lang);
     let user = demo::user_name();
@@ -909,7 +908,7 @@ pub fn menu_layout(apps: &[DesktopApp], room: i32, lang: Lang) -> FrutiviaMenu {
     let pinned_fit = ((body_room - ROW_H - SEARCH_H) / ROW_H).clamp(1, PINNED_MAX as i32) as usize;
     let pinned_rows = apps.len().min(pinned_fit);
     let left_h = pinned_rows as i32 * ROW_H + ROW_H + SEARCH_H;
-    let right_rows = 5 + 2; // places + Settings/About
+    let right_rows = 5 + 2; // places + Settings/Hide bar
     let right_h = right_rows * PLACE_H + 10;
     let body_h = left_h.max(right_h);
     let height = HEADER_H + body_h + POWER_H + 14;
@@ -936,12 +935,16 @@ pub fn menu_layout(apps: &[DesktopApp], room: i32, lang: Lang) -> FrutiviaMenu {
         (labels.music, Glyph::Music),
         (labels.downloads, Glyph::Downloads),
         (labels.settings, Glyph::Settings),
-        (labels.about, Glyph::About),
+        (labels.hide_bar, Glyph::Settings),
     ];
     let mut ry = HEADER_H + 6;
     for (label, glyph) in places {
         entries.push(MenuEntry::item(label, Some(glyph_icon(glyph, 24))));
-        actions.push(MenuAction::Fixed(label.to_string()));
+        actions.push(if label == labels.hide_bar {
+            MenuAction::ToggleBar
+        } else {
+            MenuAction::Fixed(label.to_string())
+        });
         rects.push(Rect::new(right_x, ry, right_w, PLACE_H));
         ry += PLACE_H;
         if label == labels.downloads {

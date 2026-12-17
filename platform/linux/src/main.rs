@@ -2,11 +2,11 @@
 //! (the same platform-independent core the Windows bar uses), resident as a
 //! real panel (EWMH strut on X11, layer-shell exclusive zone on Wayland):
 //!
-//!   bevel-linux --png <folder> [--era <look>|all] [--width 1280] [--scale 2]
+//!   bevel-linux --png <folder> [--era <look>|all] [--width 1280] [--scale auto|1|2]
 //!       Paint the bar and its open Start menu offscreen, one PNG each per look
 //!       (no display needed).
 //!   bevel-linux --x11|--wayland|--backend auto|x11|wayland [--era <look>]
-//!               [--scale 2] [--monitor <index|name|primary>] [--no-strut]
+//!               [--scale auto|1|2] [--monitor <index|name|primary>] [--no-strut]
 //!               [--seconds N] [--screenshot <file.png>]
 //!       Open the bar as a resident panel along the bottom of a monitor,
 //!       reserving its strip (strut on X11, exclusive zone on Wayland;
@@ -17,7 +17,7 @@
 //!       ticks each minute. `auto` picks Wayland when $WAYLAND_DISPLAY is
 //!       set and falls back to X11 when the compositor has no layer-shell
 //!       (GNOME), saying so in the log.
-//!   bevel-linux --selftest <folder> [--era <look>] [--scale 2]
+//!   bevel-linux --selftest <folder> [--era <look>] [--scale auto|1|2]
 //!       The X11 window driven by synthetic XTest clicks (open the menu, hover,
 //!       Esc, reopen, choose an entry), screenshotting each step: the input
 //!       proof that runs under Xvfb with no person at the pointer.
@@ -41,6 +41,7 @@ compile_error!("features `generic` and `frutivia-only` cannot stand together: bu
 #[cfg(not(any(feature = "generic", feature = "frutivia-only")))]
 compile_error!("build with the default `generic` feature, or --no-default-features --features frutivia-only");
 
+mod actions;
 mod apps;
 mod dbus;
 mod demo;
@@ -432,7 +433,10 @@ fn parse_args() -> Result<Options, String> {
         mode: Mode::Png(PathBuf::from(".")),
         era: None,
         width: 1280,
-        scale: 2,
+        // 0 = auto: 1x on ordinary screens, 2x only on very dense ones
+        // (`auto_scale`). The old default of 2 made the bar giant and the
+        // menu unadapted on 768p/1080p (Athrio's 2026-12-17 report).
+        scale: 0,
         seconds: 0,
         screenshot: None,
         backend: Backend::Auto,
@@ -515,7 +519,14 @@ fn parse_args() -> Result<Options, String> {
                 };
             }
             "--width" => options.width = value("--width")?.parse().map_err(|_| "--width needs a whole number".to_string())?,
-            "--scale" => options.scale = value("--scale")?.parse().map_err(|_| "--scale needs a whole number".to_string())?,
+            "--scale" => {
+                let word = value("--scale")?;
+                options.scale = if word == "auto" {
+                    0
+                } else {
+                    word.parse().map_err(|_| "--scale needs a whole number or auto".to_string())?
+                };
+            }
             "--seconds" => options.seconds = value("--seconds")?.parse().map_err(|_| "--seconds needs a whole number".to_string())?,
             "--screenshot" => options.screenshot = Some(PathBuf::from(value("--screenshot")?)),
             "--help" | "-h" => {
@@ -528,8 +539,8 @@ fn parse_args() -> Result<Options, String> {
     if !mode_chosen {
         return Err(usage());
     }
-    if options.width < 320 || !(1..=4).contains(&options.scale) {
-        return Err("--width must be at least 320 and --scale between 1 and 4".into());
+    if options.width < 320 || !(0..=4).contains(&options.scale) {
+        return Err("--width must be at least 320 and --scale auto or between 1 and 4".into());
     }
     Ok(options)
 }
@@ -548,11 +559,32 @@ fn era_names() -> &'static str {
 
 fn usage() -> String {
     if cfg!(feature = "generic") {
-        "usage:\n  bevel-linux --png <folder> [--era win95|win98|win2000|xp|vista|7|frutivia|all] [--width 1280] [--scale 2] [--lang en|pt|panromana|pangermanika|pansinika]\n  bevel-linux --x11|--wayland|--backend auto|x11|wayland [--era <look>|--flavor generic|frutivia] [--scale 2] [--monitor <index|name|primary>] [--no-strut] [--lang <lang>] [--sound|--no-sound] [--seconds N] [--screenshot <file.png>]\n  bevel-linux --selftest <folder> [--era <look>] [--scale 2]\n  bevel-linux --setup-isos   ask for your Windows ISOs and build the era packs locally"
+        "usage:\n  bevel-linux --png <folder> [--era win95|win98|win2000|xp|vista|7|frutivia|all] [--width 1280] [--scale auto|1|2] [--lang en|pt|panromana|pangermanika|pansinika]\n  bevel-linux --x11|--wayland|--backend auto|x11|wayland [--era <look>|--flavor generic|frutivia] [--scale auto|1|2] [--monitor <index|name|primary>] [--no-strut] [--lang <lang>] [--sound|--no-sound] [--seconds N] [--screenshot <file.png>]\n  bevel-linux --selftest <folder> [--era <look>] [--scale auto|1|2]\n  bevel-linux --setup-isos   ask for your Windows ISOs and build the era packs locally"
             .into()
     } else {
-        "usage:\n  bevel-linux --png <folder> [--era frutivia|all] [--width 1280] [--scale 2] [--lang en|pt|panromana|pangermanika|pansinika]\n  bevel-linux --x11|--wayland|--backend auto|x11|wayland [--flavor frutivia] [--scale 2] [--monitor <index|name|primary>] [--no-strut] [--lang <lang>] [--sound|--no-sound] [--seconds N] [--screenshot <file.png>]\n  bevel-linux --selftest <folder> [--scale 2]"
+        "usage:\n  bevel-linux --png <folder> [--era frutivia|all] [--width 1280] [--scale auto|1|2] [--lang en|pt|panromana|pangermanika|pansinika]\n  bevel-linux --x11|--wayland|--backend auto|x11|wayland [--flavor frutivia] [--scale auto|1|2] [--monitor <index|name|primary>] [--no-strut] [--lang <lang>] [--sound|--no-sound] [--seconds N] [--screenshot <file.png>]\n  bevel-linux --selftest <folder> [--scale auto|1|2]"
             .into()
+    }
+}
+
+/// The automatic whole-number scale for a screen: 1x up to 2560x1440
+/// class displays, 2x only when the panel is dense enough that a 1x bar
+/// would be physically tiny (4K and up). Resolution is the honest signal
+/// available on both X11 and Wayland here; `--scale N` always overrides.
+pub fn auto_scale(screen_w: i32, screen_h: i32) -> i32 {
+    if screen_w >= 3200 || screen_h >= 1800 {
+        2
+    } else {
+        1
+    }
+}
+
+/// Resolves the `--scale` option (0 = auto) against a screen size.
+pub fn resolve_scale(scale: i32, screen_w: i32, screen_h: i32) -> i32 {
+    if scale == 0 {
+        auto_scale(screen_w, screen_h)
+    } else {
+        scale
     }
 }
 
@@ -583,7 +615,10 @@ fn selftest_apps_dir(folder: &Path) -> Result<PathBuf, String> {
 }
 
 fn run() -> Result<(), String> {
-    let options = parse_args()?;
+    let mut options = parse_args()?;
+    if matches!(options.mode, Mode::Png(_)) && options.scale == 0 {
+        options.scale = 1;
+    }
     if let Mode::TestWindow(title) = &options.mode {
         return x11::test_window(title);
     }
@@ -753,5 +788,22 @@ fn main() -> ExitCode {
             eprintln!("bevel-linux: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod scale_tests {
+    use super::{auto_scale, resolve_scale};
+
+    #[test]
+    fn ordinary_screens_get_1x_dense_ones_2x() {
+        assert_eq!(auto_scale(1024, 768), 1);
+        assert_eq!(auto_scale(1366, 768), 1);
+        assert_eq!(auto_scale(1920, 1080), 1);
+        assert_eq!(auto_scale(2560, 1440), 1);
+        assert_eq!(auto_scale(3840, 2160), 2);
+        assert_eq!(resolve_scale(0, 1920, 1080), 1);
+        assert_eq!(resolve_scale(2, 1024, 768), 2);
+        assert_eq!(resolve_scale(1, 3840, 2160), 1);
     }
 }

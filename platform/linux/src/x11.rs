@@ -31,7 +31,10 @@
 //! (`_NET_WM_STRUT_PARTIAL` plus the legacy `_NET_WM_STRUT`, on all desktops,
 //! skip-taskbar/pager, sticky), on the monitor `--monitor` names (XRandR,
 //! loaded at run time; the whole screen when XRandR is not there to ask),
-//! so maximized windows stop above it. `--no-strut` turns the reservation
+//! so maximized windows stop above it. `WM_NORMAL_HINTS` pins position/size
+//! with SouthWest gravity, `_NET_WM_STATE_ABOVE` keeps it over the desktop's
+//! own panel, and a ConfigureNotify re-anchor puts it back if KWin moves it.
+//! `--no-strut` turns the reservation
 //! off. The strut arithmetic itself is `src/strut.rs`, unit-tested.
 //!
 //! `--selftest` drives the same event path with synthetic XTest input and
@@ -183,6 +186,7 @@ unsafe extern "C" {
     fn XFree(data: *mut c_void) -> c_int;
     fn XSelectInput(display: *mut Display, window: Window, mask: i64) -> c_int;
     fn XMapWindow(display: *mut Display, window: Window) -> c_int;
+    fn XMoveResizeWindow(display: *mut Display, window: Window, x: c_int, y: c_int, width: c_uint, height: c_uint) -> c_int;
     fn XUnmapWindow(display: *mut Display, window: Window) -> c_int;
     fn XRaiseWindow(display: *mut Display, window: Window) -> c_int;
     fn XIconifyWindow(display: *mut Display, window: Window, screen: c_int) -> c_int;
@@ -408,6 +412,11 @@ const UNMAP_NOTIFY: i32 = 18;
 const MAP_NOTIFY: i32 = 19;
 const PROPERTY_NOTIFY: i32 = 28;
 const CLIENT_MESSAGE: i32 = 33;
+const CONFIGURE_NOTIFY: i32 = 22;
+const XA_WM_NORMAL_HINTS: Atom = 40;
+const MOD1_MASK: c_uint = 1 << 3;
+const MOD4_MASK: c_uint = 1 << 6;
+const KEYSYM_B: c_ulong = 0x62;
 
 const KEYSYM_ESCAPE: c_ulong = 0xFF1B;
 const KEYSYM_RETURN: c_ulong = 0xFF0D;
@@ -446,6 +455,8 @@ struct Event {
     atom: Atom,
     /// ClientMessage data longs.
     data: [i64; 2],
+    /// ConfigureNotify geometry (x, y, width, height at offsets 48..64).
+    cfg: [i32; 4],
 }
 
 fn parse_event(raw: &[u8; 192]) -> Event {
@@ -462,6 +473,7 @@ fn parse_event(raw: &[u8; 192]) -> Event {
         code: u32::from_ne_bytes(raw[84..88].try_into().unwrap()),
         atom: u64_at(40),
         data: [u64_at(56) as i64, u64_at(64) as i64],
+        cfg: [i32_at(48), i32_at(52), i32_at(56), i32_at(60)],
     }
 }
 
@@ -486,6 +498,8 @@ struct Atoms {
     strut: Atom,
     wm_desktop: Atom,
     state_skip_pager: Atom,
+    state_above: Atom,
+    showing_desktop: Atom,
     state_sticky: Atom,
     wm_change_state: Atom,
     wm_delete_window: Atom,
@@ -516,6 +530,8 @@ impl Atoms {
                 strut: one(c"_NET_WM_STRUT"),
                 wm_desktop: one(c"_NET_WM_DESKTOP"),
                 state_skip_pager: one(c"_NET_WM_STATE_SKIP_PAGER"),
+                state_above: one(c"_NET_WM_STATE_ABOVE"),
+                showing_desktop: one(c"_NET_SHOWING_DESKTOP"),
                 state_sticky: one(c"_NET_WM_STATE_STICKY"),
                 wm_change_state: one(c"WM_CHANGE_STATE"),
                 wm_delete_window: one(c"WM_DELETE_WINDOW"),
@@ -836,6 +852,11 @@ struct Shell {
     /// The attention blink's phase, flipped by the loop while an item
     /// needs attention.
     attention_phase: bool,
+    /// Hidden by the toggle (menu entry or Super+Alt+B): unmapped, strut
+    /// withdrawn, process alive so the shortcut/launcher brings it back.
+    hidden: bool,
+    no_strut: bool,
+    monitor: Monitor,
 }
 
 impl Shell {
@@ -1135,7 +1156,16 @@ impl Shell {
             MenuAction::Fixed(name) => {
                 // SAFETY: as `close_menus`.
                 unsafe { self.close_menus(display, visual, depth, "entry chosen") };
-                println!("menu choice: {name:?} (fixed entry; its Linux meaning is a later step, logged only)");
+                if !crate::actions::run(&name) {
+                    println!("menu choice: {name:?} (no Linux meaning mapped yet; logged only)");
+                }
+            }
+            MenuAction::ToggleBar => {
+                // SAFETY: as `close_menus`/`toggle_bar`.
+                unsafe {
+                    self.close_menus(display, visual, depth, "hide bar chosen");
+                    self.toggle_bar(display, &atoms);
+                }
             }
             MenuAction::None => println!("menu choice: {label:?} (nothing behind it)"),
         }
@@ -1153,6 +1183,35 @@ impl Shell {
                 drop(child);
             }
             Err(e) => println!("launch failed: {e}"),
+        }
+    }
+
+    /// Hides or shows the bar: unmap + withdraw the strut, or map back at
+    /// the anchored bottom edge + restore it. The process stays resident,
+    /// so Super+Alt+B (and the launcher toggle) always brings it back.
+    unsafe fn toggle_bar(&mut self, display: *mut Display, atoms: &Atoms) {
+        // SAFETY: plain libX11 calls on the live bar window.
+        unsafe {
+            if self.hidden {
+                self.hidden = false;
+                XMoveResizeWindow(display, self.bar_window, self.bar_x, self.bar_y, self.bar_w as c_uint, self.bar_h as c_uint);
+                XMapWindow(display, self.bar_window);
+                XRaiseWindow(display, self.bar_window);
+                if !self.no_strut {
+                    let partial = strut::strut_partial(self.screen_h, &self.monitor, self.bar_h);
+                    let legacy = strut::strut_legacy(self.screen_h, &self.monitor, self.bar_h);
+                    set_longs(display, self.bar_window, atoms.strut_partial, XA_CARDINAL, &partial.map(u64::from));
+                    set_longs(display, self.bar_window, atoms.strut, XA_CARDINAL, &legacy.map(u64::from));
+                }
+                println!("bar shown again at ({}, {}) (toggle)", self.bar_x, self.bar_y);
+            } else {
+                self.hidden = true;
+                XDeleteProperty(display, self.bar_window, atoms.strut_partial);
+                XDeleteProperty(display, self.bar_window, atoms.strut);
+                XUnmapWindow(display, self.bar_window);
+                println!("bar hidden (toggle); Super+Alt+B or the launcher brings it back");
+            }
+            XFlush(display);
         }
     }
 
@@ -1228,7 +1287,13 @@ impl Shell {
                 unsafe { self.paint_bar(display, visual, depth) };
             }
             BarHit::Clock => println!("clock clicked: {} {}", self.bar.clock, self.bar.date),
-            BarHit::ShowDesktop => println!("Show desktop clicked (logged only)"),
+            BarHit::ShowDesktop => {
+                // _NET_SHOWING_DESKTOP toggle to the root, as EWMH asks;
+                // window managers without it simply ignore the message.
+                println!("Show desktop clicked (_NET_SHOWING_DESKTOP toggle)");
+                // SAFETY: plain client message on the live display.
+                unsafe { send_root_message(display, root, root, atoms.showing_desktop, [2, 0, 0]) };
+            }
             BarHit::Empty => {}
         }
     }
@@ -1501,6 +1566,8 @@ pub fn run(
             return Err("cannot read the root window's size".into());
         }
         let (screen_w, screen_h, depth, visual) = (attrs.width, attrs.height, attrs.depth, attrs.visual);
+        let scale = crate::resolve_scale(scale, screen_w, screen_h);
+        println!("scale: {scale}x on a {screen_w}x{screen_h} screen (--scale auto|1|2 overrides)");
 
         // Which monitor the bar stands on: XRandR's answer, or the whole
         // screen when there is no XRandR to ask.
@@ -1546,6 +1613,9 @@ pub fn run(
             tray: Tray::new(),
             tray_visible: Vec::new(),
             attention_phase: false,
+            hidden: false,
+            no_strut,
+            monitor: monitor.clone(),
         };
         shell.windows = read_windows(display, root, &atoms, &[]);
         shell.rebuild_bar();
@@ -1566,13 +1636,47 @@ pub fn run(
         // maximized windows stop above the bar. --no-strut leaves the strip
         // unreserved (the bar then floats over maximized windows).
         set_longs(display, window, atoms.window_type, XA_ATOM, &[atoms.type_dock]);
+        // WM_CLASS + _NET_WM_NAME so KWin/Plasma rules and task managers
+        // know this window, and WM_NORMAL_HINTS pinning position and size
+        // (USPosition|USSize|PMinSize|PMaxSize|PBaseSize|PWinGravity,
+        // SouthWest gravity): without the hints KWin treated the dock as
+        // a free window and parked it mid-screen beside the Plasma panel
+        // (Athrio's 2026-12-17 Frutivia report). The ConfigureNotify
+        // handler below re-anchors if a WM still moves it.
+        {
+            let class = b"bevel-frutivia\0BevelFrutivia\0";
+            XChangeProperty(display, window, XA_WM_CLASS, XA_STRING, 8, PROP_MODE_REPLACE, class.as_ptr(), class.len() as c_int);
+            let name = title.as_bytes();
+            XChangeProperty(display, window, atoms.wm_name, atoms.utf8_string, 8, PROP_MODE_REPLACE, name.as_ptr(), name.len() as c_int);
+            let hints: [u64; 18] = [
+                1 | 2 | 16 | 32 | 256 | 512,
+                shell.bar_x as u64,
+                shell.bar_y as u64,
+                bar_w as u64,
+                bar_h as u64,
+                bar_w as u64,
+                bar_h as u64,
+                bar_w as u64,
+                bar_h as u64,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                bar_w as u64,
+                bar_h as u64,
+                7, // SouthWestGravity
+            ];
+            set_longs(display, window, XA_WM_NORMAL_HINTS, XA_WM_NORMAL_HINTS, &hints);
+        }
         set_longs(display, window, atoms.wm_desktop, XA_CARDINAL, &[0xFFFF_FFFF]);
         set_longs(
             display,
             window,
             atoms.wm_state,
             XA_ATOM,
-            &[atoms.state_skip_taskbar, atoms.state_skip_pager, atoms.state_sticky],
+            &[atoms.state_skip_taskbar, atoms.state_skip_pager, atoms.state_sticky, atoms.state_above],
         );
         if no_strut {
             println!("strut: off (--no-strut); the strip is not reserved");
@@ -1643,6 +1747,16 @@ pub fn run(
             println!("Super key grab refused (another program owns it); Start still opens by click");
         } else {
             println!("Super key grabbed on the root window");
+        }
+        // Super+Alt+B: the global show/hide toggle (the Bevel95-style
+        // shortcut Athrio asked for), grabbed with the lock-key variants
+        // so NumLock/CapsLock do not defeat it.
+        let toggle_keycode = XKeysymToKeycode(display, KEYSYM_B);
+        if toggle_keycode != 0 {
+            for extra in [0, 1 << 1, 1 << 4, (1 << 1) | (1 << 4)] {
+                XGrabKey(display, toggle_keycode as c_int, MOD4_MASK | MOD1_MASK | extra, root, 1, GRAB_MODE_ASYNC, GRAB_MODE_ASYNC);
+            }
+            println!("Super+Alt+B grabbed: show/hide the bar");
         }
 
         if let Some(path) = screenshot {
@@ -2090,6 +2204,17 @@ pub fn run(
                             shell.paint_bar(display, visual, depth);
                         }
                     }
+                    CONFIGURE_NOTIFY if event.window == shell.bar_window && !shell.hidden => {
+                        // A WM (KWin beside the Plasma panel) moved or
+                        // resized the dock: put it back on the bottom edge.
+                        let [x, y, w, h] = event.cfg;
+                        if (x, y, w, h) != (shell.bar_x, shell.bar_y, shell.bar_w, shell.bar_h) {
+                            println!("bar moved to ({x}, {y}) {w}x{h} by the window manager; re-anchoring to ({}, {}) {}x{}", shell.bar_x, shell.bar_y, shell.bar_w, shell.bar_h);
+                            XMoveResizeWindow(display, shell.bar_window, shell.bar_x, shell.bar_y, shell.bar_w as c_uint, shell.bar_h as c_uint);
+                            XRaiseWindow(display, shell.bar_window);
+                            XFlush(display);
+                        }
+                    }
                     KEY_PRESS => {
                         let keysym = XLookupKeysym(&mut raw, 0);
                         match keysym {
@@ -2098,6 +2223,18 @@ pub fn run(
                             }
                             KEYSYM_ESCAPE if !shell.menus.is_empty() => {
                                 shell.close_menus(display, visual, depth, "Esc");
+                            }
+                            KEYSYM_B if {
+                                let state = u32::from_ne_bytes(raw[80..84].try_into().unwrap());
+                                state & (MOD4_MASK | MOD1_MASK) == (MOD4_MASK | MOD1_MASK)
+                            } => {
+                                if !shell.menus.is_empty() {
+                                    shell.close_menus(display, visual, depth, "toggle shortcut");
+                                }
+                                shell.toggle_bar(display, &atoms);
+                                if !shell.hidden {
+                                    shell.paint_bar(display, visual, depth);
+                                }
                             }
                             KEYSYM_SUPER_L | KEYSYM_SUPER_R => {
                                 if shell.menus.is_empty() {

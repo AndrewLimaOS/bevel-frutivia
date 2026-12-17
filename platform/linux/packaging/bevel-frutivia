@@ -1,0 +1,111 @@
+#!/bin/sh
+# Bevel Frutivia launcher/toggle for any Linux desktop (KDE Plasma,
+# Cinnamon, GNOME, Xfce, ...). The bar itself is bevel-linux; this script
+# starts, stops and toggles it, manages the optional autostart entry and,
+# on Plasma, asks the Plasma panel to autohide while the Bevel bar stands
+# in its place (restored on stop). Nothing here modifies system files.
+#
+# Usage: bevel-frutivia [start|stop|toggle|status|enable|disable]
+# Environment:
+#   BEVEL_ERA=win95|win98|win2000|xp|vista|7|frutivia   (default win95)
+#   BEVEL_SCALE=auto|1|2|3|4                            (default auto)
+#   BEVEL_LINUX=/path/to/bevel-linux
+#   BEVEL_PLASMA_PANEL=autohide|keep                    (default autohide)
+# Bind `bevel-frutivia toggle` to a shortcut in your desktop's settings
+# for a global toggle on Wayland; on X11 the bar also grabs Super+Alt+B.
+set -u
+BIN=${BEVEL_LINUX:-bevel-linux}
+ERA=${BEVEL_ERA:-win95}
+SCALE=${BEVEL_SCALE:-auto}
+RUNTIME=${XDG_RUNTIME_DIR:-/tmp}
+PIDFILE="$RUNTIME/bevel-frutivia.pid"
+LOG="$RUNTIME/bevel-frutivia.log"
+PANEL_MARK="$RUNTIME/bevel-frutivia.plasma-panel"
+AUTOSTART_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/autostart"
+AUTOSTART="$AUTOSTART_DIR/bevel-frutivia.desktop"
+
+running() {
+    [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE" 2>/dev/null)" 2>/dev/null
+}
+
+# Plasma panel coexistence: while the Bevel bar reserves the bottom strip,
+# the Plasma panel autohides instead of fighting for the same edge. Uses
+# Plasma's own scripting over D-Bus; every step is guarded, and a desktop
+# without plasmashell/qdbus simply skips it (the bar still stands above
+# via _NET_WM_STATE_ABOVE on X11 / layer-shell top layer on Wayland).
+plasma_panel() {
+    [ "${BEVEL_PLASMA_PANEL:-autohide}" = "autohide" ] || return 0
+    command -v qdbus >/dev/null 2>&1 || command -v qdbus6 >/dev/null 2>&1 || return 0
+    pgrep -x plasmashell >/dev/null 2>&1 || return 0
+    QDBUS=$(command -v qdbus6 || command -v qdbus)
+    case "$1" in
+        hide)
+            if "$QDBUS" org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript \
+                'panels().forEach(function(p){ if (p.location === "bottom") p.hiding = "autohide"; });' \
+                >/dev/null 2>&1; then
+                : > "$PANEL_MARK"
+                echo "Plasma panel set to autohide while Bevel Frutivia stands (BEVEL_PLASMA_PANEL=keep disables this)"
+            fi
+            ;;
+        restore)
+            [ -f "$PANEL_MARK" ] || return 0
+            "$QDBUS" org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript \
+                'panels().forEach(function(p){ if (p.location === "bottom") p.hiding = "none"; });' \
+                >/dev/null 2>&1 || true
+            rm -f "$PANEL_MARK"
+            echo "Plasma panel hiding restored"
+            ;;
+    esac
+}
+
+start() {
+    if running; then echo "Bevel Frutivia is already running (pid $(cat "$PIDFILE"))"; return 0; fi
+    command -v "$BIN" >/dev/null 2>&1 || [ -x "$BIN" ] || {
+        echo "bevel-linux not found ($BIN); install the package or set BEVEL_LINUX" >&2; return 1; }
+    plasma_panel hide
+    if [ "$ERA" = "frutivia" ]; then
+        nohup "$BIN" --backend auto --flavor frutivia --scale "$SCALE" >>"$LOG" 2>&1 &
+    else
+        nohup "$BIN" --backend auto --era "$ERA" --scale "$SCALE" >>"$LOG" 2>&1 &
+    fi
+    echo $! > "$PIDFILE"
+    echo "Bevel Frutivia started ($ERA, scale $SCALE; log $LOG)"
+}
+
+stop() {
+    if running; then kill "$(cat "$PIDFILE")" 2>/dev/null || true; fi
+    rm -f "$PIDFILE"
+    plasma_panel restore
+    echo "Bevel Frutivia stopped"
+}
+
+enable() {
+    mkdir -p "$AUTOSTART_DIR"
+    cat > "$AUTOSTART" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Bevel Frutivia
+Comment=Classic taskbar (Bevel Frutivia), resident panel
+Exec=bevel-frutivia start
+Icon=bevel-frutivia
+Terminal=false
+Categories=Utility;
+X-GNOME-Autostart-enabled=true
+EOF
+    echo "Bevel Frutivia will start with the session ($AUTOSTART)"
+}
+
+disable() {
+    rm -f "$AUTOSTART"
+    echo "Bevel Frutivia autostart off"
+}
+
+case "${1:-toggle}" in
+    start) start ;;
+    stop) stop ;;
+    status) if running; then echo "running (pid $(cat "$PIDFILE"))"; else echo "stopped"; exit 3; fi ;;
+    toggle) if running; then stop; else start; fi ;;
+    enable) enable ;;
+    disable) disable ;;
+    *) echo "usage: bevel-frutivia [start|stop|toggle|status|enable|disable]" >&2; exit 2 ;;
+esac

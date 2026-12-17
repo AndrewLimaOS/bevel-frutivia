@@ -32,7 +32,7 @@ class BevelFrutiviaApplet extends Applet.IconApplet {
 
     _argv() {
         let argv = [this.command || 'bevel-linux', '--backend', 'auto',
-                    '--era', this.era || 'win95', '--scale', String(this.scale || 2)];
+                    '--era', this.era || 'win95', '--scale', this.scale ? String(this.scale) : 'auto'];
         if (this.monitor)
             argv.push('--monitor', this.monitor);
         return argv;

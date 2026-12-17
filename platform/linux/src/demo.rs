@@ -218,13 +218,12 @@ pub fn tray_names(look: Look) -> &'static [&'static str] {
     let _ = look;
     &["Network", "Power", "Volume"]
 }
-
 /// The signed-in user's name for the menus (XP/Vista/7 and the
-/// Frutivia flavor alike; Athrio, 2026-12-16): the person's own name
-/// from the system, never the author's. `$BEVEL_LINUX_USER` when set
-/// (demos and tests), else the account's real name from `/etc/passwd`'s
-/// GECOS field, else the account name, else `$USER`, else an honest
-/// "User". Credits and About keep Andrew Lima as the author.
+/// Frutivia flavor alike): the account name only, never the GECOS real
+/// name — the shell shows the person's username, nothing more (Athrio,
+/// 2026-12-17: no full name on any Bevel surface). `$BEVEL_LINUX_USER`
+/// when set (demos and tests), else the account name from `/etc/passwd`,
+/// else `$USER`, else an honest "User". Credits keep Andrew Lima.
 pub fn user_name() -> String {
     // SAFETY: getuid is a plain libc call with no arguments.
     let uid = unsafe { getuid() };
@@ -237,10 +236,8 @@ pub fn user_name() -> String {
     )
 }
 
-/// `user_name`'s decision, pure: every input injected. The GECOS real
-/// name is shown whole (as XP/Vista/7 showed it), with the passwd
-/// convention's `&` standing for the account name capitalized; a root
-/// session shows root's own name, not a stand-in.
+/// `user_name`'s decision, pure: every input injected. The GECOS field
+/// is deliberately never read: only the account name stands in the menu.
 fn resolve_user_name(uid: u32, passwd: Option<&str>, env_user: Option<&str>, override_name: Option<&str>) -> String {
     if let Some(name) = override_name.map(str::trim).filter(|n| !n.is_empty()) {
         return name.to_string();
@@ -248,27 +245,8 @@ fn resolve_user_name(uid: u32, passwd: Option<&str>, env_user: Option<&str>, ove
     if let Some(passwd) = passwd {
         for line in passwd.lines() {
             let fields: Vec<&str> = line.split(':').collect();
-            if fields.len() >= 5 && fields[2].parse::<u32>() == Ok(uid) {
+            if fields.len() >= 3 && fields[2].parse::<u32>() == Ok(uid) {
                 let account = fields[0].trim();
-                let gecos = fields[4].split(',').next().unwrap_or("").trim();
-                if !gecos.is_empty() {
-                    let mut name = String::new();
-                    for ch in gecos.chars() {
-                        if ch == '&' {
-                            let mut chars = account.chars();
-                            if let Some(first) = chars.next() {
-                                name.extend(first.to_uppercase());
-                                name.push_str(chars.as_str());
-                            }
-                        } else {
-                            name.push(ch);
-                        }
-                    }
-                    let name = name.trim().to_string();
-                    if !name.is_empty() {
-                        return name;
-                    }
-                }
                 if !account.is_empty() {
                     return account.to_string();
                 }
@@ -287,27 +265,19 @@ mod user_name_tests {
     use super::resolve_user_name;
 
     const PASSWD: &str = "root:x:0:0:root:/root:/bin/bash\n\
-        athrio:x:1000:1000:Athrio Silva,Room 1,555:/home/athrio:/bin/bash\n\
-        noname:x:1001:1001::/home/noname:/bin/bash\n\
-        amp:x:1002:1002:& User:/home/amp:/bin/bash\n";
+        maria:x:1000:1000:Maria Exemplo,Room 1,555:/home/maria:/bin/bash\n\
+        noname:x:1001:1001::/home/noname:/bin/bash\n";
 
     #[test]
-    fn the_persons_own_name_from_the_system() {
-        // The real name whole, from GECOS.
-        assert_eq!(resolve_user_name(1000, Some(PASSWD), Some("ignored"), None), "Athrio Silva");
-        // No real name: the account name.
+    fn the_account_name_only_never_the_real_name() {
+        assert_eq!(resolve_user_name(1000, Some(PASSWD), Some("ignored"), None), "maria");
         assert_eq!(resolve_user_name(1001, Some(PASSWD), None, None), "noname");
-        // The passwd `&` convention.
-        assert_eq!(resolve_user_name(1002, Some(PASSWD), None, None), "Amp User");
-        // Root shows root, never a stand-in name.
         assert_eq!(resolve_user_name(0, Some(PASSWD), None, None), "root");
-        // No passwd entry: $USER; nothing at all: an honest fallback.
-        assert_eq!(resolve_user_name(1234, Some(PASSWD), Some("maria"), None), "maria");
+        assert_eq!(resolve_user_name(1234, Some(PASSWD), Some("joao"), None), "joao");
         assert_eq!(resolve_user_name(1234, None, None, None), "User");
         assert_eq!(resolve_user_name(1234, None, Some("  "), None), "User");
-        // The demo/test override wins, trimmed; empty does not.
         assert_eq!(resolve_user_name(1000, Some(PASSWD), None, Some("  Demo ")), "Demo");
-        assert_eq!(resolve_user_name(1000, Some(PASSWD), None, Some("")), "Athrio Silva");
+        assert_eq!(resolve_user_name(1000, Some(PASSWD), None, Some("")), "maria");
     }
 }
 
