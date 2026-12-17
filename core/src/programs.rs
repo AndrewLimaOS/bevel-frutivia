@@ -105,7 +105,7 @@ pub struct OwnProgram {
 
 /// Bevel95's own programs as the Programs menu lists them (the Help viewer is not one: it is
 /// opened from Help).
-pub const OWN_PROGRAMS: [OwnProgram; 16] = [
+pub const OWN_PROGRAMS: [OwnProgram; 19] = [
     OwnProgram {
         name: crate::minefield::form::TITLE,
         file: "minefield.exe",
@@ -203,6 +203,26 @@ pub const OWN_PROGRAMS: [OwnProgram; 16] = [
         folder: |_| &[ACCESSORIES, "Games"],
         icon: |_| crate::pinball::window::program_icon(16),
     },
+    // Lot 7: Spider Solitaire arrived with ME/XP, so no classic era lists it; Chess Titans
+    // and Purble Place are Vista/7's, like Mahjong Titans.
+    OwnProgram {
+        name: "Spider Solitaire",
+        file: "spider.exe",
+        folder: |_| &[ACCESSORIES, "Games"],
+        icon: |_| crate::spider::window::program_icon(16),
+    },
+    OwnProgram {
+        name: "Chess Titans",
+        file: "chess.exe",
+        folder: |_| &[ACCESSORIES, "Games"],
+        icon: |_| crate::chess::window::program_icon(16),
+    },
+    OwnProgram {
+        name: "Purble Place",
+        file: "purble.exe",
+        folder: |_| &[ACCESSORIES, "Games"],
+        icon: |_| crate::purble::window::program_icon(16),
+    },
     OwnProgram {
         name: "Sticky Notes",
         file: "sticky-notes.exe",
@@ -273,6 +293,9 @@ pub fn later_place(style: crate::theme::BarStyle, file: &str) -> Option<&'static
         // and MSConfig under Accessories > System Tools.
         (BarStyle::Xp | BarStyle::Vista | BarStyle::Seven, "freecell.exe") => Some(&["Games"]),
         (BarStyle::Vista | BarStyle::Seven, "mahjong.exe") => Some(&["Games"]),
+        // Lot 7: Spider Solitaire from XP on; Chess Titans and Purble Place are Vista/7's.
+        (BarStyle::Xp | BarStyle::Vista | BarStyle::Seven, "spider.exe") => Some(&["Games"]),
+        (BarStyle::Vista | BarStyle::Seven, "chess.exe" | "purble.exe") => Some(&["Games"]),
         (BarStyle::Xp, "pinball.exe") => Some(&["Games"]),
         (BarStyle::Vista | BarStyle::Seven, "sticky-notes.exe") => Some(&[ACCESSORIES]),
         (BarStyle::Xp | BarStyle::Vista | BarStyle::Seven, "wordpad.exe") => Some(&[ACCESSORIES]),
@@ -302,6 +325,8 @@ pub fn listed(program: &OwnProgram, era: Era) -> bool {
         "hearts.exe" => era != Era::Win2000,
         // Vista/7 programs: no classic era lists them.
         "mahjong.exe" | "sticky-notes.exe" => false,
+        // Spider Solitaire arrived with ME; Chess Titans and Purble Place with Vista.
+        "spider.exe" | "chess.exe" | "purble.exe" => false,
         // Task Manager is NT/2000's; 95/98 had only the Close Program dialog.
         "task-manager.exe" => era == Era::Win2000,
         // MSConfig arrived with Windows 98.
@@ -913,7 +938,7 @@ mod tests {
         assert_eq!(names(&xp, &[ACCESSORIES]), ["Calculator", "Notepad", "Paint", "Windows Explorer", "WordPad"]);
         assert_eq!(
             names(&xp, &["Games"]),
-            vec!["3D Pinball".to_string(), "FreeCell".to_string(), "Hearts".to_string(), "Minesweeper".to_string(), "Solitaire".to_string()]
+            vec!["3D Pinball".to_string(), "FreeCell".to_string(), "Hearts".to_string(), "Minesweeper".to_string(), "Solitaire".to_string(), "Spider Solitaire".to_string()]
         );
         // Internet Explorer and Outlook Express stand at the top of XP's All Programs.
         let mut top: Vec<String> = xp.items.iter().map(|i| i.name.clone()).collect();
@@ -934,9 +959,11 @@ mod tests {
         add_own_programs_later(&mut seven, BarStyle::Seven, |p| Some(p.file.to_string()));
         seven.sort();
         assert_eq!(names(&seven, &[ACCESSORIES]), ["Calculator", "Notepad", "Paint", "Sticky Notes", "Windows Explorer", "WordPad"]);
-        assert_eq!(names(&seven, &["Games"]), vec!["FreeCell".to_string(), "Mahjong Titans".to_string(), "Minesweeper".to_string(), "Solitaire".to_string()]);
+        assert_eq!(names(&seven, &["Games"]), vec!["Chess Titans".to_string(), "FreeCell".to_string(), "Mahjong Titans".to_string(), "Minesweeper".to_string(), "Purble Place".to_string(), "Solitaire".to_string(), "Spider Solitaire".to_string()]);
         assert_eq!(later_place(BarStyle::Seven, "pinball.exe"), None, "Pinball ended with XP");
         assert_eq!(later_place(BarStyle::Xp, "mahjong.exe"), None, "Mahjong Titans is Vista/7");
+        assert_eq!(later_place(BarStyle::Xp, "chess.exe"), None, "Chess Titans is Vista/7");
+        assert_eq!(later_place(BarStyle::Xp, "purble.exe"), None, "Purble Place is Vista/7");
         assert_eq!(later_place(BarStyle::Classic, "calculator.exe"), None);
     }
 

@@ -129,13 +129,10 @@ cascade), Hearts (three AIs, passing, shoot the moon). Presence:
 XP now lists Hearts too; Vista/7 list Minesweeper and Solitaire
 again (**this lot**, windows still in an earlier look, provisional).
 
-Missing, in value order: FreeCell (95→7, M — **logic landed in this
-lot**, `core/src/freecell.rs`, window/host next), Spider Solitaire
-(XP→7, M), Vista/7 statistics on the existing three (S/M), Mahjong
-Titans (M/L, art is the cost), InkBall (M/L), 3D Pinball Space Cadet
-(Plus! 95 / NT4 / ME / 2000 / XP; L for full fidelity — physics
-engine and minimal playable table land in this lot, never the
-original binary/assets), Chess Titans (L), Purble Place (L). Internet
+Recreated since: FreeCell, Mahjong Titans and 3D Pinball (lots
+1-2), Spider Solitaire, Chess Titans and Purble Place (lot 7,
+below). Missing: Vista/7 statistics and 7 skins on the classic
+three (S/M), InkBall (M/L), full Pinball table fidelity. Internet
 Games depended on dead Microsoft servers; local-AI versions only if
 ever (M each, low priority).
 
@@ -299,8 +296,8 @@ Archive item only when Bevel Frutivia is complete; branch pushes
 continue meanwhile. This file is the checklist of what remains:
 IE 3, IE 6's own toolbar pictures, a web view per tab, Explorer
 Bars, Find/Print/Save, applet screens System/Fonts and Add/Remove
-under XP/7, Character Map, Spider Solitaire, Chess Titans, Purble
-Place, Internet games vs local AI, Flip 3D decision, Vista/7 pack
+under XP/7, Character Map, Internet games vs local AI, Flip 3D
+decision, Vista/7 pack
 completion (reader exactness, icons), real-Windows proof of
 every host.
 
@@ -423,3 +420,54 @@ the XP/Vista/7 menus alike (`platform/linux/src/demo.rs`,
 `resolve_user_name`, unit-tested with injected inputs). Credits
 and About keep Andrew Lima as the author.
 
+
+Lot 7 (2026-12-16): Spider Solitaire, Chess Titans and Purble
+Place recreated, each a testable core model plus window and thin
+Win32 host in the FreeCell/Mahjong pattern, menu places per era
+(Spider XP/Vista/7 Games; Chess and Purble Vista/7 Games; no
+classic era lists them), exe icons drawn by code, package lists
+carrying spider.exe/chess.exe/purble.exe. No Microsoft binary or
+asset; art drawn by code, sounds synthesized soft.
+
+Spider (`core/src/spider.rs`): 1/2/4 suits over two decks, the
+classic deal (6,6,6,6,5x6, tops up, 50-card stock in five deals
+of ten, no deal onto an empty column), any suit stacks down but
+only a same-suit descending run moves together, empty columns
+take anything, completed K-to-A same-suit runs leave automatically
+(eight win), undo across moves/deals/removals, ranked hints,
+classic scoring (500, -1 a move, +100 a run), statistics per
+difficulty persisted. Drag and click-click, double-click to the
+obvious destination, right-click peek.
+
+Chess Titans (`core/src/chess.rs`): full legal move generation
+(castling through check refused, en passant incl. its pin,
+four promotions), check/mate/stalemate, threefold repetition,
+fifty-move and insufficient-material draws, SAN history, FEN in
+and out, perft pinned (20/400/8902). The engine is negamax
+alpha-beta with material and piece-square tables, MVV-LVA
+ordering, mate scored by distance; Easy/Medium/Hard are depths
+1/2/4, Easy with seeded noise and occasional random moves.
+Pieces are own 24x24 masks drawn by code (the stored fonts have
+no chess glyphs), click-click with legal destinations shown,
+promotion picker, flip board, play as either colour, undo takes
+back the round, captured trays and material balance. No
+quiescence search and no repetition scoring inside the tree yet;
+draws are declared at the limit rather than claimed.
+
+Purble Place (`core/src/purble.rs`): all three mini-games.
+Comfy Cakes (build the ordered cake across shape/batter/frosting/
+filling/decoration, per-layer feedback, timed rounds, levels
+adding attributes), Purble Shop (deduce the hidden Purble's
+features from the count of matches only, limited guesses per
+level), Purble Pairs (memory pairs of own-drawn Purbles and
+cakes, three board sizes, tries/time/score). Statistics per game
+and level persisted; abandoning mid-game records no loss, by
+design for a children's game.
+
+Core tests: 1742 passed (base 1694; 48 new across the three
+games), `cargo check -p bevel-linux -p bevel-core` clean. No
+mingw on this machine, so no Windows GNU cross-check of the new
+hosts this lot; nothing ran on real Windows -- the three hosts,
+their persistence files (spider.txt/chess.txt/purble.txt) and the
+chess engine's Hard thinking time are proof pending there, as
+for every host. Still no release/tag/Archive until complete.

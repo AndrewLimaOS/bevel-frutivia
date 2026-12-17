@@ -70,6 +70,9 @@ fn description(program: &str) -> &'static str {
         "freecell" => "Bevel Frutivia FreeCell",
         "mahjong" => "Bevel Frutivia Mahjong Titans",
         "pinball" => "Bevel Frutivia 3D Pinball",
+        "spider" => "Bevel Frutivia Spider Solitaire",
+        "chess" => "Bevel Frutivia Chess Titans",
+        "purble" => "Bevel Frutivia Purble Place",
         "restore-taskbar" => "Bevel95 Restore Windows taskbar",
         _ => panic!("no description for {program}"),
     }
@@ -121,6 +124,9 @@ fn main() {
         "freecell" => (bevel_core::freecell::window::program_icon(16), bevel_core::freecell::window::program_icon(32)),
         "mahjong" => (bevel_core::mahjong::window::program_icon(16), bevel_core::mahjong::window::program_icon(32)),
         "pinball" => (bevel_core::pinball::window::program_icon(16), bevel_core::pinball::window::program_icon(32)),
+        "spider" => (bevel_core::spider::window::program_icon(16), bevel_core::spider::window::program_icon(32)),
+        "chess" => (bevel_core::chess::window::program_icon(16), bevel_core::chess::window::program_icon(32)),
+        "purble" => (bevel_core::purble::window::program_icon(16), bevel_core::purble::window::program_icon(32)),
         _ => panic!("no executable icon for {program}"),
     };
 

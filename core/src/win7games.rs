@@ -61,6 +61,10 @@ pub enum NativeState {
     LogicStarted,
     /// Nothing native yet; see `recreation_rank`.
     Missing,
+    /// Recreated natively in the core with its own window and host
+    /// (FreeCell, Mahjong Titans, Spider Solitaire, Chess Titans,
+    /// Purble Place); the Windows 7 look's own art is still to come.
+    Recreated,
 }
 
 /// How strongly a found path matches a catalog entry.
@@ -130,10 +134,10 @@ pub const CATALOG: &[CatalogEntry] = &[
         exe_candidates: &["SpiderSolitaire.exe"],
         certainty: Certainty::Known,
         exe_is_distinctive: true,
-        native: NativeState::Missing,
-        native_module: "crate::spider (planned; reuses the Solitaire card art and piles)",
-        recreation_rank: Some(2),
-        note: "1/2/4 suits. First recreation after FreeCell: most of the machinery exists.",
+        native: NativeState::Recreated,
+        native_module: "crate::spider (1/2/4 suits, stock deals, hints, window and host)",
+        recreation_rank: None,
+        note: "Recreated in lot 7; the Windows 7 look is the remaining fidelity step.",
     },
     CatalogEntry {
         id: GameId::Minesweeper,
@@ -156,10 +160,10 @@ pub const CATALOG: &[CatalogEntry] = &[
         exe_candidates: &["FreeCell.exe"],
         certainty: Certainty::Known,
         exe_is_distinctive: true,
-        native: NativeState::LogicInProgress,
-        native_module: "crate::freecell (new logic, in progress in another front)",
-        recreation_rank: Some(1),
-        note: "Finish the logic already started, then window/art on the Solitaire card set.",
+        native: NativeState::Recreated,
+        native_module: "crate::freecell (numbered deals, supermove, window and host)",
+        recreation_rank: None,
+        note: "Recreated; the Windows 7 look and statistics are the remaining fidelity step.",
     },
     CatalogEntry {
         id: GameId::Hearts,
@@ -182,10 +186,10 @@ pub const CATALOG: &[CatalogEntry] = &[
         exe_candidates: &["Chess.exe"],
         certainty: Certainty::Known,
         exe_is_distinctive: false,
-        native: NativeState::Missing,
-        native_module: "crate::chess (planned; needs a real engine, not just a board)",
-        recreation_rank: Some(7),
-        note: "Inventory this round. A weak homemade engine would feel broken; do it properly or late.",
+        native: NativeState::Recreated,
+        native_module: "crate::chess (full rules, alpha-beta engine, window and host)",
+        recreation_rank: None,
+        note: "Recreated in lot 7 with a real engine; no quiescence search yet.",
     },
     CatalogEntry {
         id: GameId::MahjongTitans,
@@ -195,9 +199,9 @@ pub const CATALOG: &[CatalogEntry] = &[
         exe_candidates: &["Mahjong.exe"],
         certainty: Certainty::Known,
         exe_is_distinctive: false,
-        native: NativeState::LogicStarted,
-        native_module: "crate::mahjong (solvable deal + free-pair rules; window/art pending)",
-        recreation_rank: Some(3),
+        native: NativeState::Recreated,
+        native_module: "crate::mahjong (solvable deal, window and host)",
+        recreation_rank: None,
         note: "Tile-matching solitaire: no opponent, no engine. Layouts and tile art are the work.",
     },
     CatalogEntry {
@@ -208,10 +212,10 @@ pub const CATALOG: &[CatalogEntry] = &[
         exe_candidates: &["PurblePlace.exe"],
         certainty: Certainty::Known,
         exe_is_distinctive: true,
-        native: NativeState::Missing,
-        native_module: "crate::purble (planned; three mini-games in one)",
-        recreation_rank: Some(8),
-        note: "Inventory this round. Comfy Cakes, Purble Shop and Purble Pairs: art-heavy, do last.",
+        native: NativeState::Recreated,
+        native_module: "crate::purble (Comfy Cakes, Purble Shop, Purble Pairs; window and host)",
+        recreation_rank: None,
+        note: "Recreated in lot 7, all three mini-games, art drawn by code.",
     },
     CatalogEntry {
         id: GameId::InternetSpades,

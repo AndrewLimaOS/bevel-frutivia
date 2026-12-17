@@ -78,6 +78,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
+name = "chess"
+version = "0.2.0"
+dependencies = [
+ "bevel-core",
+ "bevel-winkit",
+ "windows-sys",
+]
+
+[[package]]
 name = "control-panel"
 version = "0.2.0"
 dependencies = [
@@ -257,6 +266,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "purble"
+version = "0.2.0"
+dependencies = [
+ "bevel-core",
+ "bevel-winkit",
+ "windows-sys",
+]
+
+[[package]]
 name = "restore-taskbar"
 version = "0.2.0"
 dependencies = [
@@ -281,6 +299,15 @@ checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
 
 [[package]]
 name = "solitaire"
+version = "0.2.0"
+dependencies = [
+ "bevel-core",
+ "bevel-winkit",
+ "windows-sys",
+]
+
+[[package]]
+name = "spider"
 version = "0.2.0"
 dependencies = [
  "bevel-core",
