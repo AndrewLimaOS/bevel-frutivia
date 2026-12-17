@@ -1113,6 +1113,7 @@ pub fn run() -> u32 {
         kit::register::<properties_window::SettingsHost>();
         kit::register::<crate::remove_window::RemoveHost>();
         kit::register::<datetime_window::DateTimeHost>();
+        kit::register::<crate::clock_flyout_window::ClockFlyoutHost>();
         kit::register::<find_window::FindHost>();
         kit::register::<crate::welcome_window::WelcomeHost>();
         other(register_class(instance, tray::TRAY_CLASS, Some(tray::tray_proc)));
@@ -4886,6 +4887,33 @@ fn paint_bar(bar: HWND) {
                 ),
             }
         };
+        // Lot 10: with the era's asset pack present, the tray's own
+        // pictures are the era's (network/Wi-Fi by state, volume,
+        // power), extracted from the person's ISO; without it the
+        // code-drawn pictures above stand (the no-pack mode).
+        let (network, power, speaker) = {
+            let era = match app.bar_style {
+                theme::BarStyle::Win31 => bevel_core::era_assets::PackEra::Win31,
+                theme::BarStyle::Classic => match app.era {
+                    theme::Era::Win98 => bevel_core::era_assets::PackEra::Win98,
+                    theme::Era::Win2000 => bevel_core::era_assets::PackEra::Win2000,
+                    _ => bevel_core::era_assets::PackEra::Win95,
+                },
+                theme::BarStyle::Xp => bevel_core::era_assets::PackEra::Xp,
+                theme::BarStyle::Vista => bevel_core::era_assets::PackEra::Vista,
+                theme::BarStyle::Seven => bevel_core::era_assets::PackEra::Seven,
+            };
+            let from_pack = |name: String, fallback: Icon| {
+                bevel_winkit::era_pack::picture_cached(era, &name)
+                    .map(|icon| icon.downscaled(fallback.width))
+                    .unwrap_or(fallback)
+            };
+            (
+                from_pack(bevel_core::era_icons::tray_network_name(app.bar_style, &app.network), network),
+                from_pack(bevel_core::era_icons::tray_power_name(&app.power), power),
+                from_pack(bevel_core::era_icons::tray_volume_name(app.volume_level, app.volume_muted), speaker),
+            )
+        };
         let mut own: Vec<(tray::Key, Icon)> = vec![(NETWORK_KEY, network)];
         if app.power.battery {
             own.push((POWER_KEY, power));
@@ -6533,9 +6561,13 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
                 }
                 return 0;
             }
-            // A double-click on the clock opens Date/Time Properties, as in Windows.
+            // A double-click on the clock opens Date/Time Properties, as in Windows;
+            // Vista/7 open their analog clock/calendar flyout on a single click (lot 10).
             if on_clock(x, y) {
-                if clock_double_click() {
+                let later = with_app(|app| matches!(app.bar_style, theme::BarStyle::Vista | theme::BarStyle::Seven)).unwrap_or(false);
+                if later {
+                    crate::clock_flyout_window::open();
+                } else if clock_double_click() {
                     datetime_window::open();
                 }
                 return 0;

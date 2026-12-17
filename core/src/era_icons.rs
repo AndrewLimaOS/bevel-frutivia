@@ -1,0 +1,143 @@
+//! The era pack's icon names (lot 10, 2026-12-17). Athrio's order, with
+//! screenshots of the XP, 7, 95 and 98 Control Panels: no generic icons
+//! anywhere in the Windows eras, the Control Panel included -- 100%
+//! faithful to the eras. Faithful means the era's own icon, from the
+//! person's own ISO, byte for byte, through the local asset pack
+//! (`era_assets`): the extractor takes each icon group out of the era's
+//! own shell files and writes it under the well-known name below, the
+//! manifest pins it, and every surface asks the pack first. Only where
+//! the pack has nothing does a surface fall back to its code-drawn or
+//! measured picture, and that fallback is the documented no-pack mode,
+//! never presented as the era's own.
+//!
+//! Names are `icons/<surface>-<thing>`: an applet is
+//! `icons/applet-<catalogue id>`, a Control Panel category
+//! `icons/category-<slug>`, a tray state `icons/tray-<thing>-<state>`,
+//! a game `icons/game-<id>`. The extractor's lists mirror these names
+//! per era; `era_assets::expected_names` carries the union each era's
+//! medium actually holds.
+
+use std::collections::HashMap;
+
+use crate::fb::Icon;
+
+/// The pack pictures a surface was handed, by well-known name. The host
+/// loads them from the person's pack (verified against the manifest);
+/// an empty map is the no-pack mode.
+pub type PackIcons = HashMap<String, Icon>;
+
+/// The pack name of a Control Panel applet's icon, by catalogue id.
+pub fn applet_name(id: &str) -> String {
+    format!("icons/applet-{id}")
+}
+
+/// The pack name of a Control Panel category's icon, by category slug.
+pub fn category_name(slug: &str) -> String {
+    format!("icons/category-{slug}")
+}
+
+/// The pack name of a tray icon in a state (`network-wifi-3`,
+/// `volume-muted`, `battery-charging`, ...).
+pub fn tray_name(thing_state: &str) -> String {
+    format!("icons/tray-{thing_state}")
+}
+
+/// The pack name of a game's icon/box, by game id.
+pub fn game_name(id: &str) -> String {
+    format!("icons/game-{id}")
+}
+
+/// A pack picture at `size` square, scaled in memory only (the file on
+/// disk stays byte for byte). `None` in the no-pack mode.
+pub fn sized(icons: &PackIcons, name: &str, size: i32) -> Option<Icon> {
+    icons.get(name).map(|icon| icon.downscaled(size))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::era_assets::valid_name;
+
+    #[test]
+    fn pack_icon_names_are_valid_asset_names() {
+        for name in [
+            applet_name("display"),
+            applet_name("network"),
+            category_name("appearance"),
+            tray_name("network-wifi-3"),
+            tray_name("volume-muted"),
+            game_name("spider-solitaire"),
+        ] {
+            assert!(valid_name(&name), "{name}");
+        }
+        assert_eq!(applet_name("mouse"), "icons/applet-mouse");
+        assert_eq!(tray_name("battery-low"), "icons/tray-battery-low");
+    }
+
+    #[test]
+    fn sized_scales_in_memory_and_absent_is_none() {
+        let mut icons = PackIcons::new();
+        icons.insert(applet_name("mouse"), Icon { width: 48, height: 48, pixels: vec![0xFF112233; 48 * 48] });
+        let small = sized(&icons, &applet_name("mouse"), 32).expect("present");
+        assert_eq!((small.width, small.height), (32, 32));
+        assert!(sized(&icons, &applet_name("keyboard"), 32).is_none(), "no pack, no picture");
+    }
+}
+
+/// The tray network picture's pack name for a state (lot 10): classic
+/// eras show their own connected/activity/disconnected pictures (no
+/// invented Wi-Fi); Vista/7 show wired, the wireless bars, or the
+/// disconnected/limited marks.
+pub fn tray_network_name(style: crate::theme::BarStyle, network: &crate::status::Network) -> String {
+    use crate::theme::BarStyle as Era;
+    let state = match style {
+        Era::Vista | Era::Seven => {
+            if !network.connected {
+                "network-disconnected".to_string()
+            } else if network.cable {
+                "network-wired".to_string()
+            } else {
+                format!("network-wifi-{}", crate::style_pictures::seven_bars(network.signal))
+            }
+        }
+        _ => {
+            if !network.connected {
+                "network-disconnected".to_string()
+            } else if network.sending && network.receiving {
+                "network-both".to_string()
+            } else if network.sending {
+                "network-send".to_string()
+            } else if network.receiving {
+                "network-receive".to_string()
+            } else {
+                "network-idle".to_string()
+            }
+        }
+    };
+    tray_name(&state)
+}
+
+/// The tray speaker's pack name: muted, or the level's waves.
+pub fn tray_volume_name(level: f32, muted: bool) -> String {
+    tray_name(if muted || level <= 0.0 {
+        "volume-muted"
+    } else if level < 0.34 {
+        "volume-low"
+    } else if level < 0.67 {
+        "volume-medium"
+    } else {
+        "volume-high"
+    })
+}
+
+/// The tray power picture's pack name: charge in eighths, charging, AC.
+pub fn tray_power_name(power: &crate::status::Power) -> String {
+    if power.charging {
+        return tray_name("power-charging");
+    }
+    if power.on_ac == Some(true) && !power.battery {
+        return tray_name("power-ac");
+    }
+    let eighth = power.percent.map_or(8, |p| ((u32::from(p) * 8) / 100).min(8));
+    tray_name(&format!("power-{eighth}"))
+}

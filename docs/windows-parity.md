@@ -523,3 +523,64 @@ Still pending, unchanged: the Legacy 32-bit i386 build of the
 Frutivia-only flavor (no i686 target here), a Selawik/system-font
 text path, and proof on real Windows for every host. Still no
 release/tag/Archive until complete.
+
+Lot 10 (2026-12-17): the era icons themselves, after Athrio's order
+that no Windows era wear a generic icon anywhere, "from the clock
+and Wi-Fi button of every era to the Windows 7 games interface".
+The WIM reader is exact now: three fixes measured against the
+WIM's own SHA-1 (the E8 translation size is a fixed 12,000,000, an
+uncompressed LZX block discards the rest of its 16-bit word, and a
+stored chunk takes no E8 undo), so Vista/7 program files verify
+and their icon groups extract. The extractor also stitches a
+cabinet member continued into the next cabinet (98's
+WIN98_25 -> WIN98_26) and reads 16-bit NE resources (98's
+sysdm/netcpl/modem applets), and cuts one frame from a
+bitmap-strip resource (batmeter.dll's tray battery).
+
+Icon mapping was measured, not guessed: contact sheets of every
+icon group in each carrier, cross-checked against the media's own
+INF/registry DefaultIcon values. XP: each applet's own .cpl group,
+categories shell32 268-277, tray stobject/netshell (pack 121
+names, proof extraction 121/121, ISO hash intact). 98: applets in
+WIN98_25.CAB, tray systray.exe (80 names, 80/80); no network tray
+picture exists on that medium, so none is listed. Vista/7:
+applets, desktop/menu, tray (pnidui Wi-Fi bars white on 7, green
+on Vista, wired/limited/disconnected; SndVolSSO volume waves;
+batmeter battery frames; 7's Action Center flag) and the games'
+own exe icons (Vista 134 names, 7 152; proof extractions 134/134 and 152/152, ISO hashes intact). Category icons on Vista/7
+are visual candidates -- their table is hardcoded in shell32, not
+in the registry -- and are named as such. 95 stays blocked on a
+Quantum tool (none on this machine); 3.1/2000 have no icon pack.
+
+With the era pack present, no surface of that era draws the
+code-drawn generic icon: Control Panel grid/categories/small
+icons/details/title, tray network/volume/power, Games Explorer
+tiles/details/title. The pack loader is shared
+(`platform/winkit/src/era_pack.rs`, manifest SHA-256 verified
+before decoding, conversion in memory only); without a pack the
+code-drawn pictures stand as the documented no-pack mode, never
+called faithful. XP's Panel home follows the owner's reference
+("Pick a category", ten categories, Switch/See Also pane), 7's
+sub-links are green, 95's grid and 98's web view stand as lot 9
+drew them.
+
+The tray clock: Vista/7 a single click opens the analog
+clock + month calendar flyout (`core/src/clock_flyout.rs`, host
+window above the bar, "Change date and time settings..." to
+Date/Time Properties); classic eras and XP keep the double-click
+to Date/Time Properties. Games Explorer is a program now
+(`programs/games-explorer`, listed in Vista/7's Games folder):
+Aero frame composed by the host, breadcrumb/search, categories,
+grid with pack icons, details pane, double-click launches the
+detected classic install or the recreated sibling. No box art
+exists in the media (gameux holds none), so tiles wear the
+games' own icons.
+
+Still not 100%, named: 95 icons (Quantum tool), Vista/7 category
+icons unconfirmed, the hidden-icons arrow (no icon group found;
+theme glyph), desktop/Start-menu/Alt-Tab/IE/gadgets/login pack
+override beyond what lots 3-6 wired (wallpaper, sounds, cursors,
+Alt-Tab default, gadget art, login background), IE 6 toolbar
+pictures, and real-Windows proof of every host. No Microsoft
+asset committed; proof renders with the owner's pack live outside
+the repo. Still no release/tag/Archive until complete.

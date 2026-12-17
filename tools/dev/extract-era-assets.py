@@ -45,11 +45,13 @@ LZX (32 KiB segments, each with its own block header and Huffman trees,
 the E8 call translation undone per segment). Only the listed files are
 extracted, never the whole image, and every file's bytes must match the
 SHA-1 the WIM itself records for its resource: a resource that does not
-match is skipped and reported, never written. That check is exact on most
-resources but not all (measured 2026-12-16: 16 of 20 sampled large
-resources on the 7 ISO, 9 of 20 on the Vista ISO; the aero.msstyles and
-shell32.dll resources are among those that do not match, so Vista/7 icons
-are not listed until the reader is exact on them).
+match is skipped and reported, never written. Lot 10 (2026-12-17) made that reader exact: the E8 translation size is
+the WIM's fixed 12,000,000 (not 16 MiB), an uncompressed block drops the
+rest of its 16-bit word (a whole word when none is buffered), and a
+stored chunk is the original bytes already, so no E8 undo touches it.
+With those, shell32.dll, imageres.dll, explorer.exe, pnidui.dll and the
+other icon carriers decode to their recorded SHA-1 on both ISOs, and
+Vista/7 icons are listed like the other eras'.
 """
 import argparse
 import hashlib
@@ -107,6 +109,100 @@ def _icons(shell, explorer, alt_tab):
         "icons/control-panel": (f"pe:{shell}#icon-id:137", "icons/control-panel.ico"),
         "icons/printers": (f"pe:{shell}#icon-id:138", "icons/printers.ico"),
     }
+
+
+def _pack_icons(pairs):
+    """Well-known icon names -> pack files (lot 10): applet-*, category-*,
+    tray-*, game-* and the surfaces' own, each from the era's own files."""
+    return {f"icons/{name}": (src, f"icons/{name}.ico") for name, src in pairs}
+
+# XP's Control Panel icons, measured on the owner's ISO 2026-12-17 (lot 10):
+# each applet's own .cpl group (visual contact sheets + the complete
+# 48/32/16 set an XP applet icon carries), the categories shell32 268-277
+# in its own string order, the tray from stobject/netshell.
+XP_ICONS = _pack_icons([
+    ("applet-mouse", "pe:I386/MAIN.CP_#icon-id:100"),
+    ("applet-keyboard", "pe:I386/MAIN.CP_#icon-id:200"),
+    ("applet-printers", "pe:I386/MAIN.CP_#icon-id:300"),
+    ("applet-fonts", "pe:I386/MAIN.CP_#icon-id:400"),
+    ("applet-admin-tools", "pe:I386/MAIN.CP_#icon-id:500"),
+    ("applet-display", "pe:I386/DESK.CP_#icon-id:40"),
+    ("applet-programs", "pe:I386/APPWIZ.CP_#icon-id:1500"),
+    ("applet-date-time", "pe:I386/TIMEDATE.CP_#icon-id:200"),
+    ("applet-regional", "pe:I386/INTL.CP_#icon-id:200"),
+    ("applet-sounds", "pe:I386/MMSYS.CP_#icon-id:3004"),
+    ("applet-system", "pe:I386/SYSDM.CP_#icon-id:1"),
+    ("applet-network", "pe:I386/NCPA.CP_#icon-id:1001"),
+    ("applet-internet-options", "pe:I386/INETCPL.CP_#icon-id:4487"),
+    ("applet-game-controllers", "pe:I386/JOY.CP_#icon-id:102"),
+    ("applet-power", "pe:I386/POWERCFG.CP_#icon-id:202"),
+    ("applet-phone-modem", "pe:I386/TELEPHON.CP_#icon-id:100"),
+    ("applet-add-hardware", "pe:I386/HDWWIZ.CP_#icon-id:100"),
+    ("applet-users", "pe:I386/NUSRMGR.CP_#icon-id:200"),
+    ("applet-accessibility", "pe:I386/ACCESS.CP_#icon-id:110"),
+    ("applet-speech", "pe:I386/SAPI.CP_#icon-id:138"),
+    ("applet-security-center", "pe:I386/WSCUI.CP_#icon-id:200"),
+    ("applet-windows-update", "pe:I386/WUAUCPL.CP_#icon-id:1"),
+    ("applet-odbc", "pe:I386/ODBCCP32.CP_#icon-id:1439"),
+    ("applet-infrared", "pe:I386/IRPROPS.CP_#icon-id:129"),
+    ("applet-scanners-cameras", "pe:I386/WIASHEXT.DL_#icon-id:100"),
+    ("applet-firewall", "pe:I386/XPSP2RES.DL_#icon-id:10605"),
+    ("category-accessibility", "pe:I386/SHELL32.DL_#icon-id:268"),
+    ("category-user-accounts", "pe:I386/SHELL32.DL_#icon-id:269"),
+    ("category-appearance", "pe:I386/SHELL32.DL_#icon-id:270"),
+    ("category-programs", "pe:I386/SHELL32.DL_#icon-id:271"),
+    ("category-printers-hardware", "pe:I386/SHELL32.DL_#icon-id:272"),
+    ("category-network-internet", "pe:I386/SHELL32.DL_#icon-id:273"),
+    ("category-performance", "pe:I386/SHELL32.DL_#icon-id:275"),
+    ("category-date-time-language", "pe:I386/SHELL32.DL_#icon-id:276"),
+    ("category-sounds-speech", "pe:I386/SHELL32.DL_#icon-id:277"),
+    ("category-security", "pe:I386/WSCUI.CP_#icon-id:200"),
+    ("tray-volume-high", "pe:I386/STOBJECT.DL_#icon-id:230"),
+    ("tray-volume-medium", "pe:I386/STOBJECT.DL_#icon-id:230"),
+    ("tray-volume-low", "pe:I386/STOBJECT.DL_#icon-id:230"),
+    ("tray-volume-muted", "pe:I386/STOBJECT.DL_#icon-id:231"),
+    ("tray-power-charging", "pe:I386/STOBJECT.DL_#icon-id:200"),
+    ("tray-network-idle", "pe:I386/NETSHELL.DL_#icon-id:190"),
+    ("tray-network-send", "pe:I386/NETSHELL.DL_#icon-id:191"),
+    ("tray-network-receive", "pe:I386/NETSHELL.DL_#icon-id:192"),
+    ("tray-network-both", "pe:I386/NETSHELL.DL_#icon-id:193"),
+    ("tray-network-disconnected", "pe:I386/NETSHELL.DL_#icon-id:195"),
+])
+
+# 98's, measured the same way: applets in WIN98_25.CAB (sysdm/netcpl/modem
+# are NE programs; timedate/sysdm/telephon continue into WIN98_26.CAB and
+# are stitched), the tray from systray.exe. No network tray picture was
+# found on this medium, so none is listed (the no-pack picture stands).
+WIN98_ICONS = _pack_icons([
+    ("applet-display", "pe:WIN98/WIN98_25.CAB!deskw95.cpl#icon-id:40"),
+    ("applet-mouse", "pe:WIN98/WIN98_25.CAB!main.cpl#icon-id:100"),
+    ("applet-keyboard", "pe:WIN98/WIN98_25.CAB!main.cpl#icon-id:200"),
+    ("applet-printers", "pe:WIN98/WIN98_25.CAB!main.cpl#icon-id:300"),
+    ("applet-fonts", "pe:WIN98/WIN98_25.CAB!main.cpl#icon-id:400"),
+    ("applet-multimedia", "pe:WIN98/WIN98_25.CAB!mmsys.cpl#icon-id:100"),
+    ("applet-sounds", "pe:WIN98/WIN98_25.CAB!mmsys.cpl#icon-id:101"),
+    ("applet-date-time", "pe:WIN98/WIN98_25.CAB!timedate.cpl#icon-id:200"),
+    ("applet-regional", "pe:WIN98/WIN98_25.CAB!intl.cpl#icon-id:101"),
+    ("applet-programs", "pe:WIN98/WIN98_25.CAB!appwiz.cpl#icon-id:1500"),
+    ("applet-system", "pe:WIN98/WIN98_25.CAB!sysdm.cpl#icon-id:600"),
+    ("applet-add-hardware", "pe:WIN98/WIN98_25.CAB!sysdm.cpl#icon-id:602"),
+    ("applet-network", "pe:WIN98/WIN98_25.CAB!netcpl.cpl#icon-id:100"),
+    ("applet-users", "pe:WIN98/WIN98_25.CAB!password.cpl#icon-id:1000"),
+    ("applet-internet-options", "pe:WIN98/WIN98_25.CAB!inetcpl.cpl#icon-id:4487"),
+    ("applet-phone-modem", "pe:WIN98/WIN98_25.CAB!modem.cpl#icon-id:1000"),
+    ("applet-power", "pe:WIN98/WIN98_25.CAB!powercfg.cpl#icon-id:202"),
+    ("applet-game-controllers", "pe:WIN98/WIN98_25.CAB!joy.cpl#icon-id:102"),
+    ("applet-odbc", "pe:WIN98/WIN98_25.CAB!odbccp32.cpl#icon-id:1439"),
+    ("applet-accessibility", "pe:WIN98/WIN98_25.CAB!access.cpl#icon-id:110"),
+    ("applet-scanners-cameras", "pe:WIN98/WIN98_25.CAB!sticpl.cpl#icon-id:111"),
+    ("applet-infrared", "pe:WIN98/NET7.CAB!infrared.cpl#icon-id:3"),
+    ("tray-volume-high", "pe:WIN98/WIN98_46.CAB!systray.exe#icon-id:220"),
+    ("tray-volume-medium", "pe:WIN98/WIN98_46.CAB!systray.exe#icon-id:220"),
+    ("tray-volume-low", "pe:WIN98/WIN98_46.CAB!systray.exe#icon-id:220"),
+    ("tray-volume-muted", "pe:WIN98/WIN98_46.CAB!systray.exe#icon-id:221"),
+    ("tray-power-charging", "pe:WIN98/WIN98_46.CAB!systray.exe#icon-id:300"),
+    ("tray-power-ac", "pe:WIN98/WIN98_46.CAB!systray.exe#icon-id:300"),
+])
 
 XP = {
     **_wallpapers([
@@ -185,6 +281,7 @@ XP = {
     ]),
     **_icons("I386/SHELL32.DL_", "I386/EXPLORER.EX_",
              "pe:I386/USER32.DL_#icon-id:100"),
+    **XP_ICONS,
 }
 
 # Vista/7, measured on the owner's ISOs 2026-12-16 (lot 5): the paths below
@@ -246,8 +343,134 @@ def _aero_era(wallpaper, pack):
         ]),
     }
 
-VISTA = _aero_era("Windows/Web/Wallpaper/img24.jpg", "wallpaper/img24.jpg")
-WIN7 = _aero_era("Windows/Web/Wallpaper/Windows/img0.jpg", "wallpaper/img0.jpg")
+
+# Vista/7 icons, measured on the owner's ISOs 2026-12-17 (lot 10): contact
+# sheets of every icon group in the carriers below, cross-checked against
+# the SOFTWARE hive's DefaultIcon/StartPanel values on the same media.
+# Category icons are the visual candidates (their table is hardcoded in
+# shell32 and not in the registry; named as candidates in the parity doc).
+# The tray battery is batmeter.dll's bitmap strip (type 2, id 303 = the
+# 16px white outline; frames 0-17 charge, 20 AC plug, 32-42 charging) --
+# one frame a file, rows copied untouched.
+def _aero_icons(seven):
+    sys32 = "Windows/System32"
+    icons = _pack_icons([
+        ("control-panel", f"pe:{sys32}/imageres.dll#icon-id:27"),
+        ("my-computer", f"pe:{sys32}/imageres.dll#icon-id:109"),
+        ("folder", f"pe:{sys32}/imageres.dll#icon-id:3"),
+        ("network", f"pe:{sys32}/imageres.dll#icon-id:25"),
+        ("recycle-bin-empty", f"pe:{sys32}/imageres.dll#icon-id:55"),
+        ("recycle-bin-full", f"pe:{sys32}/imageres.dll#icon-id:54"),
+        ("printers", f"pe:{sys32}/imageres.dll#icon-id:26"),
+        ("games-explorer", f"pe:{sys32}/imageres.dll#icon-id:14"),
+        ("applet-display", f"pe:{sys32}/themecpl.dll#icon-id:1"),
+        ("applet-mouse", f"pe:{sys32}/main.cpl#icon-id:100"),
+        ("applet-keyboard", f"pe:{sys32}/main.cpl#icon-id:200"),
+        ("applet-fonts", f"pe:{sys32}/main.cpl#icon-id:400"),
+        ("applet-admin-tools", f"pe:{sys32}/imageres.dll#icon-id:114"),
+        ("applet-sounds", f"pe:{sys32}/mmsys.cpl#icon-id:100"),
+        ("applet-power", f"pe:{sys32}/powercfg.cpl#icon-id:202"),
+        ("applet-network", f"pe:{sys32}/netcenter.dll#icon-id:1"),
+        ("applet-internet-options", f"pe:{sys32}/inetcpl.cpl#icon-id:4487"),
+        ("applet-users", f"pe:{sys32}/usercpl.dll#icon-id:1"),
+        ("applet-programs", f"pe:{sys32}/imageres.dll#icon-id:87"),
+        ("applet-date-time", f"pe:{sys32}/timedate.cpl#icon-id:50"),
+        ("applet-regional", f"pe:{sys32}/intl.cpl#icon-id:200"),
+        ("applet-accessibility", f"pe:{sys32}/accessibilitycpl.dll#icon-id:1"),
+        ("applet-security-center", f"pe:{sys32}/wscui.cpl#icon-id:5000"),
+        ("applet-system", f"pe:{sys32}/imageres.dll#icon-id:149"),
+        ("applet-device-manager", f"pe:{sys32}/devmgr.dll#icon-id:201"),
+        ("applet-folder-options", f"pe:{sys32}/imageres.dll#icon-id:166"),
+        ("applet-taskbar", f"pe:{sys32}/imageres.dll#icon-id:80"),
+        ("applet-gadgets", "pe:Program Files/Windows Sidebar/sidebar.exe#icon-id:100"),
+        ("applet-default-programs", f"pe:{sys32}/imageres.dll#icon-id:24"),
+        ("applet-windows-update", f"pe:{sys32}/wucltux.dll#icon-id:1"),
+        ("applet-parental-controls", f"pe:{sys32}/wpccpl.dll#icon-id:1"),
+        ("applet-autoplay", f"pe:{sys32}/autoplay.dll#icon-id:1"),
+        ("applet-indexing", f"pe:{sys32}/srchadmin.dll#icon-id:201"),
+        ("applet-performance-info", f"pe:{sys32}/PerfCenterCPL.dll#icon-id:1"),
+        ("applet-sync-center", f"pe:{sys32}/SyncCenter.dll#icon-id:1000"),
+        ("applet-phone-modem", f"pe:{sys32}/telephon.cpl#icon-id:100"),
+        ("applet-game-controllers", f"pe:{sys32}/joy.cpl#icon-id:102"),
+        ("applet-add-hardware", f"pe:{sys32}/hdwwiz.exe#icon-id:1501"),
+        ("applet-mobility", f"pe:{sys32}/mblctr.exe#icon-id:100"),
+        ("applet-pen-touch", f"pe:{sys32}/TabletPC.cpl#icon-id:10201"),
+        ("applet-color-management", f"pe:{sys32}/colorcpl.exe#icon-id:5"),
+        ("applet-bitlocker", f"pe:{sys32}/fvecpl.dll#icon-id:1"),
+        ("applet-scheduled-tasks", f"pe:{sys32}/mstask.dll#icon-id:100"),
+        ("applet-odbc", f"pe:{sys32}/odbcad32.exe#icon-id:808"),
+        ("applet-speech", f"pe:{sys32}/Speech/SpeechUX/sapi.cpl#icon-id:138"),
+        ("applet-infrared", f"pe:{sys32}/irprops.cpl#icon-id:129"),
+        ("category-security", f"pe:{sys32}/imageres.dll#icon-id:78"),
+        ("category-network-internet", f"pe:{sys32}/imageres.dll#icon-id:25"),
+        ("category-printers-hardware", f"pe:{sys32}/imageres.dll#icon-id:26"),
+        ("category-programs", f"pe:{sys32}/imageres.dll#icon-id:87"),
+        ("category-user-accounts", f"pe:{sys32}/imageres.dll#icon-id:79"),
+        ("category-appearance", f"pe:{sys32}/themecpl.dll#icon-id:1"),
+        ("category-date-time-language", f"pe:{sys32}/intl.cpl#icon-id:200"),
+        ("category-accessibility", f"pe:{sys32}/accessibilitycpl.dll#icon-id:1"),
+        ("category-performance", f"pe:{sys32}/imageres.dll#icon-id:80"),
+        ("category-sounds-speech", f"pe:{sys32}/mmsys.cpl#icon-id:100"),
+        ("tray-network-wired", f"pe:{sys32}/pnidui.dll#icon-id:3044"),
+        ("tray-network-disconnected", f"pe:{sys32}/pnidui.dll#icon-id:3035"),
+        ("tray-network-limited", f"pe:{sys32}/pnidui.dll#icon-id:3051"),
+        ("tray-volume-muted", f"pe:{sys32}/SndVolSSO.dll#icon-id:120"),
+        ("tray-volume-low", f"pe:{sys32}/SndVolSSO.dll#icon-id:122"),
+        ("tray-volume-medium", f"pe:{sys32}/SndVolSSO.dll#icon-id:123"),
+        ("tray-volume-high", f"pe:{sys32}/SndVolSSO.dll#icon-id:124"),
+        ("game-solitaire", "pe:Program Files/Microsoft Games/Solitaire/Solitaire.exe#icon-id:108"),
+        ("game-spider-solitaire", "pe:Program Files/Microsoft Games/SpiderSolitaire/SpiderSolitaire.exe#icon-id:108"),
+        ("game-freecell", "pe:Program Files/Microsoft Games/FreeCell/FreeCell.exe#icon-id:121"),
+        ("game-hearts", "pe:Program Files/Microsoft Games/Hearts/Hearts.exe#icon-id:108"),
+        ("game-minesweeper", "pe:Program Files/Microsoft Games/Minesweeper/MineSweeper.exe#icon-id:110"),
+        ("game-chess-titans", "pe:Program Files/Microsoft Games/Chess/Chess.exe#icon-id:128"),
+        ("game-mahjong-titans", "pe:Program Files/Microsoft Games/Mahjong/Mahjong.exe#icon-id:102"),
+        ("game-purble-place", "pe:Program Files/Microsoft Games/Purble Place/PurblePlace.exe#icon-id:102"),
+    ])
+    for bars in range(6):
+        icons[f"icons/tray-network-wifi-{bars}"] = (
+            f"pe:{sys32}/pnidui.dll#icon-id:{3021 + bars}", f"icons/tray-network-wifi-{bars}.ico")
+        if seven:  # Vista's pnidui has no limited-Wi-Fi marks
+            icons[f"icons/tray-network-wifi-limited-{bars}"] = (
+                f"pe:{sys32}/pnidui.dll#icon-id:{3027 + bars}", f"icons/tray-network-wifi-limited-{bars}.ico")
+    for eighth in range(9):
+        frame = eighth * 17 // 8
+        icons[f"icons/tray-power-{eighth}"] = (
+            f"pe:{sys32}/batmeter.dll#bitmap-frame:303-{frame}-16", f"icons/tray-power-{eighth}.bmp")
+    icons["icons/tray-power-ac"] = (f"pe:{sys32}/batmeter.dll#bitmap-frame:303-20-16", "icons/tray-power-ac.bmp")
+    icons["icons/tray-power-charging"] = (f"pe:{sys32}/batmeter.dll#bitmap-frame:303-37-16", "icons/tray-power-charging.bmp")
+    if seven:
+        icons.update(_pack_icons([
+            ("applet-action-center", f"pe:{sys32}/ActionCenterCPL.dll#icon-id:1"),
+            ("applet-firewall", f"pe:{sys32}/FirewallControlPanel.dll#icon-id:1"),
+            ("applet-backup", f"pe:{sys32}/sdcpl.dll#icon-id:1"),
+            ("applet-recovery", f"pe:{sys32}/imageres.dll#icon-id:1022"),
+            ("applet-troubleshooting", f"pe:{sys32}/DiagCpl.dll#icon-id:1"),
+            ("applet-notification-icons", f"pe:{sys32}/taskbarcpl.dll#icon-id:1"),
+            ("applet-homegroup", f"pe:{sys32}/imageres.dll#icon-id:1013"),
+            ("applet-credential-manager", f"pe:{sys32}/vault.dll#icon-id:1"),
+            ("applet-biometric", f"pe:{sys32}/biocpl.dll#icon-id:1"),
+            ("applet-location-sensors", f"pe:{sys32}/SensorsCpl.dll#icon-id:1"),
+            ("applet-remoteapp", f"pe:{sys32}/tsworkspace.dll#icon-id:300"),
+            ("applet-getting-started", f"pe:{sys32}/OobeFldr.dll#icon-id:2"),
+            ("applet-printers", f"pe:{sys32}/DeviceCenter.dll#icon-id:1"),
+            ("applet-offline-files", f"pe:{sys32}/cscui.dll#icon-id:1200"),
+            ("tray-action-center", f"pe:{sys32}/ActionCenter.dll#icon-id:5"),
+            ("tray-action-center-warning", f"pe:{sys32}/ActionCenter.dll#icon-id:6"),
+            ("tray-action-center-error", f"pe:{sys32}/ActionCenter.dll#icon-id:7"),
+        ]))
+    else:
+        icons.update(_pack_icons([
+            ("applet-firewall", f"pe:{sys32}/FirewallControlPanel.exe#icon-id:5004"),
+            ("applet-backup", f"pe:{sys32}/brcpl.dll#icon-id:1"),
+            ("applet-welcome-center", f"pe:{sys32}/OobeFldr.dll#icon-id:10488"),
+            ("applet-printers", f"pe:{sys32}/imageres.dll#icon-id:26"),
+            ("applet-offline-files", f"pe:{sys32}/cscui.dll#icon-id:4814"),
+        ]))
+    return icons
+
+VISTA = {**_aero_era("Windows/Web/Wallpaper/img24.jpg", "wallpaper/img24.jpg"), **_aero_icons(False)}
+WIN7 = {**_aero_era("Windows/Web/Wallpaper/Windows/img0.jpg", "wallpaper/img0.jpg"), **_aero_icons(True)}
 
 # 3.1's files are KWAJ-compressed at the medium's root. It shipped no cursor or
 # icon files (they are built into its drivers), and no startup sound: tada.wav
@@ -360,6 +583,7 @@ WIN98 = {
     ]),
     **_icons("WIN98/WIN98_41.CAB!shell32.dll", "WIN98/WIN98_45.CAB!explorer.exe",
              "pe:WIN98/WIN98_41.CAB!shell32.dll#icon-index:2"),
+    **WIN98_ICONS,
 }
 ERAS = {"win31": WIN31, "win95": WIN95, "win98": WIN98, "winxp": XP, "vista": VISTA, "win7": WIN7}
 WIM_ERAS = {"vista", "win7"}
@@ -487,6 +711,16 @@ class _Bits:
         drop = self.n % 16
         if drop:
             self.get(drop)
+
+    def align_word(self):
+        # The WIM form's uncompressed block: drop the rest of the current
+        # 16-bit word; when none is buffered, discard a whole word (lot 10:
+        # wlanui.dll only matches its SHA-1 this way).
+        n = self.n % 16
+        if self.n == 0 or n == 0:
+            self.get(16)
+        else:
+            self.get(n)
 
 
 class _Huff:
@@ -896,6 +1130,8 @@ def _pe_resources(data, source):
     if data[:2] != b"MZ":
         raise ValueError(f"{source}: not a program file (no MZ header)")
     pe, = struct.unpack_from("<I", data, 0x3C)
+    if data[pe:pe + 2] == b"NE":
+        return _ne_resources(data, source, pe)
     if data[pe:pe + 4] != b"PE\x00\x00":
         raise ValueError(f"{source}: not a PE program file")
     n_sections, = struct.unpack_from("<H", data, pe + 6)
@@ -936,6 +1172,58 @@ def _pe_resources(data, source):
     return found
 
 
+def _ne_resources(data, source, ne):
+    """A 16-bit NE program's resources (98's sysdm/modem/netcpl applets are
+    NE, lot 10): {(type, id): bytes} in table order."""
+    rsrc, = struct.unpack_from("<H", data, ne + 0x24)
+    at = ne + rsrc
+    shift, = struct.unpack_from("<H", data, at)
+    at += 2
+    found = {}
+    while True:
+        rtype, count = struct.unpack_from("<HH", data, at)
+        at += 4
+        if rtype == 0:
+            break
+        at += 4  # reserved
+        for _ in range(count):
+            offset, length, _flags, rid = struct.unpack_from("<HHHH", data, at)
+            at += 12
+            start, size = offset << shift, length << shift
+            found[(rtype & 0x7FFF, rid & 0x7FFF)] = data[start:start + size]
+    if not found:
+        raise ValueError(f"{source}: no resources")
+    return found
+
+
+def pe_bitmap_frame(data, source, ident, frame, frame_w):
+    """One frame of a bitmap-strip resource (batmeter.dll's tray battery,
+    lot 10) as a .bmp file: the DIB header and palette as stored, the
+    frame's rows copied untouched. The strip's black ground is the
+    resource's own; the host keys it out in memory."""
+    resources = _pe_resources(data, source)
+    dib = resources.get((2, ident))
+    if dib is None:
+        raise ValueError(f"{source}: no bitmap resource {ident}")
+    header, width, height, _planes, bpp, compression = struct.unpack_from("<IiiHHI", dib, 0)
+    if compression != 0 or width % frame_w or not 0 <= frame < width // frame_w:
+        raise ValueError(f"{source}: bitmap {ident} is not a {frame_w}px strip")
+    colors = struct.unpack_from("<I", dib, 32)[0] or (1 << bpp if bpp <= 8 else 0)
+    pixels_at = header + colors * 4
+    row_bytes = ((width * bpp + 31) // 32) * 4
+    frame_row = ((frame_w * bpp + 31) // 32) * 4
+    frame_bytes = frame_w * bpp // 8
+    out = bytearray(dib[:pixels_at])
+    struct.pack_into("<i", out, 4, frame_w)
+    body = bytearray()
+    for row in range(abs(height)):
+        start = pixels_at + row * row_bytes + frame * frame_bytes
+        body += dib[start:start + frame_bytes].ljust(frame_row, b"\x00")
+    out += body
+    file_header = b"BM" + struct.pack("<IHHI", 14 + len(out), 0, 0, 14 + pixels_at)
+    return file_header + bytes(out)
+
+
 def pe_group(data, source, group_type, image_type, index=None, ident=None):
     """An .ico (group 14, images 3) or .cur (group 12, images 1) assembled from
     the group at `index` in directory order, or with resource id `ident`."""
@@ -960,8 +1248,9 @@ def pe_group(data, source, group_type, image_type, index=None, ident=None):
         entry = group[6 + i * 14:6 + (i + 1) * 14]
         size, image_id = struct.unpack_from("<IH", entry, 8)
         image = resources.get((image_type, image_id))
-        if image is None or len(image) != size:
+        if image is None or len(image) < size:
             raise ValueError(f"{source}: a group image is missing or the wrong size")
+        image = image[:size]  # NE resources are padded to their alignment
         if kind == 2:
             # A cursor image resource starts with its hotspot (two u16s) before
             # the bitmap; in a .cur file the hotspot lives in the directory
@@ -1010,7 +1299,12 @@ class Medium:
             cab_path, member = source.split("!", 1)
             if cab_path not in self.iso.files:
                 raise ValueError(f"{source}: {cab_path} is not on this ISO")
-            out = self.cabinet(cab_path).member(member)
+            cab = self.cabinet(cab_path)
+            found = cab.members.get(member.lower())
+            if found is not None and found[2] >= 0xFFFD:
+                out = self._stitched(cab_path, member, found)
+            else:
+                out = cab.member(member)
         else:
             if source not in self.iso.files:
                 raise ValueError(f"{source} is not on this ISO")
@@ -1026,6 +1320,31 @@ class Medium:
         self._plain[source] = out
         return out
 
+    def _stitched(self, cab_path, member, found):
+        """A member whose LZX folder continues into the next cabinet of the
+        set (98's WIN98_25 -> WIN98_26, lot 10): the two folders' frames
+        are one LZX stream; decompress it whole and slice the member."""
+        size, offset, _folder = found
+        head, sep, tail = cab_path.rpartition("_")
+        number = int(tail.split(".")[0])
+        next_path = f"{head}{sep}{number + 1:02d}.CAB"
+        if next_path not in self.iso.files:
+            raise ValueError(f"{cab_path}!{member}: continues into {next_path}, not on this ISO")
+        first, second = self.cabinet(cab_path), self.cabinet(next_path)
+        head_frames = first._frames(len(first.folders) - 1)
+        tail_frames = second._frames(0)
+        # The seam frame is split across the cabinets: its payload ends
+        # the first cabinet and resumes at the second's first frame.
+        seam = (head_frames[-1][0] + tail_frames[0][0], tail_frames[0][1])
+        frames = head_frames[:-1] + [seam] + tail_frames[1:]
+        kind = first.folders[-1][2]
+        if kind & 0x0F != 3:
+            raise ValueError(f"{cab_path}!{member}: a continued folder that is not LZX")
+        stream = lzx_decompress([payload for payload, _ in frames], kind >> 8, offset + size)
+        if len(stream) < offset + size:
+            raise ValueError(f"{cab_path}!{member}: the stitched stream ends early")
+        return stream[offset:offset + size]
+
     def asset(self, source):
         if source.startswith("pe:"):
             path, _, what = source[3:].rpartition("#")
@@ -1037,6 +1356,9 @@ class Medium:
                 return pe_group(data, path, 14, 3, ident=int(number))
             if kind == "cursor-id":
                 return pe_group(data, path, 12, 1, ident=int(number))
+            if kind == "bitmap-frame":
+                ident, frame, frame_w = (int(part) for part in number.split("-"))
+                return pe_bitmap_frame(data, path, ident, frame, frame_w)
             raise ValueError(f"{source}: not a resource this reads")
         return self.plain(source)
 
@@ -1245,10 +1567,13 @@ def _wim_reshdr(d, off):
 
 
 def _e8_undo(segment):
-    """Undo LZX's E8 call translation on one 32 KiB segment (16 MiB window,
-    measured: the size at which sampled resources match their SHA-1)."""
+    """Undo LZX's E8 call translation on one 32 KiB segment. The WIM form's
+    translation size is fixed at 12,000,000 (lot 10, 2026-12-17: with it,
+    main.cpl, SndVol.exe, pnidui.dll and kin match their recorded SHA-1;
+    the 16 MiB guessed in lot 5 did not). A stored chunk never comes here:
+    it is the original bytes already."""
     out = bytearray(segment)
-    size = 1 << 24
+    size = 12000000
     i = 0
     while i < len(out) - 10:
         if out[i] == 0xE8:
@@ -1264,10 +1589,12 @@ def _e8_undo(segment):
 def _wim_lzx(segments, total):
     """One WIM resource's LZX segments decoded to `total` bytes (see above)."""
     out = bytearray()
+    stored = set()
     for seg_i, data in enumerate(segments):
         want = min(32768, total - seg_i * 32768)
-        if len(data) >= want:  # stored whole
+        if len(data) >= want:  # stored whole: the original bytes, no E8 undo
             out += data[:want]
+            stored.add(seg_i)
             continue
         main_lens = [0] * (256 + 30 * 8)
         len_lens = [0] * 249
@@ -1279,7 +1606,7 @@ def _wim_lzx(segments, total):
             flag = bits.get(1)
             block_len = 32768 if flag else bits.get(16)
             if block_type == 3:  # uncompressed: the recent offsets, then raw
-                bits.align16()
+                bits.align_word()
                 raw = bytearray()
                 while bits.n >= 16:
                     word = bits.get(16)
@@ -1305,11 +1632,26 @@ def _wim_lzx(segments, total):
             main_h = _Huff(main_lens)
             len_h = _Huff(len_lens)
             block_end = min(seg_end, len(out) + block_len)
+            fast = main_h.fast
+            words, wi, buf, n = bits.words, bits.wi, bits.buf, bits.n
             while len(out) < block_end:
-                sym = main_h.decode(bits)
+                while n < 12:
+                    word = words[wi] if wi < len(words) else 0
+                    wi += 1
+                    buf = (buf << 16) | word
+                    n += 16
+                packed = fast[(buf >> (n - 12)) & 0xFFF]
+                if packed >= 0:
+                    n -= packed & 15
+                    sym = packed >> 4
+                else:
+                    bits.wi, bits.buf, bits.n = wi, buf, n
+                    sym = main_h.decode(bits)
+                    wi, buf, n = bits.wi, bits.buf, bits.n
                 if sym < 256:
                     out.append(sym)
                     continue
+                bits.wi, bits.buf, bits.n = wi, buf, n
                 sym -= 256
                 slot, length = sym // 8, sym % 8
                 if length == 7:
@@ -1330,6 +1672,7 @@ def _wim_lzx(segments, total):
                         value = bits.get(extra)
                     offset = _LZX_BASE[slot] + value - 2
                     recent = [offset, recent[0], recent[1]]
+                wi, buf, n = bits.wi, bits.buf, bits.n
                 start = len(out) - offset
                 if start < 0:
                     zeros = min(length, -start)
@@ -1343,7 +1686,8 @@ def _wim_lzx(segments, total):
                 else:
                     pattern = bytes(out[start:])
                     out += (pattern * ((length + offset - 1) // offset))[:length]
-    return b"".join(_e8_undo(bytes(out[i:i + 32768])) for i in range(0, len(out), 32768))
+            bits.wi, bits.buf, bits.n = wi, buf, n
+    return b"".join(bytes(out[i:i + 32768]) if i // 32768 in stored else _e8_undo(bytes(out[i:i + 32768])) for i in range(0, len(out), 32768))
 
 
 class Wim:
@@ -1449,14 +1793,37 @@ class Wim:
 
 
 def wim_extract(iso_path, wanted):
-    """Pulls only `wanted` paths out of sources/install.wim, each verified
-    against the SHA-1 the WIM records. Returns {path: bytes}; a path that
-    cannot be verified is reported and left out."""
+    """Pulls only `wanted` sources out of sources/install.wim, each file
+    verified against the SHA-1 the WIM records. A source may be a path
+    or `pe:<path>#icon-id:<n>` / `#icon-index:<n>` / `#cursor-id:<n>`
+    (lot 10): the program file is decoded once, verified, and the icon
+    group assembled byte for byte from its resources. Returns
+    {source: bytes}; a source that cannot be verified is reported and
+    left out, never written."""
     wim = Wim(iso_path)
     got = {}
+    plain = {}
     for source in wanted:
         try:
-            got[source] = wim.asset(source)
+            if source.startswith("pe:"):
+                path, _, what = source[3:].rpartition("#")
+                kind, _, number = what.partition(":")
+                if path not in plain:
+                    plain[path] = wim.asset(path)
+                data = plain[path]
+                if kind == "icon-index":
+                    got[source] = pe_group(data, path, 14, 3, index=int(number))
+                elif kind == "icon-id":
+                    got[source] = pe_group(data, path, 14, 3, ident=int(number))
+                elif kind == "cursor-id":
+                    got[source] = pe_group(data, path, 12, 1, ident=int(number))
+                elif kind == "bitmap-frame":
+                    ident, frame, frame_w = (int(part) for part in number.split("-"))
+                    got[source] = pe_bitmap_frame(data, path, ident, frame, frame_w)
+                else:
+                    raise ValueError(f"{source}: not a resource this reads")
+            else:
+                got[source] = wim.asset(source)
         except (ValueError, struct.error) as error:
             print(f"  ! {source}: {error}")
     return got

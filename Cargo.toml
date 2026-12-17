@@ -7,7 +7,7 @@
 #   programs/*/        the other programs, one exe each
 [workspace]
 resolver = "3"
-members = ["art", "core", "platform/winkit", "platform/win", "platform/linux", "programs/minefield", "programs/help", "programs/solitaire", "programs/hearts", "programs/calculator", "programs/folders", "programs/explorer-web", "programs/paint", "programs/notepad", "programs/mail", "programs/taskbar-restore", "programs/progman", "programs/control-panel", "programs/screensaver", "programs/freecell", "programs/mahjong", "programs/pinball", "programs/sticky-notes", "programs/task-manager", "programs/msconfig", "programs/wordpad", "programs/spider", "programs/chess", "programs/purble"]
+members = ["art", "core", "platform/winkit", "platform/win", "platform/linux", "programs/minefield", "programs/help", "programs/solitaire", "programs/hearts", "programs/calculator", "programs/folders", "programs/explorer-web", "programs/paint", "programs/notepad", "programs/mail", "programs/taskbar-restore", "programs/progman", "programs/control-panel", "programs/screensaver", "programs/freecell", "programs/mahjong", "programs/pinball", "programs/sticky-notes", "programs/task-manager", "programs/msconfig", "programs/wordpad", "programs/spider", "programs/chess", "programs/purble", "programs/games-explorer"]
 
 [workspace.package]
 version = "0.2.0"

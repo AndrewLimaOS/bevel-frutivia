@@ -35,6 +35,7 @@ pub mod copy;
 pub mod document;
 pub mod dragdrop;
 pub mod elevate;
+pub mod era_pack;
 pub mod file_ops;
 pub mod file_props;
 pub mod file_window;

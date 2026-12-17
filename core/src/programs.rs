@@ -105,7 +105,7 @@ pub struct OwnProgram {
 
 /// Bevel95's own programs as the Programs menu lists them (the Help viewer is not one: it is
 /// opened from Help).
-pub const OWN_PROGRAMS: [OwnProgram; 19] = [
+pub const OWN_PROGRAMS: [OwnProgram; 20] = [
     OwnProgram {
         name: crate::minefield::form::TITLE,
         file: "minefield.exe",
@@ -241,6 +241,13 @@ pub const OWN_PROGRAMS: [OwnProgram; 19] = [
         folder: |_| &[ACCESSORIES, "System Tools"],
         icon: |_| crate::msconfig::program_icon(16),
     },
+    // Lot 10: Vista/7's Games Explorer, in the Games folder they kept.
+    OwnProgram {
+        name: "Games",
+        file: "games-explorer.exe",
+        folder: |_| &[ACCESSORIES, "Games"],
+        icon: |_| crate::games_explorer::program_icon(16),
+    },
     OwnProgram {
         name: "WordPad",
         file: "wordpad.exe",
@@ -295,7 +302,7 @@ pub fn later_place(style: crate::theme::BarStyle, file: &str) -> Option<&'static
         (BarStyle::Vista | BarStyle::Seven, "mahjong.exe") => Some(&["Games"]),
         // Lot 7: Spider Solitaire from XP on; Chess Titans and Purble Place are Vista/7's.
         (BarStyle::Xp | BarStyle::Vista | BarStyle::Seven, "spider.exe") => Some(&["Games"]),
-        (BarStyle::Vista | BarStyle::Seven, "chess.exe" | "purble.exe") => Some(&["Games"]),
+        (BarStyle::Vista | BarStyle::Seven, "chess.exe" | "purble.exe" | "games-explorer.exe") => Some(&["Games"]),
         (BarStyle::Xp, "pinball.exe") => Some(&["Games"]),
         (BarStyle::Vista | BarStyle::Seven, "sticky-notes.exe") => Some(&[ACCESSORIES]),
         (BarStyle::Xp | BarStyle::Vista | BarStyle::Seven, "wordpad.exe") => Some(&[ACCESSORIES]),
@@ -326,7 +333,7 @@ pub fn listed(program: &OwnProgram, era: Era) -> bool {
         // Vista/7 programs: no classic era lists them.
         "mahjong.exe" | "sticky-notes.exe" => false,
         // Spider Solitaire arrived with ME; Chess Titans and Purble Place with Vista.
-        "spider.exe" | "chess.exe" | "purble.exe" => false,
+        "spider.exe" | "chess.exe" | "purble.exe" | "games-explorer.exe" => false,
         // Task Manager is NT/2000's; 95/98 had only the Close Program dialog.
         "task-manager.exe" => era == Era::Win2000,
         // MSConfig arrived with Windows 98.
@@ -959,7 +966,7 @@ mod tests {
         add_own_programs_later(&mut seven, BarStyle::Seven, |p| Some(p.file.to_string()));
         seven.sort();
         assert_eq!(names(&seven, &[ACCESSORIES]), ["Calculator", "Notepad", "Paint", "Sticky Notes", "Windows Explorer", "WordPad"]);
-        assert_eq!(names(&seven, &["Games"]), vec!["Chess Titans".to_string(), "FreeCell".to_string(), "Mahjong Titans".to_string(), "Minesweeper".to_string(), "Purble Place".to_string(), "Solitaire".to_string(), "Spider Solitaire".to_string()]);
+        assert_eq!(names(&seven, &["Games"]), vec!["Chess Titans".to_string(), "FreeCell".to_string(), "Games".to_string(), "Mahjong Titans".to_string(), "Minesweeper".to_string(), "Purble Place".to_string(), "Solitaire".to_string(), "Spider Solitaire".to_string()]);
         assert_eq!(later_place(BarStyle::Seven, "pinball.exe"), None, "Pinball ended with XP");
         assert_eq!(later_place(BarStyle::Xp, "mahjong.exe"), None, "Mahjong Titans is Vista/7");
         assert_eq!(later_place(BarStyle::Xp, "chess.exe"), None, "Chess Titans is Vista/7");

@@ -32,6 +32,7 @@ mod before_note;
 mod confirm_window;
 mod copy_check;
 mod bar;
+mod clock_flyout_window;
 mod datetime_window;
 mod display_window;
 mod desktop;

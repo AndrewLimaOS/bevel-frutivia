@@ -23,9 +23,12 @@
 //! The catalogue is filtered by look, with each era's own names ("Add/Remove Programs" becomes
 //! "Programs and Features", "Accessibility Options" becomes "Ease of Access Center", ...). The
 //! categories are XP's, as XP's category view named them; Vista and 7 kept near enough the same
-//! grouping for the list to stay truthful. The applet pictures are drawn here, by code, in the
-//! spirit of each thing (a monitor, a mouse, a speaker); no Microsoft picture is copied. The
-//! window's own title picture is the core's existing Control Panel picture (`window_icons`).
+//! grouping for the list to stay truthful. The applet and category pictures are the era's
+//! own, from the person's asset pack (`era_icons`, lot 10: no generic icons in the Windows
+//! eras); only in the no-pack mode do they fall back to the pictures drawn here by code, in
+//! the spirit of each thing (a monitor, a mouse, a speaker). No Microsoft picture is copied
+//! into the repository either way. The window's own title picture is the pack's Control
+//! Panel icon where the pack has one, else the core's existing picture (`window_icons`).
 //!
 //! `Era` knows only 95, 98 and 2000 and `BarStyle` carries XP, Vista, 7 and 3.1, so this module
 //! has its own `Look` for the seven Control Panels and maps a running look onto it (`Look::of`).
@@ -185,6 +188,22 @@ impl Category {
             Category::SoundsSpeech => "Sounds, Speech, and Audio Devices",
             Category::Accessibility => "Accessibility Options",
             Category::Performance => "Performance and Maintenance",
+        }
+    }
+
+    /// The category's slug in the asset pack (`icons/category-<slug>`).
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Category::Security => "security",
+            Category::Appearance => "appearance",
+            Category::PrintersHardware => "printers-hardware",
+            Category::NetworkInternet => "network-internet",
+            Category::UserAccounts => "user-accounts",
+            Category::Programs => "programs",
+            Category::DateTimeLanguage => "date-time-language",
+            Category::SoundsSpeech => "sounds-speech",
+            Category::Accessibility => "accessibility",
+            Category::Performance => "performance",
         }
     }
 
@@ -1010,6 +1029,9 @@ pub struct ControlPanelWindow {
     title: String,
     /// Vista/7's search text; while it stands, the applets shown are its matches.
     query: String,
+    /// The era pack's pictures by well-known name (lot 10); empty is the
+    /// documented no-pack mode, where the code-drawn pictures stand.
+    pack_icons: crate::era_icons::PackIcons,
 }
 
 impl ControlPanelWindow {
@@ -1027,7 +1049,50 @@ impl ControlPanelWindow {
             keys: look.era().always_shows_keys(),
             title: TITLE.to_string(),
             query: String::new(),
+            pack_icons: crate::era_icons::PackIcons::new(),
         }
+    }
+
+    /// Hands the window the era pack's pictures (the host loads them from
+    /// the person's pack, verified against its manifest). With them, every
+    /// applet, category and the title wear the era's own icon; without,
+    /// the code-drawn fallback stands and is never called faithful.
+    pub fn set_pack_icons(&mut self, icons: crate::era_icons::PackIcons) {
+        self.pack_icons = icons;
+    }
+
+    /// Whether the era pack's pictures are in hand.
+    pub fn has_pack_icons(&self) -> bool {
+        !self.pack_icons.is_empty()
+    }
+
+    /// Paints an applet's picture at 32x32: the pack's own where present.
+    fn paint_applet_icon(&self, fb: &mut Framebuffer, applet: Option<&Applet>, x: i32, y: i32) {
+        if let Some(applet) = applet
+            && let Some(icon) = crate::era_icons::sized(&self.pack_icons, &crate::era_icons::applet_name(applet.id), 32)
+        {
+            fb.draw_icon(&icon, x, y);
+            return;
+        }
+        draw_icon(fb, applet.map_or(IconKind::Sliders, |a| a.icon), x, y);
+    }
+
+    /// Paints an applet's picture at 16x16: the pack's own where present.
+    fn paint_applet_icon_small(&self, fb: &mut Framebuffer, applet: &Applet, x: i32, y: i32) {
+        if let Some(icon) = crate::era_icons::sized(&self.pack_icons, &crate::era_icons::applet_name(applet.id), 16) {
+            fb.draw_icon(&icon, x, y);
+            return;
+        }
+        draw_icon_small(fb, applet.icon, x, y);
+    }
+
+    /// Paints a category's picture at 32x32: the pack's own where present.
+    fn paint_category_icon(&self, fb: &mut Framebuffer, category: Category, x: i32, y: i32) {
+        if let Some(icon) = crate::era_icons::sized(&self.pack_icons, &crate::era_icons::category_name(category.slug()), 32) {
+            fb.draw_icon(&icon, x, y);
+            return;
+        }
+        draw_icon(fb, category_icon(category), x, y);
     }
 
     pub fn look(&self) -> Look {
@@ -1044,7 +1109,9 @@ impl ControlPanelWindow {
 
     /// The bar changed its look: the Control Panel of the new look, from its first page.
     pub fn set_look(&mut self, look: Look) {
+        let icons = std::mem::take(&mut self.pack_icons);
         *self = ControlPanelWindow::new(look);
+        self.pack_icons = icons;
     }
 
     /// Whether the category home page is showing (not a category, not search results).
@@ -1266,7 +1333,9 @@ impl ControlPanelWindow {
         let area = self.items_area();
         let (cols, row_h) = (self.columns().max(1), self.row_h());
         let (col, row) = ((i % cols) as i32, (i / cols) as i32);
-        Rect::new(area.x + col * self.cell_w(), area.y + (row - self.scroll as i32) * row_h, self.cell_w(), row_h)
+        // XP's "Pick a category" heading stands over the columns.
+        let head = if self.look == Look::Xp && self.showing_categories() { 36 } else { 0 };
+        Rect::new(area.x + col * self.cell_w(), area.y + head + (row - self.scroll as i32) * row_h, self.cell_w(), row_h)
     }
 
     fn scroll_rect(&self) -> Option<Rect> {
@@ -1292,7 +1361,7 @@ impl ControlPanelWindow {
         Some(match self.look {
             // XP's switch lives in the blue pane; Vista's in the tasks pane (or, in
             // Classic View, the header band); 7's "View by" sits under the search box.
-            Look::Xp => Rect::new(20, self.content().y + 92, XP_PANE_W - 24, 30),
+            Look::Xp => Rect::new(24, self.content().y + 36, XP_PANE_W - 32, 30),
             Look::Vista if self.view == View::Categories => {
                 Rect::new(20, self.content().y + 64, VISTA_PANE_W - 24, 18)
             }
@@ -1307,7 +1376,7 @@ impl ControlPanelWindow {
             return None;
         }
         self.page?;
-        Some(Rect::new(20, self.content().y + 130, 72, 23))
+        Some(Rect::new(20, self.content().y + 156, 72, 23))
     }
 
     fn search_rect(&self) -> Option<Rect> {
@@ -1545,24 +1614,31 @@ impl ControlPanelWindow {
         let pane = Rect::new(content.x, content.y, pane_w, content.h);
         match self.look {
             Look::Xp => {
-                // XP's blue pane, darker at the top, in both views as XP wore it.
+                // XP's blue pane, darker at the top, in both views as XP wore it,
+                // with its white task boxes (the owner's reference screenshot,
+                // lot 10): "Control Panel / Switch to Classic View", "See Also".
                 for row in 0..pane.h {
                     let t = row * 64 / pane.h.max(1);
                     fb.hline(pane.x, pane.y + row, pane.w, rgb((((0x3C + t / 2) << 16) | ((0x6E + t / 2) << 8) | (0xC8 + t / 4)) as u32));
                 }
-                let mut y = pane.y + 14;
-                for line in ["Control Panel", "Pick a category,", "then an applet.", "", "One click opens it."] {
-                    fonts.bold.draw(fb, pane.x + 14, y, line, PAPER);
-                    y += 16;
-                }
+                let box1 = Rect::new(pane.x + 8, pane.y + 10, pane.w - 16, 62);
+                fb.fill(box1, PAPER);
+                fb.fill(Rect::new(box1.x, box1.y, box1.w, 20), rgb(0x2A5DB0));
+                fonts.bold.draw(fb, box1.x + 8, box1.y + 3, "Control Panel", PAPER);
                 if let (Some(rect), Some(label)) = (self.toggle_rect(), self.view_toggle_label()) {
                     for (i, line) in wrap(fonts.regular, label, rect.w, 2).iter().enumerate() {
-                        fonts.regular.draw(fb, rect.x, rect.y + i as i32 * 15, line, rgb(0xDCEBFC));
+                        fonts.regular.draw(fb, rect.x, rect.y + i as i32 * 15, line, rgb(0x1F3864));
                         if self.hover == Some(Part::ToggleView) {
-                            fb.hline(rect.x, rect.y + i as i32 * 15 + fonts.regular.height, fonts.regular.measure(line), rgb(0xDCEBFC));
+                            fb.hline(rect.x, rect.y + i as i32 * 15 + fonts.regular.height, fonts.regular.measure(line), rgb(0x1F3864));
                         }
                     }
                 }
+                let box2 = Rect::new(pane.x + 8, pane.y + 82, pane.w - 16, 62);
+                fb.fill(box2, PAPER);
+                fb.fill(Rect::new(box2.x, box2.y, box2.w, 20), rgb(0x2A5DB0));
+                fonts.bold.draw(fb, box2.x + 8, box2.y + 3, "See Also", PAPER);
+                fonts.regular.draw(fb, box2.x + 8, box2.y + 26, "Windows Update", rgb(0x1F3864));
+                fonts.regular.draw(fb, box2.x + 8, box2.y + 42, "Help and Support", rgb(0x1F3864));
                 if let Some(back) = self.back_rect() {
                     raised(fb, theme, back, self.pressed == Some(Part::Back));
                     let shift = i32::from(self.pressed == Some(Part::Back));
@@ -1640,21 +1716,23 @@ impl ControlPanelWindow {
         let name = self.item_name(i);
         let applet = if self.showing_categories() { None } else { self.applets().get(i).copied() };
         let unavailable = applet.is_some_and(|a| !a.action.available());
+        let xp_home = self.look == Look::Xp && self.showing_categories();
         let name_color = if unavailable {
             rgb(0x808080)
+        } else if xp_home {
+            PAPER
         } else if modern {
             rgb(0x0066CC)
         } else {
             theme.colors.text
         };
-        if selected && modern {
+        if selected && modern && !xp_home {
             fb.fill(rect.inset(2, 2, 2, 2), rgb(0xDCEBFC));
             fb.frame(rect.inset(2, 2, 2, 2), rgb(0x99C2E8), rgb(0x99C2E8));
         }
         match self.view {
             View::Grid => {
-                let icon = applet.map_or(IconKind::Sliders, |a| a.icon);
-                draw_icon(fb, icon, rect.x + (rect.w - 32) / 2, rect.y + 6);
+                self.paint_applet_icon(fb, applet, rect.x + (rect.w - 32) / 2, rect.y + 6);
                 let lines = wrap(fonts.regular, name, rect.w - 8, 2);
                 let mut y = rect.y + 42;
                 for line in &lines {
@@ -1674,7 +1752,7 @@ impl ControlPanelWindow {
             }
             View::Categories if self.showing_categories() => {
                 let category = categories(self.look)[i];
-                draw_icon(fb, category_icon(category), rect.x + 12, rect.y + 10);
+                self.paint_category_icon(fb, category, rect.x + 12, rect.y + 10);
                 let title = fonts.bold.elide(self.look.category_title(category), rect.w - 58);
                 fonts.bold.draw(fb, rect.x + 54, rect.y + 10, &title, name_color);
                 if self.hover == Some(Part::Item(i)) {
@@ -1685,10 +1763,10 @@ impl ControlPanelWindow {
                     let names: Vec<&str> = in_category(self.look, category).iter().take(3).map(|a| a.name).collect();
                     let mut y = rect.y + 28;
                     for line in wrap(fonts.regular, &names.join("  ·  "), rect.w - 58, 2) {
-                        fonts.regular.draw(fb, rect.x + 54, y, &line, rgb(0x0066CC));
+                        fonts.regular.draw(fb, rect.x + 54, y, &line, rgb(0x3C7A1E));
                         y += 14;
                     }
-                } else {
+                } else if !xp_home {
                     let blurb = fonts.regular.elide(category.blurb(), rect.w - 58);
                     fonts.regular.draw(fb, rect.x + 54, rect.y + 28, &blurb, rgb(0x595959));
                 }
@@ -1697,8 +1775,10 @@ impl ControlPanelWindow {
                 }
             }
             View::SmallIcons => {
-                let icon = applet.map_or(IconKind::Sliders, |a| a.icon);
-                draw_icon_small(fb, icon, rect.x + 6, rect.y + 4);
+                match applet {
+                    Some(applet) => self.paint_applet_icon_small(fb, applet, rect.x + 6, rect.y + 4),
+                    None => draw_icon_small(fb, IconKind::Sliders, rect.x + 6, rect.y + 4),
+                }
                 let shown = fonts.regular.elide(name, rect.w - 30);
                 fonts.regular.draw(fb, rect.x + 26, rect.y + 5, &shown, name_color);
                 if selected && self.keys && self.focus == Part::Item(i) {
@@ -1706,8 +1786,7 @@ impl ControlPanelWindow {
                 }
             }
             _ => {
-                let icon = applet.map_or(IconKind::Sliders, |a| a.icon);
-                draw_icon(fb, icon, rect.x + 8, rect.y + (rect.h - 32) / 2);
+                self.paint_applet_icon(fb, applet, rect.x + 8, rect.y + (rect.h - 32) / 2);
                 let shown = fonts.regular.elide(name, rect.w - 56);
                 fonts.regular.draw(fb, rect.x + 50, rect.y + 6, &shown, name_color);
                 if modern && self.hover == Some(Part::Item(i)) {
@@ -1788,7 +1867,8 @@ impl Form for ControlPanelWindow {
 
     fn paint(&self, fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts) {
         let (w, _) = self.size();
-        let icon = window_icons::icon(self.look.era(), ClassicWindow::ControlPanel);
+        let icon = crate::era_icons::sized(&self.pack_icons, "icons/control-panel", 16)
+            .unwrap_or_else(|| window_icons::icon(self.look.era(), ClassicWindow::ControlPanel));
         let buttons = [TitleButton::Minimize, TitleButton::Maximize, TitleButton::Close].map(|button| ButtonLook {
             button,
             rect: window::title_button_rect(w, button),
@@ -1803,6 +1883,14 @@ impl Form for ControlPanelWindow {
         window::paint_frame(fb, theme, fonts, &frame);
         let content = self.content();
         fb.fill(content, PAPER);
+        if self.look == Look::Xp && self.showing_categories() {
+            // XP's category page is blue to the edges (the reference), with
+            // "Pick a category" over the two columns.
+            for row in 0..content.h {
+                let t = row * 64 / content.h.max(1);
+                fb.hline(content.x, content.y + row, content.w, rgb((((0x4A + t / 2) << 16) | ((0x7E + t / 2) << 8) | (0xD8 + t / 4)) as u32));
+            }
+        }
         if self.look == Look::Win31 {
             // 3.1's double-ruled group frame inside the window, no status bar.
             fb.frame(content.inset(-3, -3, -3, -3), theme.colors.shadow, theme.colors.shadow);
@@ -1813,6 +1901,9 @@ impl Form for ControlPanelWindow {
             fb.frame(content.inset(-1, -1, -1, -1), rgb(0xB8CCE4), rgb(0xB8CCE4));
         }
         self.paint_pane(fb, theme, fonts);
+        if self.look == Look::Xp && self.showing_categories() {
+            fonts.bold.draw(fb, content.x + XP_PANE_W + 16, content.y + 10, "Pick a category", PAPER);
+        }
         for i in 0..self.item_count() {
             self.paint_item(fb, theme, fonts, i);
         }
@@ -1825,7 +1916,7 @@ impl Form for ControlPanelWindow {
                 fb.fill(status, rgb(0xEAF2FB));
                 fb.frame(status, rgb(0xB8CCE4), rgb(0xB8CCE4));
                 if let Some(applet) = self.selected_applet() {
-                    draw_icon_small(fb, applet.icon, status.x + 8, status.y + 10);
+                    self.paint_applet_icon_small(fb, applet, status.x + 8, status.y + 10);
                 }
                 let text = fonts.regular.elide(&self.status_text(), status.w - 40);
                 fonts.regular.draw(fb, status.x + 32, status.y + 11, &text, rgb(0x1F3864));

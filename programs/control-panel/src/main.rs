@@ -68,7 +68,11 @@ impl Hosted for Panel {
     fn look_changed() {
         let (era, paints) = look::load();
         let look = Look::of(era, look::bar_style());
-        kit::update::<Panel>(|panel| panel.form.set_look(look));
+        kit::update::<Panel>(|panel| {
+            panel.form.set_look(look);
+            // The era's own icons from the person's pack (lot 10).
+            panel.form.set_pack_icons(bevel_winkit::era_pack::control_panel_icons(look));
+        });
         kit::set_program_icons::<Panel>(&control_panel::program_icon(16), &control_panel::program_icon(32));
         kit::retheme_with::<Panel>(paints, |w, h, now| on_screen((now.left, now.top), w, h));
     }
@@ -184,6 +188,7 @@ fn main() {
     let (era, paints) = look::load();
     let look = Look::of(era, look::bar_style());
     let mut form = ControlPanelWindow::new(look);
+    form.set_pack_icons(bevel_winkit::era_pack::control_panel_icons(look));
     // An argument naming an applet id preselects it (the Start menu's route can use it).
     if let Some(id) = args.first()
         && let Some(at) = control_panel::catalog(look).iter().position(|applet| applet.id == id)

@@ -73,6 +73,7 @@ fn description(program: &str) -> &'static str {
         "spider" => "Bevel Frutivia Spider Solitaire",
         "chess" => "Bevel Frutivia Chess Titans",
         "purble" => "Bevel Frutivia Purble Place",
+        "games-explorer" => "Bevel Frutivia Games Explorer",
         "restore-taskbar" => "Bevel95 Restore Windows taskbar",
         _ => panic!("no description for {program}"),
     }
@@ -127,6 +128,7 @@ fn main() {
         "spider" => (bevel_core::spider::window::program_icon(16), bevel_core::spider::window::program_icon(32)),
         "chess" => (bevel_core::chess::window::program_icon(16), bevel_core::chess::window::program_icon(32)),
         "purble" => (bevel_core::purble::window::program_icon(16), bevel_core::purble::window::program_icon(32)),
+        "games-explorer" => (bevel_core::games_explorer::program_icon(16), bevel_core::games_explorer::program_icon(32)),
         _ => panic!("no executable icon for {program}"),
     };
 
