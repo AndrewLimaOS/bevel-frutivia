@@ -1,6 +1,10 @@
-//! The classic Control Panel, for every look Bevel95 wears: Windows 3.1, 95, 98 and 2000 as a
-//! window of large icons, Windows XP in its category view (the classic icon grid one switch
-//! away), and Windows Vista and 7 as the list of all items (the icon grid likewise).
+//! The classic Control Panel, for every look Bevel95 wears, each in its own era's dress
+//! (lot 9, 2026-12-17): 3.1's Program Manager-style icon window, 95's plain Explorer grid,
+//! 98/2000 with the web-view pane, XP's category view over the blue pane (Classic View one
+//! switch away, in the pane as XP had it), Vista's Control Panel Home with its tasks pane,
+//! search box and breadcrumb (Classic View likewise), and 7's home with search, breadcrumb
+//! and the "View by: Category / Large icons / Small icons" switch. Vista and 7 name their
+//! categories as they named them, not as XP did.
 //!
 //! What an applet does when opened (`Action`):
 //!
@@ -107,12 +111,35 @@ impl Look {
         matches!(self, Look::Xp | Look::Vista | Look::Seven)
     }
 
-    /// How it first shows: XP's categories, Vista's and 7's list of all items, else the grid.
+    /// How it first shows: XP, Vista and 7 opened on their category home; the rest, the grid.
     pub const fn default_view(self) -> View {
         match self {
-            Look::Xp => View::Categories,
-            Look::Vista | Look::Seven => View::List,
+            Look::Xp | Look::Vista | Look::Seven => View::Categories,
             _ => View::Grid,
+        }
+    }
+
+    /// Vista and 7 had a search box in the Control Panel; the earlier ones did not.
+    pub const fn has_search(self) -> bool {
+        matches!(self, Look::Vista | Look::Seven)
+    }
+
+    /// A category's name as this era's home page called it.
+    pub const fn category_title(self, category: Category) -> &'static str {
+        match (self, category) {
+            (Look::Vista, Category::Security) => "Security",
+            (Look::Seven, Category::Security) => "System and Security",
+            (Look::Vista | Look::Seven, Category::Appearance) => "Appearance and Personalization",
+            (Look::Vista | Look::Seven, Category::PrintersHardware) => "Hardware and Sound",
+            (Look::Vista | Look::Seven, Category::NetworkInternet) => "Network and Internet",
+            (Look::Seven, Category::UserAccounts) => "User Accounts and Family Safety",
+            (Look::Vista | Look::Seven, Category::Programs) => "Programs",
+            (Look::Vista | Look::Seven, Category::DateTimeLanguage) => "Clock, Language, and Region",
+            (Look::Vista | Look::Seven, Category::SoundsSpeech) => "Sound and Speech",
+            (Look::Vista | Look::Seven, Category::Accessibility) => "Ease of Access",
+            (Look::Vista, Category::Performance) => "System and Maintenance",
+            (Look::Seven, Category::Performance) => "System and Maintenance",
+            _ => category.title(),
         }
     }
 }
@@ -923,8 +950,11 @@ pub enum View {
     Grid,
     /// XP's category view: categories first, then the chosen category's applets.
     Categories,
-    /// Vista's and 7's list of all items, icon and description per row.
+    /// Vista's and 7's list of all items, icon and description per row (a category page,
+    /// and search results).
     List,
+    /// 7's "View by: Small icons": dense rows of small icon and name.
+    SmallIcons,
 }
 
 /// The parts of the window the mouse and keyboard act on.
@@ -938,6 +968,10 @@ pub enum Part {
     ToggleView,
     /// Back from a category to the categories (XP).
     Back,
+    /// The breadcrumb's "Control Panel" (Vista/7): back to the home page.
+    Breadcrumb,
+    /// Vista/7's search box.
+    Search,
     /// Item `i` of what is shown now (a category on XP's home page, else an applet).
     Item(usize),
     /// Open the selected applet (Enter, Space, a double-click, or XP/Vista/7's single click).
@@ -949,12 +983,15 @@ pub enum Part {
     ScrollThumb,
 }
 
-const HEADER_H: i32 = 46;
+const HEADER_H: i32 = 64;
 const STATUS_H: i32 = 22;
 const GRID_CELL: (i32, i32) = (96, 84);
 const LIST_ROW: i32 = 42;
 const CATEGORY_CELL_H: i32 = 68;
 const XP_PANE_W: i32 = 152;
+const VISTA_PANE_W: i32 = 148;
+const WEB_PANE_W: i32 = 140;
+const SMALL_CELL: (i32, i32) = (176, 24);
 const SCROLL_W: i32 = 16;
 
 /// The Control Panel window as a control kit form.
@@ -971,6 +1008,8 @@ pub struct ControlPanelWindow {
     active: bool,
     keys: bool,
     title: String,
+    /// Vista/7's search text; while it stands, the applets shown are its matches.
+    query: String,
 }
 
 impl ControlPanelWindow {
@@ -987,6 +1026,7 @@ impl ControlPanelWindow {
             active: true,
             keys: look.era().always_shows_keys(),
             title: TITLE.to_string(),
+            query: String::new(),
         }
     }
 
@@ -1007,25 +1047,42 @@ impl ControlPanelWindow {
         *self = ControlPanelWindow::new(look);
     }
 
-    /// The applet selected now (`None` on XP's category home page, where categories are).
+    /// Whether the category home page is showing (not a category, not search results).
+    pub fn showing_categories(&self) -> bool {
+        self.view == View::Categories && self.page.is_none() && self.query.is_empty()
+    }
+
+    /// The search text (Vista/7; empty elsewhere).
+    pub fn query(&self) -> &str {
+        &self.query
+    }
+
+    /// The applet selected now (`None` on a category home page, where categories are).
     pub fn selected_applet(&self) -> Option<&'static Applet> {
-        if self.view == View::Categories && self.page.is_none() {
+        if self.showing_categories() {
             return None;
         }
         self.applets().get(self.selected).copied()
     }
 
-    /// The applets shown now (a category's, or the look's whole catalogue).
+    /// The applets shown now (search matches, a category's, or the whole catalogue).
     fn applets(&self) -> Vec<&'static Applet> {
+        if !self.query.is_empty() {
+            let needle = self.query.to_lowercase();
+            return catalog(self.look)
+                .into_iter()
+                .filter(|a| a.name.to_lowercase().contains(&needle) || a.about.to_lowercase().contains(&needle))
+                .collect();
+        }
         match (self.view, self.page) {
             (View::Categories, Some(category)) => in_category(self.look, category),
             _ => catalog(self.look),
         }
     }
 
-    /// How many items are shown now (categories on XP's home page, else applets).
+    /// How many items are shown now (categories on a home page, else applets).
     pub fn item_count(&self) -> usize {
-        if self.view == View::Categories && self.page.is_none() {
+        if self.showing_categories() {
             categories(self.look).len()
         } else {
             self.applets().len()
@@ -1033,8 +1090,8 @@ impl ControlPanelWindow {
     }
 
     fn item_name(&self, i: usize) -> &'static str {
-        if self.view == View::Categories && self.page.is_none() {
-            categories(self.look).get(i).map_or("", |c| c.title())
+        if self.showing_categories() {
+            categories(self.look).get(i).map_or("", |&c| self.look.category_title(c))
         } else {
             self.applets().get(i).map_or("", |a| a.name)
         }
@@ -1045,8 +1102,11 @@ impl ControlPanelWindow {
         match (self.look, self.view) {
             (Look::Xp, View::Categories) => Some("Switch to Classic View"),
             (Look::Xp, _) => Some("Switch to Category View"),
-            (Look::Vista | Look::Seven, View::List) => Some("View: Large Icons"),
-            (Look::Vista | Look::Seven, _) => Some("View: List"),
+            (Look::Vista, View::Categories) => Some("Classic View"),
+            (Look::Vista, _) => Some("Control Panel Home"),
+            (Look::Seven, View::Categories) => Some("View by: Category"),
+            (Look::Seven, View::Grid) => Some("View by: Large icons"),
+            (Look::Seven, _) => Some("View by: Small icons"),
             _ => None,
         }
     }
@@ -1055,13 +1115,16 @@ impl ControlPanelWindow {
     pub fn toggle_view(&mut self) {
         let keep = self.selected_applet().map(|a| a.id);
         self.view = match (self.look, self.view) {
-            (Look::Xp, View::Categories) => View::Grid,
-            (Look::Xp, _) => View::Categories,
-            (Look::Vista | Look::Seven, View::List) => View::Grid,
-            (Look::Vista | Look::Seven, _) => View::List,
+            (Look::Xp | Look::Vista, View::Categories) => View::Grid,
+            (Look::Xp | Look::Vista, _) => View::Categories,
+            // 7's "View by" cycles Category -> Large icons -> Small icons.
+            (Look::Seven, View::Categories) => View::Grid,
+            (Look::Seven, View::Grid) => View::SmallIcons,
+            (Look::Seven, _) => View::Categories,
             _ => self.view,
         };
         self.page = None;
+        self.query.clear();
         self.scroll = 0;
         self.selected = keep
             .and_then(|id| self.applets().iter().position(|a| a.id == id))
@@ -1069,6 +1132,19 @@ impl ControlPanelWindow {
             .min(self.item_count().saturating_sub(1));
         self.focus = Part::Item(self.selected);
         self.ensure_visible();
+        self.retitle();
+    }
+
+    /// Back to the home page (the breadcrumb): no category, no search.
+    pub fn go_home(&mut self) {
+        self.page = None;
+        self.query.clear();
+        if self.view == View::List {
+            self.view = View::Categories;
+        }
+        self.selected = 0;
+        self.scroll = 0;
+        self.focus = Part::Item(0);
         self.retitle();
     }
 
@@ -1084,28 +1160,53 @@ impl ControlPanelWindow {
 
     fn retitle(&mut self) {
         self.title = match self.page {
-            Some(category) => category.title().to_string(),
+            Some(category) => self.look.category_title(category).to_string(),
             None => TITLE.to_string(),
         };
+    }
+
+    /// The breadcrumb as Vista/7 showed it: "Control Panel" and, in a category, its name.
+    pub fn breadcrumb(&self) -> String {
+        match self.page {
+            Some(category) => format!("Control Panel  >  {}", self.look.category_title(category)),
+            None if !self.query.is_empty() => format!("Control Panel  >  Search results for \"{}\"", self.query),
+            None => "Control Panel".to_string(),
+        }
     }
 
     // Geometry. All in the form's 1x pixels.
 
     fn header_h(&self) -> i32 {
+        // Only Vista/7 wear the breadcrumb-and-search band; XP's pane and the classic
+        // window carry their own furniture.
         match self.look {
-            Look::Xp | Look::Vista | Look::Seven => HEADER_H,
+            Look::Vista | Look::Seven => HEADER_H,
             _ => 0,
+        }
+    }
+
+    fn status_h(&self) -> i32 {
+        match self.look {
+            // 3.1 and Vista had no status bar here; 7 had the details pane.
+            Look::Win31 | Look::Vista => 0,
+            Look::Seven => 36,
+            _ => STATUS_H,
         }
     }
 
     fn content(&self) -> Rect {
         let (w, h) = self.size();
         let top = window::CLIENT_Y + self.header_h() + 6;
-        Rect::new(8, top, w - 16, h - top - STATUS_H - 12)
+        Rect::new(8, top, w - 16, h - top - self.status_h() - 12)
     }
 
     fn pane_w(&self) -> i32 {
-        if self.look == Look::Xp && self.view == View::Categories { XP_PANE_W } else { 0 }
+        match self.look {
+            Look::Xp => XP_PANE_W,
+            Look::Vista if self.view == View::Categories => VISTA_PANE_W,
+            Look::Win98 | Look::Win2000 => WEB_PANE_W,
+            _ => 0,
+        }
     }
 
     /// Where the items go: the content, less XP's blue pane and the scroll bar.
@@ -1120,7 +1221,8 @@ impl ControlPanelWindow {
         match self.view {
             // From the content (not `items_area`, whose scroll bar depends on the rows).
             View::Grid => ((self.content().w - self.pane_w()) / GRID_CELL.0).max(1) as usize,
-            View::Categories if self.page.is_none() => 2,
+            View::SmallIcons => ((self.content().w - self.pane_w()) / SMALL_CELL.0).max(1) as usize,
+            View::Categories if self.showing_categories() => 2,
             _ => 1,
         }
     }
@@ -1128,7 +1230,11 @@ impl ControlPanelWindow {
     fn row_h(&self) -> i32 {
         match self.view {
             View::Grid => GRID_CELL.1,
-            View::Categories if self.page.is_none() => CATEGORY_CELL_H,
+            View::SmallIcons => SMALL_CELL.1,
+            // Vista/7 home cells carry sub-links under the category name.
+            View::Categories if self.showing_categories() => {
+                if self.look.has_search() { CATEGORY_CELL_H + 14 } else { CATEGORY_CELL_H }
+            }
             _ => LIST_ROW,
         }
     }
@@ -1137,7 +1243,8 @@ impl ControlPanelWindow {
         let area = self.items_area();
         match self.view {
             View::Grid => GRID_CELL.0,
-            View::Categories if self.page.is_none() => area.w / 2,
+            View::SmallIcons => SMALL_CELL.0,
+            View::Categories if self.showing_categories() => area.w / 2,
             _ => area.w,
         }
     }
@@ -1182,17 +1289,46 @@ impl ControlPanelWindow {
     fn toggle_rect(&self) -> Option<Rect> {
         self.view_toggle_label()?;
         let (w, _) = self.size();
-        Some(Rect::new(w - 188, window::CLIENT_Y + 14, 176, 18))
+        Some(match self.look {
+            // XP's switch lives in the blue pane; Vista's in the tasks pane (or, in
+            // Classic View, the header band); 7's "View by" sits under the search box.
+            Look::Xp => Rect::new(20, self.content().y + 92, XP_PANE_W - 24, 30),
+            Look::Vista if self.view == View::Categories => {
+                Rect::new(20, self.content().y + 64, VISTA_PANE_W - 24, 18)
+            }
+            Look::Seven => Rect::new(w - 196, window::CLIENT_Y + 38, 184, 18),
+            _ => Rect::new(w - 188, window::CLIENT_Y + 14, 176, 18),
+        })
     }
 
     fn back_rect(&self) -> Option<Rect> {
+        // XP's Back button; Vista/7 go back by the breadcrumb instead.
+        if self.look != Look::Xp {
+            return None;
+        }
         self.page?;
-        Some(Rect::new(12, window::CLIENT_Y + 11, 72, 23))
+        Some(Rect::new(20, self.content().y + 130, 72, 23))
+    }
+
+    fn search_rect(&self) -> Option<Rect> {
+        if !self.look.has_search() {
+            return None;
+        }
+        let (w, _) = self.size();
+        Some(Rect::new(w - 196, window::CLIENT_Y + 8, 184, 22))
+    }
+
+    fn breadcrumb_rect(&self) -> Option<Rect> {
+        if !self.look.has_search() {
+            return None;
+        }
+        let (w, _) = self.size();
+        Some(Rect::new(12, window::CLIENT_Y + 10, w - 220, 20))
     }
 
     fn status_rect(&self) -> Rect {
         let (w, h) = self.size();
-        Rect::new(8, h - STATUS_H - 6, w - 16, STATUS_H)
+        Rect::new(8, h - self.status_h() - 6, w - 16, self.status_h())
     }
 
     // Selection and navigation.
@@ -1233,7 +1369,7 @@ impl ControlPanelWindow {
     /// Opens what is selected: a category turns the page here; an applet is the host's to open
     /// (`Effect::Activate(Part::Open)`).
     fn activate_selected(&mut self) -> Vec<Effect<Part>> {
-        if self.view == View::Categories && self.page.is_none() {
+        if self.showing_categories() {
             if let Some(&category) = categories(self.look).get(self.selected) {
                 self.page = Some(category);
                 self.selected = 0;
@@ -1251,9 +1387,14 @@ impl ControlPanelWindow {
 
     /// The status line: what the selected thing is and what opening it does.
     pub fn status_text(&self) -> String {
-        if self.view == View::Categories && self.page.is_none() {
+        if self.showing_categories() {
             return match categories(self.look).get(self.selected) {
-                Some(&category) => format!("{} — {} ({} applets)", category.title(), category.blurb(), in_category(self.look, category).len()),
+                Some(&category) => format!(
+                    "{} — {} ({} applets)",
+                    self.look.category_title(category),
+                    category.blurb(),
+                    in_category(self.look, category).len()
+                ),
                 None => String::new(),
             };
         }
@@ -1333,54 +1474,158 @@ impl ControlPanelWindow {
         }
         let (w, _) = self.size();
         let band = Rect::new(window::FRAME, window::CLIENT_Y, w - 2 * window::FRAME, HEADER_H);
-        let aero = matches!(self.look, Look::Vista | Look::Seven);
-        fb.fill(band, if aero { rgb(0xEAF2FB) } else { PAPER });
-        fb.hline(band.x, band.bottom() - 1, band.w, if aero { rgb(0xB8CCE4) } else { rgb(0xD4D0C8) });
-        let title_x = if self.back_rect().is_some() { 94 } else { 14 };
-        fonts.bold.draw(fb, title_x, band.y + 7, &self.title, rgb(0x1F3864));
-        let subtitle = match self.page {
-            Some(_) => format!("{} · Control Panel", self.look.title()),
-            None => format!("{} · {} applets", self.look.title(), catalog(self.look).len()),
+        // Vista's band is the deeper blue; 7's is paler, as their Explorer bands were.
+        let (top, bottom, edge) = if self.look == Look::Vista {
+            (rgb(0xDCE9F7), rgb(0xB9D2EE), rgb(0x8FB0D8))
+        } else {
+            (rgb(0xF2F7FC), rgb(0xDCE9F5), rgb(0xB8CCE4))
         };
-        fonts.regular.draw(fb, title_x, band.y + 24, &subtitle, rgb(0x595959));
-        if let Some(back) = self.back_rect() {
-            raised(fb, theme, back, self.pressed == Some(Part::Back));
-            let shift = i32::from(self.pressed == Some(Part::Back));
-            fonts.regular.draw(fb, back.x + 18 + shift, back.y + 5 + shift, "< Back", theme.colors.text);
+        for row in 0..band.h {
+            let t = row as u32 * 255 / band.h.max(1) as u32;
+            let mix = |a: u32, b: u32| {
+                let ch = |sh: u32| (((a >> sh) & 0xFF) * (255 - t) + ((b >> sh) & 0xFF) * t) / 255;
+                rgb((ch(16) << 16) | (ch(8) << 8) | ch(0))
+            };
+            fb.hline(band.x, band.y + row, band.w, mix(top, bottom));
         }
-        if let (Some(rect), Some(label)) = (self.toggle_rect(), self.view_toggle_label()) {
-            let hot = self.hover == Some(Part::ToggleView);
-            let shown = fonts.regular.elide(label, rect.w);
-            let x = rect.right() - fonts.regular.measure(&shown);
-            fonts.regular.draw(fb, x, rect.y + 2, &shown, rgb(0x0066CC));
-            if hot {
-                fb.hline(x, rect.y + 2 + fonts.regular.height, fonts.regular.measure(&shown), rgb(0x0066CC));
+        fb.hline(band.x, band.bottom() - 1, band.w, edge);
+        // The breadcrumb address bar.
+        if let Some(crumb) = self.breadcrumb_rect() {
+            fb.fill(crumb, PAPER);
+            fb.frame(crumb, rgb(0x8FB0D8), rgb(0x8FB0D8));
+            let text = fonts.regular.elide(&self.breadcrumb(), crumb.w - 14);
+            let hot = self.hover == Some(Part::Breadcrumb) && (self.page.is_some() || !self.query.is_empty());
+            fonts.regular.draw(fb, crumb.x + 7, crumb.y + 3, &text, if hot { rgb(0x0066CC) } else { rgb(0x1F3864) });
+        }
+        // The search box, with its magnifier.
+        if let Some(search) = self.search_rect() {
+            fb.fill(search, PAPER);
+            let edge = if self.focus == Part::Search { rgb(0x3399FF) } else { rgb(0x8FB0D8) };
+            fb.frame(search, edge, edge);
+            let shown = if self.query.is_empty() {
+                ("Search Control Panel".to_string(), rgb(0x808080))
+            } else {
+                (self.query.clone(), theme.colors.text)
+            };
+            let text = fonts.regular.elide(&shown.0, search.w - 30);
+            fonts.regular.draw(fb, search.x + 7, search.y + 4, &text, shown.1);
+            if self.focus == Part::Search {
+                let cx = search.x + 7 + fonts.regular.measure(&text) + 1;
+                fb.vline(cx, search.y + 4, 14, theme.colors.text);
+            }
+            draw_icon_small(fb, IconKind::Search, search.right() - 20, search.y + 3);
+        }
+        // Under the band's right side: 7's "View by", Vista's Classic View link.
+        if let (Some(rect), Some(label)) = (self.toggle_rect(), self.view_toggle_label())
+            && self.look.has_search()
+            && !(self.look == Look::Vista && self.view == View::Categories)
+        {
+            if self.look == Look::Seven {
+                fb.fill(rect, PAPER);
+                fb.frame(rect, rgb(0x8FB0D8), rgb(0x8FB0D8));
+                fonts.regular.draw(fb, rect.x + 7, rect.y + 2, label, rgb(0x1F3864));
+                fonts.regular.draw(fb, rect.right() - 14, rect.y + 2, "v", rgb(0x1F3864));
+            } else {
+                let hot = self.hover == Some(Part::ToggleView);
+                fonts.regular.draw(fb, rect.x, rect.y + 2, label, rgb(0x0066CC));
+                if hot {
+                    fb.hline(rect.x, rect.y + 2 + fonts.regular.height, fonts.regular.measure(label), rgb(0x0066CC));
+                }
             }
         }
+        let _ = theme;
     }
 
-    fn paint_xp_pane(&self, fb: &mut Framebuffer, fonts: &Fonts) {
-        if self.look != Look::Xp || self.view != View::Categories {
+    fn paint_pane(&self, fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts) {
+        let pane_w = self.pane_w();
+        if pane_w == 0 {
             return;
         }
         let content = self.content();
-        let pane = Rect::new(content.x, content.y, XP_PANE_W, content.h);
-        // XP's blue pane, darker at the top.
-        for row in 0..pane.h {
-            let t = row * 64 / pane.h.max(1);
-            fb.hline(pane.x, pane.y + row, pane.w, rgb((((0x3C + t / 2) << 16) | ((0x6E + t / 2) << 8) | (0xC8 + t / 4)) as u32));
-        }
-        let mut y = pane.y + 14;
-        for line in ["Control Panel", "Pick a category,", "then an applet.", "", "One click opens it."] {
-            fonts.bold.draw(fb, pane.x + 14, y, line, PAPER);
-            y += 16;
-        }
-        if let Some(category) = self.page {
-            y += 8;
-            for line in wrap(fonts.bold, category.title(), XP_PANE_W - 28, 3) {
-                fonts.bold.draw(fb, pane.x + 14, y, &line, rgb(0xFFE8A0));
-                y += 16;
+        let pane = Rect::new(content.x, content.y, pane_w, content.h);
+        match self.look {
+            Look::Xp => {
+                // XP's blue pane, darker at the top, in both views as XP wore it.
+                for row in 0..pane.h {
+                    let t = row * 64 / pane.h.max(1);
+                    fb.hline(pane.x, pane.y + row, pane.w, rgb((((0x3C + t / 2) << 16) | ((0x6E + t / 2) << 8) | (0xC8 + t / 4)) as u32));
+                }
+                let mut y = pane.y + 14;
+                for line in ["Control Panel", "Pick a category,", "then an applet.", "", "One click opens it."] {
+                    fonts.bold.draw(fb, pane.x + 14, y, line, PAPER);
+                    y += 16;
+                }
+                if let (Some(rect), Some(label)) = (self.toggle_rect(), self.view_toggle_label()) {
+                    for (i, line) in wrap(fonts.regular, label, rect.w, 2).iter().enumerate() {
+                        fonts.regular.draw(fb, rect.x, rect.y + i as i32 * 15, line, rgb(0xDCEBFC));
+                        if self.hover == Some(Part::ToggleView) {
+                            fb.hline(rect.x, rect.y + i as i32 * 15 + fonts.regular.height, fonts.regular.measure(line), rgb(0xDCEBFC));
+                        }
+                    }
+                }
+                if let Some(back) = self.back_rect() {
+                    raised(fb, theme, back, self.pressed == Some(Part::Back));
+                    let shift = i32::from(self.pressed == Some(Part::Back));
+                    fonts.regular.draw(fb, back.x + 14 + shift, back.y + 5 + shift, "< Back", theme.colors.text);
+                }
+                if let Some(category) = self.page {
+                    let mut y = pane.y + 170;
+                    for line in wrap(fonts.bold, category.title(), XP_PANE_W - 28, 3) {
+                        fonts.bold.draw(fb, pane.x + 14, y, &line, rgb(0xFFE8A0));
+                        y += 16;
+                    }
+                }
             }
+            Look::Vista => {
+                // Vista's tasks pane: pale blue, the Home/Classic switch as links.
+                fb.fill(pane, rgb(0xE3EDF9));
+                fb.vline(pane.right() - 1, pane.y, pane.h, rgb(0xB8CCE4));
+                fonts.bold.draw(fb, pane.x + 12, pane.y + 12, "Control Panel", rgb(0x1F3864));
+                fonts.bold.draw(fb, pane.x + 12, pane.y + 28, "Home", rgb(0x1F3864));
+                if let (Some(rect), Some(label)) = (self.toggle_rect(), self.view_toggle_label()) {
+                    fonts.regular.draw(fb, rect.x, rect.y, label, rgb(0x0066CC));
+                    if self.hover == Some(Part::ToggleView) {
+                        fb.hline(rect.x, rect.y + fonts.regular.height, fonts.regular.measure(label), rgb(0x0066CC));
+                    }
+                }
+                let mut y = pane.y + 104;
+                for line in wrap(fonts.regular, "One click opens an applet. Search above finds any of them.", pane.w - 24, 4) {
+                    fonts.regular.draw(fb, pane.x + 12, y, &line, rgb(0x404040));
+                    y += 15;
+                }
+            }
+            Look::Win98 | Look::Win2000 => {
+                // The web-view pane: gradient, big title, the selected applet described.
+                for row in 0..pane.h {
+                    let t = row as u32 * 255 / pane.h.max(1) as u32;
+                    let mix = |a: u32, b: u32| {
+                        let ch = |sh: u32| (((a >> sh) & 0xFF) * (255 - t) + ((b >> sh) & 0xFF) * t) / 255;
+                        rgb((ch(16) << 16) | (ch(8) << 8) | ch(0))
+                    };
+                    fb.hline(pane.x, pane.y + row, pane.w, mix(rgb(0xFFFFFF), rgb(0xBFD8D8)));
+                }
+                fb.vline(pane.right() - 1, pane.y, pane.h, rgb(0x7FA8A8));
+                draw_icon(fb, IconKind::Sliders, pane.x + 12, pane.y + 12);
+                let mut y = pane.y + 52;
+                for line in wrap(fonts.bold, "Control Panel", pane.w - 24, 2) {
+                    fonts.bold.draw(fb, pane.x + 12, y, &line, rgb(0x004040));
+                    y += 16;
+                }
+                fb.hline(pane.x + 12, y + 2, pane.w - 24, rgb(0x7FA8A8));
+                y += 12;
+                if let Some(applet) = self.selected_applet() {
+                    for line in wrap(fonts.bold, applet.name, pane.w - 24, 2) {
+                        fonts.bold.draw(fb, pane.x + 12, y, &line, rgb(0x004040));
+                        y += 15;
+                    }
+                    for line in wrap(fonts.regular, applet.about, pane.w - 24, 5) {
+                        fonts.regular.draw(fb, pane.x + 12, y, &line, rgb(0x202020));
+                        y += 14;
+                    }
+                }
+                let _ = theme;
+            }
+            _ => {}
         }
     }
 
@@ -1393,7 +1638,7 @@ impl ControlPanelWindow {
         let selected = i == self.selected;
         let modern = self.look.single_click();
         let name = self.item_name(i);
-        let applet = if self.view == View::Categories && self.page.is_none() { None } else { self.applets().get(i).copied() };
+        let applet = if self.showing_categories() { None } else { self.applets().get(i).copied() };
         let unavailable = applet.is_some_and(|a| !a.action.available());
         let name_color = if unavailable {
             rgb(0x808080)
@@ -1427,18 +1672,37 @@ impl ControlPanelWindow {
                     dotted(fb, Rect::new(rect.x + 4, rect.y + 40, rect.w - 8, (y - rect.y - 38).max(16)), theme.colors.text);
                 }
             }
-            View::Categories if self.page.is_none() => {
+            View::Categories if self.showing_categories() => {
                 let category = categories(self.look)[i];
-                draw_icon(fb, category_icon(category), rect.x + 12, rect.y + (rect.h - 32) / 2);
-                let title = fonts.bold.elide(category.title(), rect.w - 58);
-                fonts.bold.draw(fb, rect.x + 54, rect.y + 14, &title, name_color);
+                draw_icon(fb, category_icon(category), rect.x + 12, rect.y + 10);
+                let title = fonts.bold.elide(self.look.category_title(category), rect.w - 58);
+                fonts.bold.draw(fb, rect.x + 54, rect.y + 10, &title, name_color);
                 if self.hover == Some(Part::Item(i)) {
-                    fb.hline(rect.x + 54, rect.y + 14 + fonts.bold.height, fonts.bold.measure(&title), name_color);
+                    fb.hline(rect.x + 54, rect.y + 10 + fonts.bold.height, fonts.bold.measure(&title), name_color);
                 }
-                let blurb = fonts.regular.elide(category.blurb(), rect.w - 58);
-                fonts.regular.draw(fb, rect.x + 54, rect.y + 32, &blurb, rgb(0x595959));
+                if self.look.has_search() {
+                    // Vista/7 listed a few of the category's applets under its name.
+                    let names: Vec<&str> = in_category(self.look, category).iter().take(3).map(|a| a.name).collect();
+                    let mut y = rect.y + 28;
+                    for line in wrap(fonts.regular, &names.join("  ·  "), rect.w - 58, 2) {
+                        fonts.regular.draw(fb, rect.x + 54, y, &line, rgb(0x0066CC));
+                        y += 14;
+                    }
+                } else {
+                    let blurb = fonts.regular.elide(category.blurb(), rect.w - 58);
+                    fonts.regular.draw(fb, rect.x + 54, rect.y + 28, &blurb, rgb(0x595959));
+                }
                 if selected && self.keys && self.focus == Part::Item(i) {
                     dotted(fb, rect.inset(3, 3, 3, 3), theme.colors.text);
+                }
+            }
+            View::SmallIcons => {
+                let icon = applet.map_or(IconKind::Sliders, |a| a.icon);
+                draw_icon_small(fb, icon, rect.x + 6, rect.y + 4);
+                let shown = fonts.regular.elide(name, rect.w - 30);
+                fonts.regular.draw(fb, rect.x + 26, rect.y + 5, &shown, name_color);
+                if selected && self.keys && self.focus == Part::Item(i) {
+                    dotted(fb, rect.inset(2, 2, 2, 2), theme.colors.text);
                 }
             }
             _ => {
@@ -1480,7 +1744,15 @@ impl ControlPanelWindow {
     }
 }
 
-/// A category's picture on XP's home page.
+/// `kind`'s picture at 16x16 (7's small icons, the search magnifier).
+fn draw_icon_small(fb: &mut Framebuffer, kind: IconKind, x: i32, y: i32) {
+    let mut big = Framebuffer::new(32, 32, PAPER);
+    draw_icon(&mut big, kind, 0, 0);
+    let icon = Icon { width: 32, height: 32, pixels: big.pixels }.downscaled(16);
+    fb.draw_icon(&icon, x, y);
+}
+
+/// A category's picture on a home page.
 fn category_icon(category: Category) -> IconKind {
     match category {
         Category::Security => IconKind::Shield,
@@ -1531,22 +1803,40 @@ impl Form for ControlPanelWindow {
         window::paint_frame(fb, theme, fonts, &frame);
         let content = self.content();
         fb.fill(content, PAPER);
-        if !self.look.single_click() {
+        if self.look == Look::Win31 {
+            // 3.1's double-ruled group frame inside the window, no status bar.
+            fb.frame(content.inset(-3, -3, -3, -3), theme.colors.shadow, theme.colors.shadow);
+            fb.frame(content.inset(-1, -1, -1, -1), theme.colors.shadow, theme.colors.shadow);
+        } else if !self.look.single_click() {
             sunken(fb, theme, content.inset(-2, -2, -2, -2));
         } else {
             fb.frame(content.inset(-1, -1, -1, -1), rgb(0xB8CCE4), rgb(0xB8CCE4));
         }
-        self.paint_xp_pane(fb, fonts);
+        self.paint_pane(fb, theme, fonts);
         for i in 0..self.item_count() {
             self.paint_item(fb, theme, fonts, i);
         }
         self.paint_scroll(fb, theme);
         self.paint_header(fb, theme, fonts);
-        let status = self.status_rect();
-        fb.fill(status, theme.colors.face);
-        sunken(fb, theme, status);
-        let text = fonts.regular.elide(&self.status_text(), status.w - 12);
-        fonts.regular.draw(fb, status.x + 6, status.y + 4, &text, theme.colors.text);
+        if self.status_h() > 0 {
+            let status = self.status_rect();
+            if self.look == Look::Seven {
+                // 7's details pane: pale blue, the selected applet and what it does.
+                fb.fill(status, rgb(0xEAF2FB));
+                fb.frame(status, rgb(0xB8CCE4), rgb(0xB8CCE4));
+                if let Some(applet) = self.selected_applet() {
+                    draw_icon_small(fb, applet.icon, status.x + 8, status.y + 10);
+                }
+                let text = fonts.regular.elide(&self.status_text(), status.w - 40);
+                fonts.regular.draw(fb, status.x + 32, status.y + 11, &text, rgb(0x1F3864));
+            } else {
+                fb.fill(status, theme.colors.face);
+                sunken(fb, theme, status);
+                let count = format!("{} object(s)   ", self.item_count());
+                let text = fonts.regular.elide(&format!("{count}{}", self.status_text()), status.w - 12);
+                fonts.regular.draw(fb, status.x + 6, status.y + 4, &text, theme.colors.text);
+            }
+        }
     }
 
     fn hit(&self, x: i32, y: i32) -> Option<Part> {
@@ -1564,6 +1854,12 @@ impl Form for ControlPanelWindow {
         }
         if self.back_rect().is_some_and(|r| r.contains(x, y)) {
             return Some(Part::Back);
+        }
+        if self.search_rect().is_some_and(|r| r.contains(x, y)) {
+            return Some(Part::Search);
+        }
+        if self.breadcrumb_rect().is_some_and(|r| r.contains(x, y)) {
+            return Some(Part::Breadcrumb);
         }
         if let Some(track) = self.scroll_rect()
             && track.contains(x, y)
@@ -1600,6 +1896,8 @@ impl Form for ControlPanelWindow {
             Part::Close => Some(window::title_button_rect(w, TitleButton::Close)),
             Part::ToggleView => self.toggle_rect(),
             Part::Back => self.back_rect(),
+            Part::Breadcrumb => self.breadcrumb_rect(),
+            Part::Search => self.search_rect(),
             Part::Item(i) => (i < self.item_count()).then(|| self.item_rect(i)),
             Part::Open => None,
             Part::ScrollUp => self.scroll_rect().map(|t| Rect::new(t.x, t.y, SCROLL_W, SCROLL_W)),
@@ -1626,6 +1924,9 @@ impl Form for ControlPanelWindow {
 
     fn tab_stops(&self) -> Vec<Part> {
         let mut stops = vec![Part::Item(self.selected)];
+        if self.search_rect().is_some() {
+            stops.push(Part::Search);
+        }
         if self.back_rect().is_some() {
             stops.push(Part::Back);
         }
@@ -1649,7 +1950,7 @@ impl Form for ControlPanelWindow {
 
     fn enter(&self) -> Part {
         match self.focus {
-            Part::ToggleView | Part::Back => self.focus,
+            Part::ToggleView | Part::Back | Part::Breadcrumb => self.focus,
             _ => Part::Open,
         }
     }
@@ -1659,6 +1960,28 @@ impl Form for ControlPanelWindow {
     }
 
     fn key(&mut self, key: Key, _mods: Mods) -> Option<Vec<Effect<Part>>> {
+        if self.focus == Part::Search {
+            match key {
+                Key::Other(0x08) => {
+                    self.query.pop();
+                    self.selected = 0;
+                    self.scroll = 0;
+                    return Some(Vec::new());
+                }
+                Key::Escape => {
+                    self.query.clear();
+                    self.selected = 0;
+                    self.scroll = 0;
+                    self.focus = Part::Item(0);
+                    return Some(Vec::new());
+                }
+                Key::Down => {
+                    self.focus = Part::Item(self.selected);
+                    return Some(Vec::new());
+                }
+                _ => {}
+            }
+        }
         let page = self.visible_rows() as i32;
         match key {
             Key::Left => self.move_by(-1, 0),
@@ -1673,8 +1996,14 @@ impl Form for ControlPanelWindow {
                 return Some(match self.focus {
                     Part::ToggleView => vec![Effect::Activate(Part::ToggleView)],
                     Part::Back => vec![Effect::Activate(Part::Back)],
+                    Part::Breadcrumb => vec![Effect::Activate(Part::Breadcrumb)],
                     _ => self.activate_selected(),
                 });
+            }
+            Key::Escape if !self.query.is_empty() => {
+                self.query.clear();
+                self.selected = 0;
+                self.scroll = 0;
             }
             Key::Escape if self.page.is_some() => self.go_back(),
             Key::Other(0x08) if self.page.is_some() => self.go_back(),
@@ -1684,6 +2013,14 @@ impl Form for ControlPanelWindow {
     }
 
     fn typed(&mut self, ch: char) -> Vec<Effect<Part>> {
+        if self.focus == Part::Search && self.look.has_search() {
+            if !ch.is_control() && self.query.chars().count() < 48 {
+                self.query.push(ch);
+                self.selected = 0;
+                self.scroll = 0;
+            }
+            return Vec::new();
+        }
         // Type-ahead, as Explorer's list views: the next item starting with the letter.
         let count = self.item_count();
         for step in 1..=count {
@@ -1706,12 +2043,16 @@ impl Form for ControlPanelWindow {
 
     fn press(&mut self, part: Option<Part>, _x: i32, y: i32) -> Press<Part> {
         match part {
-            Some(Part::Minimize | Part::Close | Part::ToggleView | Part::Back) => Press::Hold(part.unwrap()),
+            Some(Part::Minimize | Part::Close | Part::ToggleView | Part::Back | Part::Breadcrumb) => Press::Hold(part.unwrap()),
             Some(Part::Icon) => Press::Act(Part::Icon),
+            Some(Part::Search) => {
+                self.focus = Part::Search;
+                Press::Done
+            }
             Some(Part::Item(i)) => {
                 self.select(i);
                 if self.look.single_click() {
-                    if self.view == View::Categories && self.page.is_none() {
+                    if self.showing_categories() {
                         self.activate_selected();
                         Press::Done
                     } else {
@@ -1785,7 +2126,7 @@ impl Form for ControlPanelWindow {
 
     fn pointer(&self, x: i32, y: i32) -> Pointer {
         match self.hit(x, y) {
-            Some(Part::ToggleView | Part::Back) => Pointer::Hand,
+            Some(Part::ToggleView | Part::Back | Part::Breadcrumb) => Pointer::Hand,
             Some(Part::Item(_)) if self.look.single_click() => Pointer::Hand,
             _ => Pointer::Arrow,
         }
@@ -1981,20 +2322,114 @@ mod tests {
     }
 
     #[test]
-    fn vista_and_seven_list_then_grid() {
+    fn vista_and_seven_open_on_the_category_home() {
         for look in [Look::Vista, Look::Seven] {
             let mut window = ControlPanelWindow::new(look);
-            assert_eq!(window.view(), View::List);
-            assert_eq!(window.columns(), 1);
-            window.key(Key::Down, Mods::default());
-            assert_eq!(window.selected(), 1);
-            window.toggle_view();
-            assert_eq!(window.view(), View::Grid);
-            assert!(window.columns() > 1);
-            // Single click opens, as a link.
+            assert_eq!(window.view(), View::Categories, "{}", look.title());
+            assert!(window.showing_categories());
+            assert_eq!(window.item_count(), categories(look).len());
+            assert!(window.selected_applet().is_none());
+            assert_eq!(window.breadcrumb(), "Control Panel");
+            // A category turns the page; the breadcrumb names the way back.
+            window.key(Key::Enter, Mods::default());
+            assert!(window.page().is_some());
+            assert!(window.breadcrumb().starts_with("Control Panel  >  "));
+            assert!(window.selected_applet().is_some());
+            window.go_home();
+            assert!(window.showing_categories());
+            // Single click on an applet opens it, as a link.
+            window.key(Key::Enter, Mods::default());
             let rect = window.item_rect(window.selected());
             assert_eq!(window.press(Some(Part::Item(window.selected())), rect.x + 4, rect.y + 4), Press::Act(Part::Open));
         }
+    }
+
+    #[test]
+    fn vista_classic_view_and_seven_view_by_cycle() {
+        let mut vista = ControlPanelWindow::new(Look::Vista);
+        assert_eq!(vista.view_toggle_label(), Some("Classic View"));
+        vista.toggle_view();
+        assert_eq!(vista.view(), View::Grid);
+        assert_eq!(vista.item_count(), catalog(Look::Vista).len());
+        assert_eq!(vista.view_toggle_label(), Some("Control Panel Home"));
+        vista.toggle_view();
+        assert_eq!(vista.view(), View::Categories);
+
+        let mut seven = ControlPanelWindow::new(Look::Seven);
+        assert_eq!(seven.view_toggle_label(), Some("View by: Category"));
+        seven.toggle_view();
+        assert_eq!((seven.view(), seven.view_toggle_label()), (View::Grid, Some("View by: Large icons")));
+        assert!(seven.columns() > 1);
+        seven.toggle_view();
+        assert_eq!((seven.view(), seven.view_toggle_label()), (View::SmallIcons, Some("View by: Small icons")));
+        assert!(seven.columns() > 1 && seven.row_h() < LIST_ROW);
+        seven.toggle_view();
+        assert_eq!(seven.view(), View::Categories);
+    }
+
+    #[test]
+    fn vista_and_seven_search_filters_the_catalogue() {
+        for look in [Look::Vista, Look::Seven] {
+            let mut window = ControlPanelWindow::new(look);
+            assert!(window.search_rect().is_some() && window.breadcrumb_rect().is_some());
+            window.press(Some(Part::Search), 0, 0);
+            for ch in "mouse".chars() {
+                window.typed(ch);
+            }
+            assert_eq!(window.query(), "mouse");
+            assert!(!window.showing_categories());
+            assert!(window.item_count() >= 1);
+            assert_eq!(window.selected_applet().unwrap().id, "mouse");
+            assert!(window.breadcrumb().contains("Search results"));
+            // Backspace edits; Escape clears back to the home page.
+            window.key(Key::Other(0x08), Mods::default());
+            assert_eq!(window.query(), "mous");
+            window.key(Key::Escape, Mods::default());
+            assert_eq!(window.query(), "");
+            assert!(window.showing_categories());
+        }
+        // The earlier eras have no search box to focus.
+        for look in [Look::Win31, Look::Win95, Look::Win98, Look::Win2000, Look::Xp] {
+            let window = ControlPanelWindow::new(look);
+            assert!(window.search_rect().is_none(), "{}", look.title());
+        }
+    }
+
+    #[test]
+    fn category_names_are_each_eras_own() {
+        assert_eq!(Look::Xp.category_title(Category::Appearance), "Appearance and Themes");
+        assert_eq!(Look::Vista.category_title(Category::Appearance), "Appearance and Personalization");
+        assert_eq!(Look::Seven.category_title(Category::Appearance), "Appearance and Personalization");
+        assert_eq!(Look::Vista.category_title(Category::Security), "Security");
+        assert_eq!(Look::Seven.category_title(Category::Security), "System and Security");
+        assert_eq!(Look::Vista.category_title(Category::UserAccounts), "User Accounts");
+        assert_eq!(Look::Seven.category_title(Category::UserAccounts), "User Accounts and Family Safety");
+        assert_eq!(Look::Seven.category_title(Category::Accessibility), "Ease of Access");
+        // Vista and 7 do not read as the same panel.
+        let vista: Vec<&str> = Category::ALL.iter().map(|&c| Look::Vista.category_title(c)).collect();
+        let seven: Vec<&str> = Category::ALL.iter().map(|&c| Look::Seven.category_title(c)).collect();
+        assert_ne!(vista, seven);
+    }
+
+    #[test]
+    fn era_furniture_differs() {
+        // Panes: XP blue in both views, Vista tasks on Home only, web view on 98/2000.
+        let xp = ControlPanelWindow::new(Look::Xp);
+        assert_eq!(xp.pane_w(), XP_PANE_W);
+        let mut xp_classic = ControlPanelWindow::new(Look::Xp);
+        xp_classic.toggle_view();
+        assert_eq!(xp_classic.pane_w(), XP_PANE_W);
+        assert_eq!(ControlPanelWindow::new(Look::Vista).pane_w(), VISTA_PANE_W);
+        assert_eq!(ControlPanelWindow::new(Look::Seven).pane_w(), 0);
+        assert_eq!(ControlPanelWindow::new(Look::Win98).pane_w(), WEB_PANE_W);
+        assert_eq!(ControlPanelWindow::new(Look::Win2000).pane_w(), WEB_PANE_W);
+        assert_eq!(ControlPanelWindow::new(Look::Win95).pane_w(), 0);
+        assert_eq!(ControlPanelWindow::new(Look::Win31).pane_w(), 0);
+        // Status: none on 3.1/Vista, details pane on 7, classic bar elsewhere.
+        assert_eq!(ControlPanelWindow::new(Look::Win31).status_h(), 0);
+        assert_eq!(ControlPanelWindow::new(Look::Vista).status_h(), 0);
+        assert!(ControlPanelWindow::new(Look::Seven).status_h() > STATUS_H);
+        assert_eq!(ControlPanelWindow::new(Look::Win95).status_h(), STATUS_H);
     }
 
     #[test]
@@ -2010,6 +2445,7 @@ mod tests {
     #[test]
     fn scrolling_keeps_the_selection_visible() {
         let mut window = ControlPanelWindow::new(Look::Seven);
+        window.toggle_view(); // Large icons: the whole catalogue, more than fits
         window.key(Key::End, Mods::default());
         let rect = window.item_rect(window.selected());
         let content = window.content();

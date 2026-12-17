@@ -90,6 +90,27 @@ Fonts (read-only first), Add/Remove under XP/7 over `appwiz`. User Accounts,
 Printers and friends stay as links to the host, like BitLocker and
 elevation already are: passwords never pass through this program.
 
+**Lot 9 (2026-12-17)** gives the Panel each era's own face, after
+Athrio judged the Vista and 7 renders too alike: 3.1's Program
+Manager-style double-ruled icon window (no status bar), 95's plain
+Explorer grid, 98/2000 with the web-view pane describing the
+selected applet, XP's categories over the blue pane in both views
+with the Classic/Category switch in the pane, Vista's Control
+Panel Home (tasks pane, Classic View link, search box, breadcrumb
+address bar, deeper blue band, no status bar) and 7's home
+(search, breadcrumb, "View by: Category / Large icons / Small
+icons", details pane). Vista and 7 open on the category home —
+not the all-items list — name their categories as they named them
+("Appearance and Personalization", 7's "System and Security" and
+"User Accounts and Family Safety" against Vista's "Security" and
+"User Accounts"), list a few sub-links under each category, and
+the search box filters the whole catalogue live; the breadcrumb
+walks back home. The applet screens keep their era dress and
+titles under the era frame (Luna/Aero composed by the host).
+Renders for judging: `core/examples/control_panel_png.rs`.
+Still not a running-Windows proof: composition, search focus and
+the View-by cycle are core-tested only.
+
 ## Internet Explorer
 
 WebView2 (the host's real engine) inside our own frame: IE 4.01 in

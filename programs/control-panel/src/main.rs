@@ -59,8 +59,9 @@ impl Hosted for Panel {
             Part::Icon => menu::track_window::<Panel>(Part::Icon, |form| form.look().era(), false, false),
             Part::ToggleView => kit::update::<Panel>(|panel| panel.form.toggle_view()),
             Part::Back => kit::update::<Panel>(|panel| panel.form.go_back()),
+            Part::Breadcrumb => kit::update::<Panel>(|panel| panel.form.go_home()),
             Part::Open => open_selected(),
-            Part::Maximize | Part::Item(_) | Part::ScrollUp | Part::ScrollDown | Part::ScrollTrack | Part::ScrollThumb => {}
+            Part::Maximize | Part::Search | Part::Item(_) | Part::ScrollUp | Part::ScrollDown | Part::ScrollTrack | Part::ScrollThumb => {}
         }
     }
     /// The bar changed its look or size: the Panel becomes that look's Control Panel.
