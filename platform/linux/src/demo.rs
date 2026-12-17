@@ -5,11 +5,17 @@
 //! from the window manager (`x11`'s EWMH reading), and the clock is the
 //! system's, ticking once a minute.
 
+#[cfg(feature = "generic")]
 use bevel_core::icons;
 use bevel_core::paint::{Bar, Pinned, Task, TaskState};
+#[cfg(feature = "generic")]
 use bevel_core::status::{self, Network, Power};
+#[cfg(feature = "generic")]
 use bevel_core::style_pictures as sp;
-use bevel_core::theme::{BarStyle, Era};
+use bevel_core::theme::BarStyle;
+#[cfg(feature = "generic")]
+use bevel_core::theme::Era;
+#[cfg(feature = "generic")]
 use bevel_core::window_icons::ClassicWindow;
 
 use crate::Look;
@@ -80,8 +86,6 @@ pub fn clock_and_date() -> (String, String) {
 /// offscreen pictures fill them with the demo ones below.
 fn base_bar(look: Look) -> Bar {
     let (clock, date) = clock_and_date();
-    let net = Network { connected: true, cable: false, name: "Wi-Fi".into(), ..Network::default() };
-    let power = Power { battery: true, on_ac: Some(false), percent: Some(87), ..Power::default() };
     let mut bar = Bar { clock, clock_widest: "12:00 AM".into(), date, ..Bar::default() };
     if look.frutivia {
         // The flavor's own demo tray, drawn by code (src/frutivia.rs);
@@ -90,36 +94,41 @@ fn base_bar(look: Look) -> Bar {
         bar.tray_all_shown = true;
         return bar;
     }
-    match look.style {
-        BarStyle::Classic => {
-            bar.tray = vec![
-                Some(status::network_icon(look.era, &net)),
-                Some(status::power_icon(look.era, &power)),
-                Some(icons::speaker(false)),
-            ];
-        }
-        BarStyle::Xp => {
-            bar.tray = vec![
-                Some(sp::xp_network(&net)),
-                Some(status::power_icon(Era::Win2000, &power)),
-                Some(sp::xp_speaker(false)),
-            ];
-            bar.xp_arrow = Some(false);
-        }
-        BarStyle::Vista | BarStyle::Seven => {
-            bar.tray = vec![
-                Some(sp::seven_network(&net, 16)),
-                Some(sp::seven_power(&power, 16)),
-                Some(sp::seven_speaker(0.5, false, 16)),
-            ];
-            if look.style == BarStyle::Seven {
-                bar.tray_all_shown = true;
-            } else {
-                // Vista set the system's icons apart from the programs' by a gap.
-                bar.system_icons = 3;
+    #[cfg(feature = "generic")]
+    {
+        let net = Network { connected: true, cable: false, name: "Wi-Fi".into(), ..Network::default() };
+        let power = Power { battery: true, on_ac: Some(false), percent: Some(87), ..Power::default() };
+        match look.style {
+            BarStyle::Classic => {
+                bar.tray = vec![
+                    Some(status::network_icon(look.era, &net)),
+                    Some(status::power_icon(look.era, &power)),
+                    Some(icons::speaker(false)),
+                ];
             }
+            BarStyle::Xp => {
+                bar.tray = vec![
+                    Some(sp::xp_network(&net)),
+                    Some(status::power_icon(Era::Win2000, &power)),
+                    Some(sp::xp_speaker(false)),
+                ];
+                bar.xp_arrow = Some(false);
+            }
+            BarStyle::Vista | BarStyle::Seven => {
+                bar.tray = vec![
+                    Some(sp::seven_network(&net, 16)),
+                    Some(sp::seven_power(&power, 16)),
+                    Some(sp::seven_speaker(0.5, false, 16)),
+                ];
+                if look.style == BarStyle::Seven {
+                    bar.tray_all_shown = true;
+                } else {
+                    // Vista set the system's icons apart from the programs' by a gap.
+                    bar.system_icons = 3;
+                }
+            }
+            BarStyle::Win31 => unreachable!("Windows 3.1 has no taskbar; it is not in LOOKS"),
         }
-        BarStyle::Win31 => unreachable!("Windows 3.1 has no taskbar; it is not in LOOKS"),
     }
     bar
 }
@@ -147,6 +156,7 @@ pub fn bar(look: Look) -> Bar {
         ];
         return bar;
     }
+    #[cfg(feature = "generic")]
     match look.style {
         BarStyle::Classic => {
             bar.tasks = vec![

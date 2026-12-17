@@ -16,7 +16,7 @@
 //! tables are the Reference PCs' own (`tables.rs`); the pictures are Windows' and kept in bevel-art
 //! (`art/src/file_icons.rs`); this module chooses and draws them.
 
-use bevel_art::{Depth as ArtDepth, Place};
+use crate::art::{Depth as ArtDepth, Place};
 
 use crate::art::{self, Look};
 use crate::colors16::Depth;

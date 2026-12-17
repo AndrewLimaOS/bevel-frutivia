@@ -247,6 +247,13 @@ const fn pic_name(role: Role, aero: bool) -> &'static str {
 
 /// The role's picture in `set`. Windows 95 had no hand: it showed its arrow there (each look stays
 /// pure: never another Windows' hand).
+/// The packed hot spot of `role`'s picture; 0 when there is no art in this
+/// build (without `generic-art` no pointer is ever drawn, lot 8).
+const fn hot(role: Role, aero: bool, look: Look) -> u32 {
+    let colors = art::colors(hot_name(role, aero), look);
+    if colors.is_empty() { 0 } else { colors[0] }
+}
+
 const fn source(set: Set, role: Role) -> Source {
     let role = if matches!(set, Set::Win95) && matches!(role, Role::Hand) { Role::Arrow } else { role };
     // Windows 3.1 had none of these four: its arrow.
@@ -264,11 +271,11 @@ const fn source(set: Set, role: Role) -> Source {
         };
         return Source::Rgba {
             pic: art::pic(pic_name(role, true), look),
-            hot: art::colors(hot_name(role, true), look)[0],
+            hot: hot(role, true, look),
             steps,
         };
     }
-    Source::Rows { rows: art::rows(pic_name(role, false), look), hot: art::colors(hot_name(role, false), look)[0] }
+    Source::Rows { rows: art::rows(pic_name(role, false), look), hot: hot(role, false, look) }
 }
 
 /// Every set's every role, looked up while the core is built.

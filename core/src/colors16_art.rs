@@ -29,7 +29,7 @@ pub(crate) struct Drawing {
 impl Drawing {
     /// The drawing `what` of `look` (Windows' own, in 16 colors), from bevel-art.
     const fn art(what: &str, look: Look) -> Drawing {
-        let r = crate::art::rows_at(what, look, bevel_art::Depth::Sixteen);
+        let r = crate::art::rows_at(what, look, crate::art::Depth::Sixteen);
         Drawing { w: r.w, h: r.h, rows: r.rows }
     }
 

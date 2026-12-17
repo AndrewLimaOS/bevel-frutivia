@@ -360,7 +360,7 @@ const BANNER_2000_SIZE: (i32, i32) = (411, 77);
 /// The same banner as Windows 2000 drew it on a 16-color screen (its own 16-color drawing, cut from
 /// the Reference PC in 16 colors, `vm/win2000-16color-shutdown`).
 const BANNER_2000_16: &[u8] =
-    crate::art::bytes_at("dialog/shut-down-banner", crate::art::Look::Win2000, bevel_art::Depth::Sixteen);
+    crate::art::bytes_at("dialog/shut-down-banner", crate::art::Look::Win2000, crate::art::Depth::Sixteen);
 
 pub(crate) fn art(fb: &mut Framebuffer, rows: &[&str], x: i32, y: i32, color: impl Fn(u8) -> Option<u32>) {
     for (dy, row) in rows.iter().enumerate() {

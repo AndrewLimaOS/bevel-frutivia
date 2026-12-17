@@ -471,3 +471,34 @@ hosts this lot; nothing ran on real Windows -- the three hosts,
 their persistence files (spider.txt/chess.txt/purble.txt) and the
 chess engine's Hard thinking time are proof pending there, as
 for every host. Still no release/tag/Archive until complete.
+
+Lot 8 (2026-12-16): Frutivia-only build without generic art. The
+core's bevel-art dependency is now optional behind the `generic-art`
+feature (default on, so every generic flavor and program builds as
+before); with it off, bevel-art is not linked and every art lookup in
+the core comes back empty by construction (`core/src/art.rs` keeps the
+same types and lookup surface). bevel-linux gains the matching pair:
+default `generic`, and `--no-default-features --features
+frutivia-only`, which compiles the generic looks, menus and art-pack
+install out; the two features refuse to stand together. The Frutivia
+flavor also stopped drawing with the core's stored letters (made from
+Windows fonts, kept in bevel-art): its letters are its own now,
+rasterized from Noto Sans under the SIL OFL
+(`platform/linux/src/frutivia_letters/`, generator in
+`platform/linux/tools/`), in both builds, so the flavor looks the
+same in each. The person's own name in the menu (lot 6) is preserved.
+
+Measured 2026-12-16, release stripped on the same machine: the
+generic binary that stood in the Frutivia tree was 22,059,696 bytes
+with the generic art embedded; the Frutivia-only binary is 1,368,936
+bytes, with no bevel95.dat and no generic asset names in its strings
+(`strings` checked) and no symbols after strip. Headless PNG proof:
+bar, two-column menu (user's name, Portuguese) and cascade render as
+before, with the flavor's own letters. The Frutivia tree now builds
+and ships this binary (`scripts/build-bevel-frutivia.sh`, NOTICE and
+windows-compat updated); no ISO was generated or published.
+
+Still pending, unchanged: the Legacy 32-bit i386 build of the
+Frutivia-only flavor (no i686 target here), a Selawik/system-font
+text path, and proof on real Windows for every host. Still no
+release/tag/Archive until complete.

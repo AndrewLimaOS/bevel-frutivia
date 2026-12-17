@@ -13,12 +13,18 @@ fn main() {
     // Run again when the layout changes; bevel-art changing rebuilds (and so reruns) this script.
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src/art_file/format.rs");
+    // Without `generic-art` (the Frutivia-only build) there is no art file to
+    // expect: the fingerprint of nothing, no pictures, and bevel-art is not
+    // even linked into this script.
+    #[cfg(feature = "generic-art")]
     let pictures: Vec<&[u8]> = bevel_art::file_entries()
         .map(|e| match e.art {
             bevel_art::Art::Bytes(b) => b,
             _ => panic!("the art file holds only files: {}", e.what),
         })
         .collect();
+    #[cfg(not(feature = "generic-art"))]
+    let pictures: Vec<&[u8]> = Vec::new();
     let contents = format::contents(&pictures);
     let fingerprint = format::fingerprint(&contents);
     let len = (format::HEADER + contents.len()) as u64;

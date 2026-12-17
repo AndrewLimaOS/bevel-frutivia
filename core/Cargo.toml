@@ -7,19 +7,26 @@ publish.workspace = true
 license.workspace = true
 
 # No runtime dependencies from outside, on purpose: only bevel-art, the project's own data library
-# holding Windows' pictures.
+# holding Windows' pictures. It is optional since lot 8: without the `generic-art` feature the
+# core links no bevel-art at all and every art lookup comes back empty (src/art.rs), which is
+# what the Frutivia-only Linux build ships — its flavor paints everything by code and must not
+# carry the generic eras' art. The generic flavors keep the feature on (it is the default).
 [dependencies]
-bevel-art = { path = "../art" }
+bevel-art = { path = "../art", optional = true }
 
 # build.rs works out the fingerprint every program expects of the shared art file (bevel95.dat).
 [build-dependencies]
-bevel-art = { path = "../art" }
+bevel-art = { path = "../art", optional = true }
 
 [features]
+default = ["generic-art"]
+# The generic eras' pictures, sounds and letters (bevel-art). Off only for a build that paints
+# no generic look, like bevel-linux's `frutivia-only`.
+generic-art = ["dep:bevel-art"]
 # Only for the tests: the shared art file's pictures are taken from bevel-art itself, so no test
 # needs a bevel95.dat (src/art_file). Never on in a released program: switched on only by the
 # dev-dependencies (this crate's own below, and bevel-winkit's feature `test-scratch`).
-builtin-art = []
+builtin-art = ["generic-art"]
 
 [dev-dependencies]
 # Only used by tests, to read and write golden images.

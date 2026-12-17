@@ -152,6 +152,7 @@ mod tests {
         assert_eq!(menu.entries[1].kind, EntryKind::Separator);
     }
 
+    #[cfg(feature = "generic")]
     #[test]
     fn bar_points_route_to_their_parts() {
         // The real layout of the demo 95 bar and the 7 bar, hit at each part's centre.

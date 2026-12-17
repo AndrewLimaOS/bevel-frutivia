@@ -2,9 +2,10 @@
 //! platform layer the generic flavors use — aqua Glass/Liquid Glass, the
 //! saturated "Operadora" orb (orb D) as the Start button, a true two-column
 //! Start menu, Ocean-soft optional sounds. Everything here is drawn by code
-//! in this file: no picture comes from the generic art pack (`bevel95.dat` is
-//! never installed for this flavor, see `main`), so a Frutivia ISO carrying
-//! this bar carries no Microsoft art. Real data is the same as the generic
+//! in this file: no picture comes from the generic art pack (it is never
+//! installed for this flavor, see `main`, and the Frutivia-only build does
+//! not even link it, lot 8), so a Frutivia ISO carrying this bar carries no
+//! Microsoft art. Its letters are its own too (`letters`). Real data is the same as the generic
 //! flavors': `.desktop` programs, the window manager's windows, the
 //! StatusNotifier tray, the system clock — only the painting, the menu's
 //! shape and its words are Frutivia's own.
@@ -32,6 +33,22 @@ use crate::{demo, icons, MenuRender};
 /// The bar's height in 1x pixels: the 7 style's 40, so strut, exclusive
 /// zone and menu room arithmetic are the ones already proved.
 pub const BAR_HEIGHT: i32 = 40;
+
+/// The flavor's own letters, regular and bold (lot 8): rasterized from Noto
+/// Sans (SIL OFL 1.1, `frutivia_letters/LICENSE-OFL.txt`) by
+/// `tools/make-frutivia-letters.py`, never the core's stored letters — those
+/// were made from Windows' fonts and live in bevel-art, which the
+/// Frutivia-only build does not link. Both builds draw the flavor with
+/// these, so the flavor looks the same in each.
+pub fn letters() -> (Font, Font) {
+    let read = |bytes: &[u8], bold: bool| {
+        Font::from_stored_gray(bytes, "Frutivia Sans", bold).expect("the flavor's own letters read back")
+    };
+    (
+        read(include_bytes!("frutivia_letters/regular.gray"), false),
+        read(include_bytes!("frutivia_letters/bold.gray"), true),
+    )
+}
 
 // ---------------------------------------------------------------- language
 
@@ -1212,8 +1229,7 @@ mod tests {
     #[test]
     fn orb_hit_is_the_start_button() {
         let bar = Bar { clock: "4:46 PM".into(), date: "12/16/2026".into(), ..Bar::default() };
-        let font = bevel_core::text::stored("Tahoma", 11, false).expect("Tahoma letters");
-        let bold = bevel_core::text::stored("Tahoma", 11, true).expect("Tahoma bold letters");
+        let (font, bold) = letters();
         let (_, layout) = paint_bar(640, &bar, &font, &bold);
         assert_eq!(crate::shell::hit_bar(&layout, 24, 20), crate::shell::BarHit::Start);
         assert_eq!(crate::shell::hit_bar(&layout, 320, 20), crate::shell::BarHit::Empty);
@@ -1264,8 +1280,7 @@ mod tests {
             icon: Some(generic_icon(16)),
             state: TaskState::Active,
         });
-        let font = bevel_core::text::stored("Tahoma", 11, false).expect("Tahoma letters");
-        let bold = bevel_core::text::stored("Tahoma", 11, true).expect("Tahoma bold letters");
+        let (font, bold) = letters();
         let (fb, layout) = paint_bar(1280, &bar, &font, &bold);
         assert_eq!((fb.width, fb.height), (1280, BAR_HEIGHT));
         assert_eq!(layout.tray.len(), 3);

@@ -37,8 +37,8 @@ pub const FIRST_WINDOW: (i32, i32) = (275, 400);
 pub const PICTURE_SIZE: (i32, i32) = (400, 300);
 
 /// 95's status bar pictures (`art/src/paint.rs`).
-const POSITION_95: &bevel_art::Rows = crate::art::rows("paint/status-position-95", crate::art::ANY);
-const SIZE_95: &bevel_art::Rows = crate::art::rows("paint/status-size-95", crate::art::ANY);
+const POSITION_95: &crate::art::Rows = crate::art::rows("paint/status-position-95", crate::art::ANY);
+const SIZE_95: &crate::art::Rows = crate::art::rows("paint/status-size-95", crate::art::ANY);
 
 /// The dark edge of Paint's own drawn parts (its tool buttons and color box): black in
 /// 2000 as in 98 (MFC draws them so: `win2000-truecolor-paint-first-start`), not 2000's 404040 dark

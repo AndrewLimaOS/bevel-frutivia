@@ -531,22 +531,12 @@ mod tests {
     fn recreation_queue_is_ranked_and_complete() {
         let queue = recreation_queue();
         let names: Vec<_> = queue.iter().map(|e| e.name).collect();
-        assert_eq!(
-            names,
-            [
-                "FreeCell",
-                "Spider Solitaire",
-                "Mahjong Titans",
-                "Internet Checkers",
-                "Internet Spades",
-                "Internet Backgammon",
-                "Chess Titans",
-                "Purble Place",
-            ]
-        );
-        // Everything not queued already has a classic native edition.
+        // FreeCell, Mahjong, Spider, Chess and Purble left the queue as they
+        // were recreated (lots 1-2 and 7); the Internet games remain.
+        assert_eq!(names, ["Internet Checkers", "Internet Spades", "Internet Backgammon"]);
+        // Everything not queued already exists natively, classic or recreated.
         for e in CATALOG.iter().filter(|e| e.recreation_rank.is_none()) {
-            assert_eq!(e.native, NativeState::ClassicExists, "{}", e.name);
+            assert_ne!(e.native, NativeState::Missing, "{}", e.name);
         }
     }
 

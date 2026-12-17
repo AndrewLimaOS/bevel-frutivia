@@ -13,8 +13,9 @@ only shows the pixels and feeds the bar its data:
   Glass/Liquid Glass bar, the saturated orb (orb D) as Start, a true
   two-column menu, original code-drawn icons, optional Ocean-soft sound —
   replacing the experimental win4wine installer in Frutivia OS. It never
-  installs the generic art pack, so the Frutivia ISO never carries
-  Microsoft art. See `docs/frutivia-integration.md`.
+  installs the generic art pack, and since lot 8 it also has its own
+  build that does not even link it (below), so the Frutivia ISO never
+  carries Microsoft art. See `docs/frutivia-integration.md`.
 
 This is prototype v6: the Frutivia flavor over the resident panel with real
 task buttons on both backends. On X11 it reserves its strip
@@ -54,6 +55,28 @@ when there is no session bus or no item, and the log says so.
 Needs Rust (stable) and, for the X11 window, libX11 at build and run time
 (`libx11-dev` on Debian/Ubuntu). The only crates are `bevel-core` and `png`
 (already in the workspace lockfile); the X11 window talks to libX11 directly.
+
+Two builds (lot 8). The default `generic` build carries every look and
+the core's generic art (`bevel-art`, through the core's `generic-art`
+feature). The Frutivia-only build carries only the Frutivia flavor and
+links no bevel-art at all — no generic pictures, sounds or stored
+letters inside the binary; the flavor's letters are its own, rasterized
+from Noto Sans under the SIL OFL (`src/frutivia_letters/`,
+`tools/make-frutivia-letters.py`). The two features refuse to stand
+together, so the clean binary cannot be made by accident. This is the
+build Frutivia OS ships:
+
+```sh
+cargo build --release -p bevel-linux --no-default-features --features frutivia-only
+# generic eras are refused by it: --era win95 is an unknown era there
+```
+
+Measured 2026-12-16 (release, stripped, same machine): the generic
+binary that stood in the Frutivia tree was 22,059,696 bytes with the
+generic art embedded; the Frutivia-only binary is 1,368,936 bytes,
+with no `bevel95.dat` and no generic asset names in its strings
+(checked with `strings`). The generic build keeps working exactly as
+before, art pack and all.
 
 ```sh
 # Paint every generic look offscreen, bar and open Start menu, one PNG each:
@@ -145,6 +168,7 @@ The Linux gate is:
 
 ```sh
 cargo check -p bevel-linux -p bevel-core
+cargo check -p bevel-linux --no-default-features --features frutivia-only
 cargo test -p bevel-core --lib
 ```
 
@@ -217,8 +241,12 @@ The minimal API the Windows bar uses, and this prototype reuses unchanged:
 
 - `bevel_core::theme::bar_theme(era, depth, style)` — the look's theme
   (metrics, colors, bar height, font face).
-- `bevel_core::text::stored(face, px, bold)` — the era's letters, stored as
-  pixels in the core, so no system font is ever asked for.
+- `bevel_core::text::stored(face, px, bold)` — a generic era's letters,
+  stored as pixels in the core, so no system font is ever asked for. The
+  Frutivia flavor draws with its own letters instead
+  (`frutivia::letters`, Noto Sans rasterized under the OFL, lot 8), in
+  both builds, so the flavor looks the same in each and the
+  Frutivia-only binary carries no Windows-font glyphs.
 - `bevel_core::paint::Bar` — everything the bar shows (tasks, tray, clock,
   pinned programs), as plain data.
 - `bevel_core::paint::paint_bar(&mut Framebuffer, theme, &fonts, &bar)` —
@@ -275,9 +303,12 @@ programs and maps every entry back to an action through the core's own
 The Frutivia flavor is `src/frutivia.rs`: its own painting (glass
 gradient, saturated orb, two-column menu, cascade, original glyph icons)
 into the same `Bar`/`MenuRender` shapes, so input routing, real data,
-tray, strut and layer-shell are shared unchanged and the core is
-untouched; a Frutivia-only run never calls `art_file::install`, which
-the log states. `src/apps.rs` parses `.desktop` files by hand (XDG precedence, localized
+tray, strut and layer-shell are shared unchanged; a Frutivia run never
+calls `art_file::install`, which the log states, and the
+Frutivia-only build (lot 8) compiles the generic looks, menus and art
+lookups out entirely — the core's `generic-art` feature is off, so
+bevel-art is not linked and every art lookup in the core comes back
+empty by construction. `src/apps.rs` parses `.desktop` files by hand (XDG precedence, localized
 names, `NoDisplay`/`Hidden`/`TryExec` honored) and launches with the spec's
 field-code expansion; no crate was added. The window list is read from the
 root's EWMH properties and refreshed on `PropertyNotify` plus a 500 ms poll
@@ -319,10 +350,12 @@ to also play watcher) the selftest proves it against.
    two-column menu, code-drawn icons, Ocean click, en/pt). Next are its
    own words in Panromana/Pangermanika/Pansinika as Athrio coins them,
    search that filters, places/Settings/power that act, pinning as a
-   setting, a Selawik/system-font text path (today the core's stored
-   letters), and packaging into Frutivia OS in place of win4wine
+   setting, a Selawik/system-font text path (today its own Noto Sans
+   letters, lot 8), and packaging into Frutivia OS in place of win4wine
    (`docs/frutivia-integration.md`); Wine/Winetricks stay for Windows
-   apps and WinBoat stays optional for a real Windows VM.
+   apps and WinBoat stays optional for a real Windows VM. The Legacy
+   32-bit edition still needs its own i386 build of the Frutivia-only
+   flavor.
 5. **Fidelity work on the generic flavors**: Vista/7 Aero glass behind the
    bar (`Bar::seven_glass` needs a blurred backdrop from the compositor),
    native-DPI painting for the 7 style instead of enlargement, animations.
@@ -331,4 +364,7 @@ to also play watcher) the selftest proves it against.
 
 GPL-3.0-or-later, like the rest of Bevel95's own code. The pictures in `art/`
 are Microsoft's and are not covered by that license (see the root README);
-nothing from the reference ISOs is copied into this repository.
+nothing from the reference ISOs is copied into this repository. The
+Frutivia flavor's letters (`src/frutivia_letters/`) are rasterized from
+Noto Sans and stay under the SIL Open Font License 1.1, reproduced in
+that folder.

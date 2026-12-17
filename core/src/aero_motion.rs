@@ -21,7 +21,7 @@
 use std::cell::RefCell;
 use std::time::Instant;
 
-use bevel_art::seven_theme::{CAPTION_CLOSE, CHECK_BOX, DROP_LIST, PUSH_BUTTON, RADIO_BUTTON};
+use crate::art::{CAPTION_CLOSE, CHECK_BOX, DROP_LIST, PUSH_BUTTON, RADIO_BUTTON};
 
 use crate::fb::{Framebuffer, Rect};
 

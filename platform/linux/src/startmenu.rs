@@ -12,17 +12,28 @@
 //! folder/program picture standing in when the theme has no PNG for it
 //! (SVG-only icons included; see README).
 
+#[cfg(feature = "generic")]
 use bevel_core::config::StartOptions;
+#[cfg(feature = "generic")]
 use bevel_core::fb::Icon;
+#[cfg(feature = "generic")]
 use bevel_core::icons;
+#[cfg(feature = "generic")]
 use bevel_core::paint::{Menu, MenuEntry, MenuStyle};
+#[cfg(feature = "generic")]
 use bevel_core::style_pictures as sp;
+#[cfg(feature = "generic")]
 use bevel_core::text::escape_access_keys;
+#[cfg(feature = "generic")]
 use bevel_core::theme::BarStyle;
+#[cfg(feature = "generic")]
 use bevel_core::window_icons::ClassicWindow;
+#[cfg(feature = "generic")]
 use bevel_core::{seven_start, start, xp_start};
 
+#[cfg(feature = "generic")]
 use crate::apps::DesktopApp;
+#[cfg(feature = "generic")]
 use crate::{demo, Look};
 
 /// What choosing a menu entry does.
@@ -42,16 +53,19 @@ pub enum MenuAction {
 /// How many XP pinned programs stand above the line (XP pinned Internet and
 /// E-mail there; the first real programs take their place until pinning is a
 /// setting of its own).
+#[cfg(feature = "generic")]
 const XP_PINNED: usize = 2;
 /// The most entries one cascade shows before it ends in a grayed
 /// "(+N more...)" row: the classic and XP cascades column-break, but a menu
 /// wider than the screen helps nobody, and the 7 popup does not column-break
 /// at all. Scrolling/search is the honest later answer (README).
+#[cfg(feature = "generic")]
 const CASCADE_MAX: usize = 60;
 
 /// A real program's picture at `size`: its own icon from the theme when
 /// there is one, else the core's generic one for the look. The classic
 /// looks scale by nearest pixel, XP and later smoothly.
+#[cfg(feature = "generic")]
 fn program_icon(look: Look, app: &DesktopApp, size: i32) -> Option<Icon> {
     if let Some(icon) = crate::icons::program_icon(app.icon.as_deref(), size, look.style != BarStyle::Classic) {
         return Some(icon);
@@ -73,6 +87,7 @@ fn program_icon(look: Look, app: &DesktopApp, size: i32) -> Option<Icon> {
     })
 }
 
+#[cfg(feature = "generic")]
 fn named(look: Look, apps: &[DesktopApp], size: i32) -> Vec<(String, Option<Icon>)> {
     apps.iter().map(|a| (escape_access_keys(&a.name), program_icon(look, a, size))).collect()
 }
@@ -80,6 +95,7 @@ fn named(look: Look, apps: &[DesktopApp], size: i32) -> Vec<(String, Option<Icon
 /// The root Start menu for `look` with the real programs in it, its style,
 /// and one action per entry. `room` is the height above the bar in 1x
 /// pixels, as the XP/Vista/7 constructors take it.
+#[cfg(feature = "generic")]
 pub fn root_menu(look: Look, apps: &[DesktopApp], room: i32) -> (Menu, MenuStyle, Vec<MenuAction>) {
     let user = demo::user_name();
     match look.style {
@@ -137,6 +153,7 @@ pub fn root_menu(look: Look, apps: &[DesktopApp], room: i32) -> (Menu, MenuStyle
 /// `CASCADE_MAX`, it ends in a grayed "(+N more...)" row rather than running
 /// off the screen; with no programs at all, a grayed "(Empty)", as the
 /// originals showed an empty folder.
+#[cfg(feature = "generic")]
 pub fn programs_menu(look: Look, apps: &[DesktopApp]) -> (Menu, MenuStyle, Vec<MenuAction>) {
     let style = match look.style {
         BarStyle::Classic => MenuStyle::Cascade,

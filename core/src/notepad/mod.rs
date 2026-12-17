@@ -84,11 +84,11 @@ impl Edition {
 }
 
 /// 98's notepad pictures, 16x16 then 32x32, R G B A: icon group 1 (4-bit) and group 2 (8-bit).
-const PROGRAM: &[u8] = crate::art::bytes("notepad/program", bevel_art::Look::Win98);
-const WINDOW: &[u8] = crate::art::bytes("notepad/window", bevel_art::Look::Win98);
+const PROGRAM: &[u8] = crate::art::bytes("notepad/program", crate::art::Look::Win98);
+const WINDOW: &[u8] = crate::art::bytes("notepad/window", crate::art::Look::Win98);
 /// 95's own (4-bit): group 1 the cyan notepad, group 2 the page of text its caption shows.
-const PROGRAM_95: &[u8] = crate::art::bytes("notepad/program-95", bevel_art::Look::Win95);
-const WINDOW_95: &[u8] = crate::art::bytes("notepad/window-95", bevel_art::Look::Win95);
+const PROGRAM_95: &[u8] = crate::art::bytes("notepad/program-95", crate::art::Look::Win95);
+const WINDOW_95: &[u8] = crate::art::bytes("notepad/window-95", crate::art::Look::Win95);
 
 /// Notepad's picture at 16 or 32 for its file, the Start menu and Quick Search (group 1): 98's.
 pub fn icon(size: i32) -> crate::fb::Icon {

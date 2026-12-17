@@ -9,6 +9,16 @@ license.workspace = true
 # The same rule as the core: as few outside dependencies as possible. `png` is already in the
 # workspace lockfile (the core's tests use it) and only writes the prototype's pictures; the
 # X11 window talks to libX11 directly (src/x11.rs), so no windowing crate is pulled in.
+#
+# Two builds (lot 8): the default `generic` one carries every look and the core's generic art;
+# `--no-default-features --features frutivia-only` carries only the Frutivia flavor, links no
+# bevel-art and embeds no generic art at all — the build Frutivia OS ships. The two features
+# refuse to stand together (src/main.rs), so a clean binary cannot be made by accident.
+[features]
+default = ["generic"]
+generic = ["bevel-core/generic-art"]
+frutivia-only = []
+
 [dependencies]
-bevel-core = { path = "../../core" }
+bevel-core = { path = "../../core", default-features = false }
 png = "=0.18.1"

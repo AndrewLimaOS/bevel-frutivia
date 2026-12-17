@@ -19,7 +19,7 @@
 //! theme when the sheets get native sizes). Hot states come from the pointer the host follows
 //! (`luna_controls::with_hot`).
 
-use bevel_art::seven_theme::CAPTION_ADVANCES;
+use crate::art::CAPTION_ADVANCES;
 
 use crate::art::Look;
 use crate::fb::{Framebuffer, Icon, Rect};

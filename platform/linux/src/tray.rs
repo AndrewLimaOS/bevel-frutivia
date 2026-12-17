@@ -984,6 +984,8 @@ mod tests {
         assert!(best_pixmap(&Value::Array(vec![])).is_none());
     }
 
+    // The XP arrow rule; the Frutivia-only build carries no XP look.
+    #[cfg(feature = "generic")]
     #[test]
     fn apply_hides_passive_and_overflow_behind_the_arrow() {
         let look = crate::LOOKS[3]; // XP

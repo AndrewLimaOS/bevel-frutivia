@@ -50,9 +50,7 @@ use std::time::{Duration, Instant};
 use bevel_core::fb::{Framebuffer, Icon, Rect};
 use bevel_core::layout::BarLayout;
 use bevel_core::paint::{Bar, Pinned, Task, TaskState};
-use bevel_core::style_pictures as sp;
 use bevel_core::theme::BarStyle;
-use bevel_core::window_icons::ClassicWindow;
 
 use crate::apps::{self, DesktopApp};
 use crate::shell::{clean_label, hit_bar, pointer_part, step_hover, BarHit};
@@ -895,13 +893,7 @@ impl Shell {
     /// Rebuilds the bar's tasks from `windows`, keeping the transient state
     /// (Start pressed, pointer, tray box) the person is in the middle of.
     fn rebuild_bar(&mut self) {
-        let generic16 = if self.look.frutivia {
-            crate::frutivia::generic_icon(16)
-        } else { match self.look.style {
-            BarStyle::Classic => bevel_core::icons::tree_group(self.look.era),
-            BarStyle::Xp => sp::xp_window(ClassicWindow::Folder, 16),
-            _ => sp::seven_window(ClassicWindow::Folder, 16),
-        } };
+        let generic16 = crate::fallback_icon(self.look, 16);
         let tasks: Vec<Task> = self
             .windows
             .iter()
@@ -920,7 +912,7 @@ impl Shell {
         let big_icons: Vec<Option<Icon>> = self
             .windows
             .iter()
-            .map(|w| Some(w.icon32.clone().unwrap_or_else(|| if self.look.frutivia { crate::frutivia::generic_icon(32) } else { sp::seven_window(ClassicWindow::Folder, 32) })))
+            .map(|w| Some(w.icon32.clone().unwrap_or_else(|| crate::fallback_icon(self.look, 32))))
             .collect();
         // The 7 style's pinned slots: the first real programs, until pinning
         // is a setting of its own. Clicking one launches it.
@@ -930,7 +922,7 @@ impl Shell {
             .take(3)
             .map(|app| Pinned {
                 icon: icons::program_icon(app.icon.as_deref(), 32, true)
-                    .or_else(|| Some(if self.look.frutivia { crate::frutivia::generic_icon(32) } else { sp::seven_window(ClassicWindow::Folder, 32) })),
+                    .or_else(|| Some(crate::fallback_icon(self.look, 32))),
                 task: None,
             })
             .collect();

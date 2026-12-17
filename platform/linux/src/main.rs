@@ -29,6 +29,17 @@
 //! code in `src/frutivia.rs` over this same platform layer, replacing win4wine
 //! in Frutivia OS. It never installs the generic art pack. `--lang pt` speaks
 //! Portuguese (English is the default). See README.md in this folder.
+//!
+//! Two builds (lot 8): the default `generic` build carries every look; the
+//! `frutivia-only` build (`--no-default-features --features frutivia-only`)
+//! carries only the Frutivia flavor and links no bevel-art at all, so the
+//! binary Frutivia OS ships embeds no generic art. The features refuse to
+//! stand together, so the clean build cannot be made by accident.
+
+#[cfg(all(feature = "generic", feature = "frutivia-only"))]
+compile_error!("features `generic` and `frutivia-only` cannot stand together: build with --no-default-features --features frutivia-only for the clean Frutivia-only binary");
+#[cfg(not(any(feature = "generic", feature = "frutivia-only")))]
+compile_error!("build with the default `generic` feature, or --no-default-features --features frutivia-only");
 
 mod apps;
 mod dbus;
@@ -47,9 +58,13 @@ use std::process::ExitCode;
 
 use bevel_core::fb::{Framebuffer, Rect};
 use bevel_core::layout::BarLayout;
-use bevel_core::paint::{self, Bar, Menu, MenuLayout, MenuStyle};
+use bevel_core::paint::{Bar, Menu, MenuLayout, MenuStyle};
+#[cfg(feature = "generic")]
+use bevel_core::paint;
 use bevel_core::scale;
-use bevel_core::text::{Font, Fonts};
+use bevel_core::text::Font;
+#[cfg(feature = "generic")]
+use bevel_core::text::Fonts as PaintFonts;
 use bevel_core::theme::{self, BarStyle, Depth, Era, Theme};
 
 /// One look a person picks, as the core names it (`theme::LOOKS`), minus Windows 3.1,
@@ -65,7 +80,13 @@ pub struct Look {
     pub frutivia: bool,
 }
 
-pub const LOOKS: [Look; 6] = [
+/// The Frutivia flavor as a look, beside the six generic ones.
+pub const FRUTIVIA: Look = Look { slug: "frutivia", era: Era::Win2000, style: BarStyle::Seven, frutivia: true };
+
+/// The looks this build carries: the six generic ones, or only Frutivia in
+/// the Frutivia-only build (lot 8).
+#[cfg(feature = "generic")]
+pub const LOOKS: &[Look] = &[
     Look { slug: "win95", era: Era::Win95, style: BarStyle::Classic, frutivia: false },
     Look { slug: "win98", era: Era::Win98, style: BarStyle::Classic, frutivia: false },
     Look { slug: "win2000", era: Era::Win2000, style: BarStyle::Classic, frutivia: false },
@@ -73,9 +94,8 @@ pub const LOOKS: [Look; 6] = [
     Look { slug: "vista", era: Era::Win2000, style: BarStyle::Vista, frutivia: false },
     Look { slug: "win7", era: Era::Win2000, style: BarStyle::Seven, frutivia: false },
 ];
-
-/// The Frutivia flavor as a look, beside the six generic ones.
-pub const FRUTIVIA: Look = Look { slug: "frutivia", era: Era::Win2000, style: BarStyle::Seven, frutivia: true };
+#[cfg(not(feature = "generic"))]
+pub const LOOKS: &[Look] = &[FRUTIVIA];
 
 impl Look {
     pub fn theme(self) -> &'static Theme {
@@ -85,11 +105,19 @@ impl Look {
         if self.frutivia {
             "Frutivia"
         } else {
-            theme::look_title(self.era, self.style)
+            #[cfg(feature = "generic")]
+            {
+                theme::look_title(self.era, self.style)
+            }
+            #[cfg(not(feature = "generic"))]
+            {
+                self.slug
+            }
         }
     }
     fn by_slug(slug: &str) -> Option<Look> {
         // The spellings a person is likely to type, beside the slug itself.
+        #[cfg(feature = "generic")]
         let slug = match slug {
             "95" => "win95",
             "98" => "win98",
@@ -105,16 +133,50 @@ impl Look {
     }
 }
 
-/// The stored letters of a theme, regular and bold: the same source the Windows side
-/// uses (`bevel_winkit::font::letters`), so no system font is ever asked for.
-fn fonts_of(theme: &Theme) -> (Font, Font) {
-    let letters = |bold: bool| {
-        bevel_core::text::stored(theme.font_face, theme.font_px, bold)
-            .or_else(|| bevel_core::text::stored("MS Sans Serif", 11, bold))
-            .expect("the stored MS Sans Serif letters (proved by the core's tests)")
-            .with_period_glyphs()
-    };
-    (letters(false), letters(true))
+/// The letters a look draws with, regular and bold. The Frutivia flavor has
+/// its own (`frutivia::letters`, lot 8) in both builds; a generic look uses
+/// the core's stored letters, the same source the Windows side uses
+/// (`bevel_winkit::font::letters`), so no system font is ever asked for.
+fn fonts_of(look: Look) -> (Font, Font) {
+    if look.frutivia {
+        return frutivia::letters();
+    }
+    #[cfg(feature = "generic")]
+    {
+        let theme = look.theme();
+        let letters = |bold: bool| {
+            bevel_core::text::stored(theme.font_face, theme.font_px, bold)
+                .or_else(|| bevel_core::text::stored("MS Sans Serif", 11, bold))
+                .expect("the stored MS Sans Serif letters (proved by the core's tests)")
+                .with_period_glyphs()
+        };
+        (letters(false), letters(true))
+    }
+    #[cfg(not(feature = "generic"))]
+    {
+        frutivia::letters()
+    }
+}
+
+/// The picture that stands in for a window or program with no icon of its
+/// own: the flavor's code-drawn folder, or the generic look's own picture.
+pub fn fallback_icon(look: Look, size: i32) -> bevel_core::fb::Icon {
+    if look.frutivia {
+        return frutivia::generic_icon(size);
+    }
+    #[cfg(feature = "generic")]
+    {
+        use bevel_core::window_icons::ClassicWindow;
+        match look.style {
+            BarStyle::Classic => bevel_core::icons::tree_group(look.era),
+            BarStyle::Xp => bevel_core::style_pictures::xp_window(ClassicWindow::Folder, size),
+            _ => bevel_core::style_pictures::seven_window(ClassicWindow::Folder, size),
+        }
+    }
+    #[cfg(not(feature = "generic"))]
+    {
+        frutivia::generic_icon(size)
+    }
 }
 
 /// Paints one look's bar at 1x, `width` pixels wide, with the demo data, then enlarges
@@ -127,7 +189,7 @@ pub fn render_bar(look: Look, width: i32, scale_factor: i32, apps: &[apps::Deskt
         bar.pinned = apps
             .iter()
             .take(3)
-            .map(|app| paint::Pinned {
+            .map(|app| bevel_core::paint::Pinned {
                 icon: icons::program_icon(app.icon.as_deref(), 32, true),
                 task: None,
             })
@@ -143,19 +205,25 @@ pub fn render_bar(look: Look, width: i32, scale_factor: i32, apps: &[apps::Deskt
 /// what input hit-tests against (`shell::hit_bar`).
 pub fn render_bar_state(look: Look, width: i32, scale_factor: i32, bar: &Bar) -> (Framebuffer, BarLayout) {
     if look.frutivia {
-        let theme = look.theme();
-        let (regular, bold) = fonts_of(theme);
+        let (regular, bold) = fonts_of(look);
         let (fb, layout) = frutivia::paint_bar(width, bar, &regular, &bold);
         let fb = if scale_factor > 1 { scale::upscale(&fb, scale_factor) } else { fb };
         return (fb, layout);
     }
-    let theme = look.theme();
-    let (regular, bold) = fonts_of(theme);
-    let fonts = Fonts { regular: &regular, bold: &bold };
-    let mut fb = Framebuffer::new(width, theme.bar.height, 0xFF00_0000);
-    let layout = paint::paint_bar(&mut fb, theme, &fonts, bar);
-    let fb = if scale_factor > 1 { scale::upscale(&fb, scale_factor) } else { fb };
-    (fb, layout)
+    #[cfg(feature = "generic")]
+    {
+        let theme = look.theme();
+        let (regular, bold) = fonts_of(look);
+        let fonts = PaintFonts { regular: &regular, bold: &bold };
+        let mut fb = Framebuffer::new(width, theme.bar.height, 0xFF00_0000);
+        let layout = paint::paint_bar(&mut fb, theme, &fonts, bar);
+        let fb = if scale_factor > 1 { scale::upscale(&fb, scale_factor) } else { fb };
+        (fb, layout)
+    }
+    #[cfg(not(feature = "generic"))]
+    {
+        unreachable!("the Frutivia-only build carries no generic look")
+    }
 }
 
 /// A look's Start menu, laid out and painted: the menu data (its hover is the
@@ -182,34 +250,41 @@ pub fn render_menu(
     hover: Option<usize>,
     scale_factor: i32,
 ) -> MenuRender {
-    let theme = look.theme();
-    let (regular, bold) = fonts_of(theme);
+    let (regular, bold) = fonts_of(look);
     if look.frutivia {
         return frutivia::render_menu(apps, room, hover, scale_factor, &regular, &bold);
     }
-    let fonts = Fonts { regular: &regular, bold: &bold };
-    let (mut menu, style, actions) = startmenu::root_menu(look, apps, room);
-    menu.hover = hover;
-    // The same layout entry point the Windows bar opens menus through: XP's and
-    // 7's menus lay themselves out, the classic ones follow their era's rule for
-    // a menu longer than the screen (95 columns, 98 scrolling, 2000 columns).
-    let long = bevel_core::start::long_rule(look.era, bevel_core::start::LongKind::Other, false);
-    let screen = Rect::new(0, 0, 4096, room * scale_factor);
-    let layout = bevel_core::start::layout_root(
-        theme,
-        &fonts,
-        look.era,
-        &menu,
-        style,
-        long,
-        0,
-        scale::Scale::whole(scale_factor),
-        screen,
-    );
-    let mut fb = Framebuffer::new(layout.width, layout.height, 0xFF00_0000);
-    paint::paint_menu(&mut fb, theme, &fonts, &menu, style, &layout);
-    let fb = if scale_factor > 1 { scale::upscale(&fb, scale_factor) } else { fb };
-    MenuRender { menu, style, layout, fb, actions }
+    #[cfg(feature = "generic")]
+    {
+        let theme = look.theme();
+        let fonts = PaintFonts { regular: &regular, bold: &bold };
+        let (mut menu, style, actions) = startmenu::root_menu(look, apps, room);
+        menu.hover = hover;
+        // The same layout entry point the Windows bar opens menus through: XP's and
+        // 7's menus lay themselves out, the classic ones follow their era's rule for
+        // a menu longer than the screen (95 columns, 98 scrolling, 2000 columns).
+        let long = bevel_core::start::long_rule(look.era, bevel_core::start::LongKind::Other, false);
+        let screen = Rect::new(0, 0, 4096, room * scale_factor);
+        let layout = bevel_core::start::layout_root(
+            theme,
+            &fonts,
+            look.era,
+            &menu,
+            style,
+            long,
+            0,
+            scale::Scale::whole(scale_factor),
+            screen,
+        );
+        let mut fb = Framebuffer::new(layout.width, layout.height, 0xFF00_0000);
+        paint::paint_menu(&mut fb, theme, &fonts, &menu, style, &layout);
+        let fb = if scale_factor > 1 { scale::upscale(&fb, scale_factor) } else { fb };
+        MenuRender { menu, style, layout, fb, actions }
+    }
+    #[cfg(not(feature = "generic"))]
+    {
+        unreachable!("the Frutivia-only build carries no generic look")
+    }
 }
 
 /// Lays out, places and paints the Programs / All Programs cascade for
@@ -226,33 +301,40 @@ pub fn render_cascade(
     hover: Option<usize>,
     scale_factor: i32,
 ) -> (MenuRender, i32, i32) {
-    let theme = look.theme();
-    let (regular, bold) = fonts_of(theme);
+    let (regular, bold) = fonts_of(look);
     if look.frutivia {
         return frutivia::render_cascade(apps, screen, parent, entry, hover, scale_factor, &regular, &bold);
     }
-    let fonts = Fonts { regular: &regular, bold: &bold };
-    let (mut menu, style, actions) = startmenu::programs_menu(look, apps);
-    menu.hover = hover;
-    let long = bevel_core::start::long_rule(look.era, bevel_core::start::LongKind::Programs, false);
-    let (layout, x, y) = bevel_core::start::place_cascade(
-        theme,
-        &fonts,
-        look.era,
-        &menu,
-        style,
-        long,
-        0,
-        scale::Scale::whole(scale_factor),
-        screen,
-        parent,
-        entry,
-        false,
-    );
-    let mut fb = Framebuffer::new(layout.width, layout.height, 0xFF00_0000);
-    paint::paint_menu(&mut fb, theme, &fonts, &menu, style, &layout);
-    let fb = if scale_factor > 1 { scale::upscale(&fb, scale_factor) } else { fb };
-    (MenuRender { menu, style, layout, fb, actions }, x, y)
+    #[cfg(feature = "generic")]
+    {
+        let theme = look.theme();
+        let fonts = PaintFonts { regular: &regular, bold: &bold };
+        let (mut menu, style, actions) = startmenu::programs_menu(look, apps);
+        menu.hover = hover;
+        let long = bevel_core::start::long_rule(look.era, bevel_core::start::LongKind::Programs, false);
+        let (layout, x, y) = bevel_core::start::place_cascade(
+            theme,
+            &fonts,
+            look.era,
+            &menu,
+            style,
+            long,
+            0,
+            scale::Scale::whole(scale_factor),
+            screen,
+            parent,
+            entry,
+            false,
+        );
+        let mut fb = Framebuffer::new(layout.width, layout.height, 0xFF00_0000);
+        paint::paint_menu(&mut fb, theme, &fonts, &menu, style, &layout);
+        let fb = if scale_factor > 1 { scale::upscale(&fb, scale_factor) } else { fb };
+        (MenuRender { menu, style, layout, fb, actions }, x, y)
+    }
+    #[cfg(not(feature = "generic"))]
+    {
+        unreachable!("the Frutivia-only build carries no generic look")
+    }
 }
 
 /// Writes a framebuffer (`0xAARRGGBB` pixels) as an RGBA PNG.
@@ -278,6 +360,7 @@ pub fn write_png(fb: &Framebuffer, path: &Path) -> Result<(), String> {
 /// place the file is made) and says so: that keeps the pictures inside this binary,
 /// which a shipped Linux build must not do (it will carry the `.dat` beside it, like
 /// the Windows flavor, so the generic art pack and the Frutivia art pack stay apart).
+#[cfg(feature = "generic")]
 pub fn install_art() -> Result<String, String> {
     use bevel_core::art_file;
     let mut candidates: Vec<PathBuf> = Vec::new();
@@ -389,8 +472,9 @@ fn parse_args() -> Result<Options, String> {
                 let word = value("--flavor")?;
                 options.era = Some(match word.as_str() {
                     "frutivia" => FRUTIVIA,
+                    #[cfg(feature = "generic")]
                     "generic" => LOOKS[0],
-                    other => return Err(format!("unknown flavor {other:?} (generic, frutivia)\n{}", usage())),
+                    other => return Err(format!("unknown flavor {other:?} ({})\n{}", flavor_names(), usage())),
                 });
             }
             "--lang" => options.lang = Some(value("--lang")?),
@@ -419,7 +503,7 @@ fn parse_args() -> Result<Options, String> {
                 options.era = if word == "all" {
                     None
                 } else {
-                    Some(Look::by_slug(&word).ok_or_else(|| format!("unknown era {word:?} (win95, win98, win2000, xp, vista, 7, frutivia, all)"))?)
+                    Some(Look::by_slug(&word).ok_or_else(|| format!("unknown era {word:?} ({})", era_names()))?)
                 };
             }
             "--width" => options.width = value("--width")?.parse().map_err(|_| "--width needs a whole number".to_string())?,
@@ -442,9 +526,26 @@ fn parse_args() -> Result<Options, String> {
     Ok(options)
 }
 
+fn flavor_names() -> &'static str {
+    if cfg!(feature = "generic") { "generic, frutivia" } else { "frutivia" }
+}
+
+fn era_names() -> &'static str {
+    if cfg!(feature = "generic") {
+        "win95, win98, win2000, xp, vista, 7, frutivia, all"
+    } else {
+        "frutivia, all"
+    }
+}
+
 fn usage() -> String {
-    "usage:\n  bevel-linux --png <folder> [--era win95|win98|win2000|xp|vista|7|frutivia|all] [--width 1280] [--scale 2] [--lang en|pt|panromana|pangermanika|pansinika]\n  bevel-linux --x11|--wayland|--backend auto|x11|wayland [--era <look>|--flavor generic|frutivia] [--scale 2] [--monitor <index|name|primary>] [--no-strut] [--lang <lang>] [--sound|--no-sound] [--seconds N] [--screenshot <file.png>]\n  bevel-linux --selftest <folder> [--era <look>] [--scale 2]"
-        .into()
+    if cfg!(feature = "generic") {
+        "usage:\n  bevel-linux --png <folder> [--era win95|win98|win2000|xp|vista|7|frutivia|all] [--width 1280] [--scale 2] [--lang en|pt|panromana|pangermanika|pansinika]\n  bevel-linux --x11|--wayland|--backend auto|x11|wayland [--era <look>|--flavor generic|frutivia] [--scale 2] [--monitor <index|name|primary>] [--no-strut] [--lang <lang>] [--sound|--no-sound] [--seconds N] [--screenshot <file.png>]\n  bevel-linux --selftest <folder> [--era <look>] [--scale 2]"
+            .into()
+    } else {
+        "usage:\n  bevel-linux --png <folder> [--era frutivia|all] [--width 1280] [--scale 2] [--lang en|pt|panromana|pangermanika|pansinika]\n  bevel-linux --x11|--wayland|--backend auto|x11|wayland [--flavor frutivia] [--scale 2] [--monitor <index|name|primary>] [--no-strut] [--lang <lang>] [--sound|--no-sound] [--seconds N] [--screenshot <file.png>]\n  bevel-linux --selftest <folder> [--scale 2]"
+            .into()
+    }
 }
 
 /// The system's real programs, said out loud so a run's log shows what the
@@ -490,10 +591,11 @@ fn run() -> Result<(), String> {
     // The Frutivia flavor never installs the generic art pack: its painting
     // is code in src/frutivia.rs, so a Frutivia ISO carries no Microsoft
     // art. Generic looks still need the pack, as before.
-    let frutivia_only = options.era.is_some_and(|look| look.frutivia);
-    if frutivia_only {
+    let flavor_frutivia = options.era.is_some_and(|look| look.frutivia);
+    if flavor_frutivia || cfg!(not(feature = "generic")) {
         println!("flavor: Frutivia (own painting, generic art pack not installed; language {})", lang.slug());
     } else {
+        #[cfg(feature = "generic")]
         println!("{}", install_art()?);
     }
     match &options.mode {

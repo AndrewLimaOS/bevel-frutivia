@@ -87,7 +87,8 @@ pub fn fonts_button(fb: &mut Framebuffer, i: usize, x: i32, y: i32, grayed: bool
 /// entry, x * 256 + y).
 const fn cursor(what: &str) -> crate::kit::CursorArt {
     let r = crate::art::rows(what, crate::art::ANY);
-    let hot = r.palette[0].1 as i32;
+    // Empty without `generic-art`, when no Paint pointer is ever drawn (lot 8).
+    let hot = if r.palette.is_empty() { 0 } else { r.palette[0].1 as i32 };
     crate::kit::CursorArt { rows: r.rows, hot: (hot / 256, hot % 256) }
 }
 

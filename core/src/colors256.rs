@@ -102,8 +102,8 @@ pub fn invert(theme: &Theme, pixel: u32) -> Option<u32> {
 /// picture cut from the Reference PCs' screens.
 pub fn web_picture_bytes(era: Era) -> &'static [u8] {
     match era {
-        Era::Win2000 => const { crate::art::bytes_at("web/left", crate::art::Look::Win2000, bevel_art::Depth::TwoFiftySix) },
-        _ => const { crate::art::bytes_at("web/left", crate::art::Look::Win98, bevel_art::Depth::TwoFiftySix) },
+        Era::Win2000 => const { crate::art::bytes_at("web/left", crate::art::Look::Win2000, crate::art::Depth::TwoFiftySix) },
+        _ => const { crate::art::bytes_at("web/left", crate::art::Look::Win98, crate::art::Depth::TwoFiftySix) },
     }
 }
 
@@ -114,8 +114,8 @@ pub fn throbber(theme: &Theme) -> Option<Icon> {
         return None;
     }
     let bytes = match theme.era {
-        Era::Win98 => const { crate::art::bytes_at("explorer/throbber", crate::art::Look::Win98, bevel_art::Depth::TwoFiftySix) },
-        Era::Win2000 => const { crate::art::bytes_at("explorer/throbber", crate::art::Look::Win2000, bevel_art::Depth::TwoFiftySix) },
+        Era::Win98 => const { crate::art::bytes_at("explorer/throbber", crate::art::Look::Win98, crate::art::Depth::TwoFiftySix) },
+        Era::Win2000 => const { crate::art::bytes_at("explorer/throbber", crate::art::Look::Win2000, crate::art::Depth::TwoFiftySix) },
         Era::Win95 => return None,
     };
     let fb = crate::folder::web::load_pic(bytes);
@@ -130,7 +130,7 @@ type Own = (Era, fn() -> Option<Icon>, &'static crate::art::Rows);
 static OWN: &[Own] = &[(
     Era::Win2000,
     || Some(crate::minefield::art::icon(Era::Win2000, 16)),
-    const { crate::art::rows_at("minesweeper/icon-16", crate::art::Look::Win2000, bevel_art::Depth::TwoFiftySix) },
+    const { crate::art::rows_at("minesweeper/icon-16", crate::art::Look::Win2000, crate::art::Depth::TwoFiftySix) },
 )];
 
 /// `icon` as `theme` draws it at 256 colors where that Windows had a drawing of its own there.

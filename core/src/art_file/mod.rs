@@ -185,6 +185,7 @@ fn pictures() -> &'static [&'static [u8]] {
     }
 }
 
+#[cfg(feature = "generic-art")]
 fn entry_bytes(e: &'static bevel_art::Entry) -> &'static [u8] {
     match e.art {
         bevel_art::Art::Bytes(b) => b,
@@ -240,7 +241,11 @@ pub fn install(data: &'static [u8]) -> Result<Facts, Problem> {
 /// and stamp give the same bytes). For the one place that makes it (`core/examples/artfile.rs`)
 /// and the tests; no program calls it (it would put every picture inside that program).
 pub fn build(stamp: &str) -> Vec<u8> {
+    // Without `generic-art` there are no pictures to make a file of (lot 8).
+    #[cfg(feature = "generic-art")]
     let pictures: Vec<&[u8]> = bevel_art::file_entries().map(entry_bytes).collect();
+    #[cfg(not(feature = "generic-art"))]
+    let pictures: Vec<&[u8]> = Vec::new();
     format::file(stamp, pictures.len() as u32, &format::contents(&pictures))
 }
 

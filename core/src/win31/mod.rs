@@ -121,7 +121,7 @@ impl Fonts31<'static> {
 /// A name chosen while the program runs picks between `art!` arms of a `match`.
 macro_rules! art {
     ($what:expr) => {
-        const { $crate::art::rows_at($what, $crate::art::Look::Win31, ::bevel_art::Depth::Sixteen) }
+        const { $crate::art::rows_at($what, $crate::art::Look::Win31, $crate::art::Depth::Sixteen) }
     };
 }
 pub(crate) use art;

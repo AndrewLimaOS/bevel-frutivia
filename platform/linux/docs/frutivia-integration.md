@@ -29,10 +29,17 @@ The generic flavors paint from the generic art pack (`bevel95.dat`,
 Microsoft pictures, not GPL). The Frutivia flavor never installs that
 pack: every picture — orb, glass, folder, tray trio — is drawn by code in
 `src/frutivia.rs`, and program/window icons are the system's own theme
-icons. A Frutivia ISO can therefore ship `bevel-linux` without carrying
-Microsoft art, and the generic pack stays a separate download for the
-generic Windows/Linux flavors. Text still uses the core's stored letters;
-a Selawik/system-font path is a later step and is recorded as such in the
+icons. Since lot 8 the ISO ships the Frutivia-only build
+(`cargo build --release -p bevel-linux --no-default-features
+--features frutivia-only`): the core's `generic-art` feature is off,
+bevel-art is not linked, the generic looks and menus are compiled out,
+and the flavor's letters are its own (Noto Sans rasterized under the
+SIL OFL, `src/frutivia_letters/`), not the core's stored letters made
+from Windows fonts. Measured 2026-12-16: 1,368,936 bytes stripped,
+against 22,059,696 for the generic binary that stood in the tree
+before, and no generic asset names in its strings. The generic pack
+stays a separate download for the generic Windows/Linux flavors. A
+Selawik/system-font path is a later step and is recorded as such in the
 crate README.
 
 ## Per edition
@@ -45,9 +52,10 @@ crate README.
   lightest home, and the one closest to the classic look.
 - **Pro:** the same flavor; nothing about the bar is gated by edition.
 
-## Packaging sketch (when the ISO work is scheduled)
+## Packaging (the ISO tree does this since lot 8)
 
-1. Build `bevel-linux` (release, `-p bevel-linux`) and install the binary
+1. Build `bevel-linux` Frutivia-only (release, `-p bevel-linux
+   --no-default-features --features frutivia-only`) and install the binary
    plus `packaging/frutivia/bevel-frutivia.desktop`; the orb icon ships as
    `bevel-frutivia` in the icon theme (original art, from the fork's logo
    family).

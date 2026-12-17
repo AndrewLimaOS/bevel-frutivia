@@ -27,7 +27,10 @@ impl Banner {
     /// The banner of `look`, from bevel-art (Windows' pictures).
     const fn art(look: Look) -> Banner {
         let r = art::rows("start/banner", look);
-        Banner { width: r.w, fill: rgb(art::colors("start/banner-top", look)[0]), palette: r.palette, rows: r.rows }
+        // The color is there whenever the art is; without `generic-art` the
+        // lookup is empty and the banner is never painted (lot 8).
+        let top = art::colors("start/banner-top", look);
+        Banner { width: r.w, fill: rgb(if top.is_empty() { 0 } else { top[0] }), palette: r.palette, rows: r.rows }
     }
 
     /// Paints the banner into `r`: the picture against the bottom edge (its top cut off if
