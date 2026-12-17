@@ -92,6 +92,8 @@ struct Open {
     layout: core::Layout,
     pictures: Vec<Option<Icon>>,
     background: Option<Icon>,
+    branding: Option<Icon>,
+    frame: Option<Icon>,
     pack_era: PackEra,
     scale: Scale,
     theme: &'static Theme,
@@ -271,6 +273,11 @@ fn show(state: core::State) -> bool {
     let layout = core::layout(look, state, screen.users.len(), field);
     let at = Rect::new(monitor.left, monitor.top, monitor.right - monitor.left, monitor.bottom - monitor.top);
     let background = crate::era_assets::picture_large(pack_era, core::BACKGROUND_PICTURE, 1920);
+    // The era's own logon furniture from the person's pack (lot 11):
+    // branding/logo and picture frame; absent, drawn by code.
+    let branding = crate::era_assets::picture_large(pack_era, core::BRANDING_PICTURE, 720)
+        .or_else(|| crate::era_assets::picture_large(pack_era, core::LOGO_PICTURE, 720));
+    let frame = crate::era_assets::picture_large(pack_era, core::FRAME_PICTURE, 256);
     let (clock, date) = clock_and_date();
     let hwnd = window();
     if hwnd.is_null() {
@@ -284,6 +291,8 @@ fn show(state: core::State) -> bool {
             layout,
             pictures,
             background,
+            branding,
+            frame,
             pack_era,
             scale,
             theme,
@@ -372,6 +381,8 @@ fn paint() {
             background: open.background.as_ref(),
             clock: &open.clock,
             date: &open.date,
+            branding: open.branding.as_ref(),
+            frame: open.frame.as_ref(),
         };
         let mut fb = Framebuffer::new(open.layout.window.w, open.layout.window.h, 0xFF00_0000);
         let fonts = Fonts { regular: &open.fonts.0, bold: &open.fonts.1 };

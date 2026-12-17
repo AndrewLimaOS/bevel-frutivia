@@ -71,6 +71,14 @@ pub const WELCOME_SOUND: &str = "logon/welcome";
 pub const LOCK_SOUND: &str = "logon/lock";
 /// The pack sound played as the logging-off screen shows.
 pub const LOGOFF_SOUND: &str = "logon/logoff";
+/// The pack's branding picture (Vista/7 basebrd, XP logonui logo), lot 11.
+pub const BRANDING_PICTURE: &str = "logon/branding";
+/// XP's product logo from logonui (lot 11).
+pub const LOGO_PICTURE: &str = "logon/logo";
+/// The era's picture frame bitmap (XP logonui 113, Vista/7 authui), lot 11.
+pub const FRAME_PICTURE: &str = "logon/picture-frame";
+/// The era's default account picture from the medium (lot 11).
+pub const DEFAULT_PICTURE: &str = "logon/default-picture";
 
 /// How long the welcome screen stands before it goes away by itself.
 pub const WELCOME_MS: u64 = 2_600;
@@ -194,6 +202,9 @@ pub enum Button {
     Power,
     /// Ease of Access: the host opens the system's own accessibility settings.
     Accessibility,
+    /// The small arrow beside Windows 7's power button (power options):
+    /// the host opens its shut-down dialog, as Power does.
+    PowerMenu,
     /// Show the user list (from the lock curtain).
     SwitchUser,
     /// The system's real lock, where a password is asked by the system itself.
@@ -214,6 +225,7 @@ impl Button {
                 _ => "Shut down",
             },
             Button::Accessibility => "Ease of Access",
+            Button::PowerMenu => "Shut down options",
             Button::SwitchUser => "Switch User",
             Button::SystemLock => "Lock (system password)",
             Button::Unlock => "Unlock",
@@ -346,7 +358,7 @@ impl Screen {
                 _ => Action::SystemLock,
             },
             State::Locked { .. } => match hit {
-                Hit::Button(Button::Power) => Action::Power,
+                Hit::Button(Button::Power) | Hit::Button(Button::PowerMenu) => Action::Power,
                 Hit::Button(Button::Accessibility) => Action::Accessibility,
                 Hit::Button(Button::SystemLock) => Action::SystemLock,
                 Hit::Button(Button::SwitchUser) => {
@@ -360,7 +372,7 @@ impl Screen {
             },
             State::ChooseUser => match hit {
                 Hit::User(user) => self.choose(user, now_ms),
-                Hit::Button(Button::Power) => Action::Power,
+                Hit::Button(Button::Power) | Hit::Button(Button::PowerMenu) => Action::Power,
                 Hit::Button(Button::Accessibility) => Action::Accessibility,
                 Hit::Button(Button::SystemLock) => Action::SystemLock,
                 Hit::Button(Button::Ok) => self.choose(self.selected, now_ms),
@@ -483,11 +495,13 @@ impl Layout {
         if let Some(&(button, _)) = self.buttons.iter().find(|(_, r)| r.contains(x, y)) {
             return Hit::Button(button);
         }
-        if let Some(cell) = self.users.iter().find(|c| c.cell.contains(x, y)) {
-            return Hit::User(cell.user);
-        }
+        // The field stands inside the single user's cell (glass looks);
+        // it wins the hit so clicking it never picks the user.
         if self.field.is_some_and(|r| r.contains(x, y)) {
             return Hit::Field;
+        }
+        if let Some(cell) = self.users.iter().find(|c| c.cell.contains(x, y)) {
+            return Hit::User(cell.user);
         }
         Hit::Background
     }
@@ -576,11 +590,12 @@ fn layout_classic(era: Era, state: State, count: usize, screen: Rect) -> Layout 
 
 fn layout_xp(state: State, count: usize, screen: Rect) -> Layout {
     let users_shown = shown_users(state, count);
-    let band = (screen.h / 8).max(48);
-    // The tiles stand right of the divider (at 46% of the width), each 76 high
-    // with a 56 picture, centred as a column in the middle field.
-    let tile_w = 320.min(screen.w / 2 - 24).max(200);
-    let tile_h = 76;
+    // Measured in logonui's UIFILE on the owner's XP ISO (lot 11): top
+    // panel 80rp, right panel 384rp, account row 80rp, picture frame
+    // 58rp holding the 48x48 account picture.
+    let band = (screen.h * 80 / 768).clamp(40, 96);
+    let tile_w = 340.min(screen.w / 2 - 24).max(200);
+    let tile_h = (screen.h * 80 / 768).clamp(58, 84);
     let fits = (((screen.h - 2 * band - 16) / (tile_h + 8)).max(1)) as usize;
     let shown = &users_shown[..users_shown.len().min(fits)];
     let column_h = shown.len() as i32 * tile_h + (shown.len() as i32 - 1).max(0) * 8;
@@ -594,8 +609,8 @@ fn layout_xp(state: State, count: usize, screen: Rect) -> Layout {
             UserCell {
                 user,
                 cell,
-                picture: Rect::new(cell.x + 8, cell.y + (tile_h - 56) / 2, 56, 56),
-                name: Rect::new(cell.x + 76, cell.y + 10, tile_w - 84, tile_h - 16),
+                picture: Rect::new(cell.x + 10, cell.y + (tile_h - 48) / 2, 48, 48),
+                name: Rect::new(cell.x + 68, cell.y + 8, tile_w - 76, tile_h - 14),
             }
         })
         .collect();
@@ -648,6 +663,13 @@ fn layout_glass(look: Look, state: State, count: usize, screen: Rect) -> Layout 
         });
     }
     let heading = Rect::new(screen.x + 24, screen.y + 20, screen.w - 48, 64);
+    // The password field the originals drew under the single user: inert
+    // here (never typed into; the system asks), with its blue arrow.
+    let field = if choosing {
+        None
+    } else {
+        users.first().map(|cell| Rect::new(cell.cell.x + (cell.cell.w - 232) / 2, cell.name.bottom() + 4, 196, 30))
+    };
     let mut buttons = Vec::new();
     if !matches!(state, State::Welcome { .. } | State::LoggingOff { .. } | State::Waiting { .. }) {
         // Bottom right, as Vista/7 had them: Ease of Access, Switch User (from
@@ -655,6 +677,12 @@ fn layout_glass(look: Look, state: State, count: usize, screen: Rect) -> Layout 
         // beside them where the curtain stands.
         let by = screen.bottom() - 56;
         let mut bx = screen.right() - 24;
+        if look == Look::Seven {
+            // 7's power button carries the small options arrow beside it.
+            bx -= 22;
+            buttons.push((Button::PowerMenu, Rect::new(bx, by, 22, 36)));
+            bx -= 2;
+        }
         bx -= 44;
         buttons.push((Button::Power, Rect::new(bx, by, 44, 36)));
         if matches!(state, State::Locked { .. }) {
@@ -669,7 +697,7 @@ fn layout_glass(look: Look, state: State, count: usize, screen: Rect) -> Layout 
         }
         buttons.push((Button::Accessibility, Rect::new(screen.x + 24, by, 44, 36)));
     }
-    Layout { look, state, window: screen, users, buttons, dialog: None, field: None, heading }
+    Layout { look, state, window: screen, users, buttons, dialog: None, field, heading }
 }
 
 /// One user as painted: their real picture where the platform read one (`None`:
@@ -687,6 +715,10 @@ pub struct Shown<'a> {
     pub background: Option<&'a Icon>,
     pub clock: &'a str,
     pub date: &'a str,
+    /// The pack's branding/logo picture (basebrd / logonui), lot 11.
+    pub branding: Option<&'a Icon>,
+    /// The pack's picture-frame bitmap, drawn around account pictures.
+    pub frame: Option<&'a Icon>,
 }
 
 /// Paints the screen into `fb`, whose size is the layout's window size. `frame`
@@ -905,6 +937,15 @@ fn paint_classic(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, screen: &Sc
     };
     fonts.bold.draw(fb, title.x + 4, title.y + (title.h - fonts.bold.height) / 2, title_text, rgb(0xFFFFFF));
 
+    let heading_x = if let Some(icon) = shown.branding {
+        // The era's logon dialog icon (98's password.cpl keys) at the
+        // heading's left; the words stand beside it, not under it.
+        let fitted = icon.square(32);
+        fb.draw_icon(&fitted, layout.heading.x, layout.heading.y);
+        layout.heading.x + 40
+    } else {
+        layout.heading.x
+    };
     let user = &screen.users[screen.state.user().unwrap_or(screen.selected).min(screen.users.len() - 1)];
     let heading = match screen.state {
         State::SecureAttention => "Press Ctrl+Alt+Del to log on.\nWindows itself answers it; this screen never asks a password.".to_string(),
@@ -918,8 +959,8 @@ fn paint_classic(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, screen: &Sc
         },
     };
     for (i, line) in heading.lines().enumerate() {
-        let line = fonts.regular.elide(line, layout.heading.w);
-        fonts.regular.draw(fb, layout.heading.x, layout.heading.y + i as i32 * (fonts.regular.height + 2), &line, c.text);
+        let line = fonts.regular.elide(line, layout.heading.right() - heading_x);
+        fonts.regular.draw(fb, heading_x, layout.heading.y + i as i32 * (fonts.regular.height + 2), &line, c.text);
     }
 
     // The user list (choosing) or the one user's name (the other states).
@@ -979,50 +1020,99 @@ impl Layout {
     }
 }
 
+
+/// Draws a pack picture fitted inside `max_w`x`max_h` keeping its aspect
+/// (the XP logo is 137x86, basebrd branding 525x75: square-cropping them
+/// cut the words, lot 11).
+fn draw_fitted(fb: &mut Framebuffer, picture: &Icon, cx: i32, y: i32, max_w: i32, max_h: i32) {
+    if picture.width <= 0 || picture.height <= 0 {
+        return;
+    }
+    let scale = (max_w as f32 / picture.width as f32).min(max_h as f32 / picture.height as f32).min(1.0);
+    let (w, h) = (((picture.width as f32 * scale) as i32).max(1), ((picture.height as f32 * scale) as i32).max(1));
+    let mut scaled = Icon { width: w, height: h, pixels: vec![0; (w * h) as usize] };
+    for dy in 0..h {
+        for dx in 0..w {
+            let sx = dx * picture.width / w;
+            let sy = dy * picture.height / h;
+            scaled.pixels[(dy * w + dx) as usize] = picture.pixels[(sy * picture.width + sx) as usize];
+        }
+    }
+    fb.draw_icon(&scaled, cx - w / 2, y);
+}
+
 fn paint_xp(fb: &mut Framebuffer, fonts: &Fonts, screen: &Screen, layout: &Layout, shown: &Shown, frame: u64) {
+    // Measured in logonui's UIFILE on the owner's XP ISO (lot 11): field
+    // rgb(90,126,220), top panel rgb(0,48,156), bottom panel gradient
+    // rgb(57,52,173) to rgb(0,48,156), text rgb(239,247,255), welcome
+    // shadow rgb(49,81,181), divider bitmaps 124/125/126, glow bitmap 100
+    // at the top left, product logo 137x86 right-aligned in the left
+    // panel, help text under it, account rows 80rp with 58rp frames.
     let whole = Rect::new(0, 0, fb.width, fb.height);
-    let band = (fb.height / 8).max(48);
+    let band = (fb.height * 80 / 768).clamp(40, 96);
     match shown.background {
         Some(picture) => cover(fb, picture),
         None => {
-            // The blue field with its lighter heart, dark bands top and bottom,
-            // and the thin orange rule where each band meets the field.
-            gradient_v(fb, whole, rgb(0x5A7EDC), rgb(0x245EDB));
-            let (cx, cy) = (fb.width * 46 / 100, fb.height / 2);
+            fb.fill(whole, rgb(0x5A7EDC));
+            // The soft light at the top left (bitmap 100's glow, by code).
             for y in band..fb.height - band {
                 for x in 0..fb.width {
-                    let (dx, dy) = ((x - cx) as f32 / (fb.width as f32 * 0.55), (y - cy) as f32 / (fb.height as f32 * 0.55));
+                    let (dx, dy) = (x as f32 / (fb.width as f32 * 0.42), (y - band) as f32 / (fb.height as f32 * 0.42));
                     let d = (dx * dx + dy * dy).min(1.0);
                     if d < 1.0 {
-                        veil(fb, Rect::new(x, y, 1, 1), rgb(0x9DB9EB), ((1.0 - d) * 70.0) as u32);
+                        veil(fb, Rect::new(x, y, 1, 1), rgb(0xA9C2F0), ((1.0 - d) * 64.0) as u32);
                     }
                 }
             }
             fb.fill(Rect::new(0, 0, fb.width, band), rgb(0x00309C));
-            fb.fill(Rect::new(0, fb.height - band, fb.width, band), rgb(0x00309C));
+            for x in 0..fb.width {
+                let share = (x * 255 / fb.width.max(1)) as u32;
+                fb.vline(x, fb.height - band, band, mix(rgb(0x3934AD), rgb(0x00309C), share));
+            }
             fb.hline(0, band, fb.width, rgb(0xE5974C));
             fb.hline(0, fb.height - band - 1, fb.width, rgb(0xE5974C));
-            // The divider between "welcome" and the tiles.
             let dx = fb.width * 46 / 100;
-            veil(fb, Rect::new(dx, band + 24, 1, fb.height - 2 * band - 48), rgb(0xFFFFFF), 90);
+            veil(fb, Rect::new(dx, band + 20, 1, fb.height - 2 * band - 40), rgb(0xFFFFFF), 80);
         }
     }
 
-    // "welcome" on the left, in the large italic; the state's own word in the
-    // other states, with XP's stepping dots while waiting.
-    let word = match screen.state {
-        State::ChooseUser | State::Welcome { .. } => "welcome",
-        State::Locked { .. } => "locked",
-        State::LoggingOff { .. } => "logging off",
-        State::Waiting { .. } | State::SecureAttention => "please wait",
-    };
     let big = crate::text::segoe(24, true);
-    let wy = layout.heading.y + (layout.heading.h - big.height) / 2;
-    big.draw(fb, layout.heading.right() - big.measure(word) - 24 + 1, wy + 1, word, rgb(0x0A2470));
-    big.draw(fb, layout.heading.right() - big.measure(word) - 24, wy, word, rgb(0xFFFFFF));
-    if matches!(screen.state, State::Waiting { .. } | State::LoggingOff { .. }) {
-        let dots = ".".repeat(1 + (frame % 3) as usize);
-        big.draw(fb, layout.heading.right() - 20, wy, &dots, rgb(0xFFFFFF));
+    let left_right = layout.heading.right() - 24;
+    match screen.state {
+        State::ChooseUser => {
+            // The product logo and "To begin, click your user name", as the
+            // reference Athrio sent shows them (logo from the pack where
+            // it has one, else the words drawn by code).
+            let logo_y = layout.heading.y + layout.heading.h / 5;
+            match shown.branding {
+                Some(logo) => {
+                    draw_fitted(fb, logo, left_right - 80, logo_y, 180, 110);
+                }
+                None => {
+                    let word = "Windows XP";
+                    big.draw(fb, left_right - big.measure(word) + 1, logo_y + 1, word, rgb(0x3151B5));
+                    big.draw(fb, left_right - big.measure(word), logo_y, word, rgb(0xEFF7FF));
+                }
+            }
+            let help = "To begin, click your user name";
+            let help = fonts.bold.elide(help, layout.heading.w - 24);
+            fonts.bold.draw(fb, left_right - fonts.bold.measure(&help), logo_y + 108, &help, rgb(0xEFF7FF));
+        }
+        _ => {
+            let word = match screen.state {
+                State::Welcome { .. } => "welcome",
+                State::Locked { .. } => "locked",
+                State::LoggingOff { .. } => "logging off",
+                _ => "please wait",
+            };
+            let wy = layout.heading.y + (layout.heading.h - big.height) / 2;
+            big.draw(fb, left_right - big.measure(word) + 2, wy + 3, word, rgb(0x3151B5));
+            big.draw(fb, left_right - big.measure(word), wy, word, rgb(0xEFF7FF));
+            if matches!(screen.state, State::Waiting { .. } | State::LoggingOff { .. }) {
+                let dots = ".".repeat(1 + (frame % 3) as usize);
+                big.draw(fb, left_right + 4, wy, &dots, rgb(0xEFF7FF));
+            }
+        }
     }
 
     let name_font = crate::text::xp_user_name();
@@ -1030,13 +1120,26 @@ fn paint_xp(fb: &mut Framebuffer, fonts: &Fonts, screen: &Screen, layout: &Layou
         let user = &screen.users[cell.user];
         let lit = screen.hover == Some(Hit::User(cell.user)) || (screen.state == State::ChooseUser && cell.user == screen.selected);
         if lit && screen.state == State::ChooseUser {
-            veil(fb, cell.cell, rgb(0xFFFFFF), 42);
+            veil(fb, cell.cell, rgb(0xFFFFFF), 34);
             fb.frame(cell.cell, rgb(0xBFD2F2), rgb(0xBFD2F2));
+        }
+        // The 58rp picture frame (bitmap 113/119 from the pack) around
+        // the 48x48 account picture.
+        let frame_rect = cell.picture.inset(-5, -5, -5, -5);
+        match shown.frame {
+            Some(frame_pic) => {
+                let fitted = frame_pic.square(frame_rect.w);
+                fb.draw_icon(&fitted, frame_rect.x, frame_rect.y);
+            }
+            None => {
+                fb.fill(frame_rect, rgb(0xFFFFFF));
+                fb.frame(frame_rect, rgb(0x2A4A8F), rgb(0x2A4A8F));
+            }
         }
         user_picture(fb, shown.users.get(cell.user).and_then(|u| u.picture), cell.picture, false);
         let name = name_font.elide(&user.name, cell.name.w);
-        name_font.draw(fb, cell.name.x + 1, cell.name.y + 1, &name, rgb(0x0A2470));
-        name_font.draw(fb, cell.name.x, cell.name.y, &name, rgb(0xFFFFFF));
+        name_font.draw(fb, cell.name.x + 1, cell.name.y + 1, &name, rgb(0x3151B5));
+        name_font.draw(fb, cell.name.x, cell.name.y, &name, rgb(0xEFF7FF));
         let detail = match screen.state {
             State::Locked { .. } => "Locked".to_string(),
             _ if !user.detail.is_empty() => user.detail.clone(),
@@ -1054,12 +1157,12 @@ fn paint_xp(fb: &mut Framebuffer, fonts: &Fonts, screen: &Screen, layout: &Layou
         }
         match button {
             Button::Power => {
-                // The red power button, then its label.
-                let (cx, cy) = (r.x + 16, r.y + r.h / 2);
-                circle(fb, cx, cy, 13, rgb(0xC7503C), 255);
-                ring(fb, cx, cy, 13, 1, rgb(0x8F2F20), 255);
-                power_glyph(fb, cx, cy, 6, rgb(0xFFFFFF));
-                fonts.bold.draw(fb, r.x + 38, r.y + (r.h - fonts.bold.height) / 2, button.label(screen.look), rgb(0xFFFFFF));
+                // XP's square red power button (bitmap 107 in the pack).
+                let sq = Rect::new(r.x, r.y + (r.h - 26) / 2, 26, 26);
+                gradient_v(fb, sq, rgb(0xD96A55), rgb(0xA83A28));
+                fb.frame(sq, rgb(0xF0B9AC), rgb(0x6E2013));
+                power_glyph(fb, sq.x + 13, sq.y + 13, 6, rgb(0xFFFFFF));
+                fonts.bold.draw(fb, r.x + 34, r.y + (r.h - fonts.bold.height) / 2, button.label(screen.look), rgb(0xFFFFFF));
             }
             _ => {
                 let label = fonts.regular.elide(button.label(screen.look), r.w - 8);
@@ -1068,13 +1171,20 @@ fn paint_xp(fb: &mut Framebuffer, fonts: &Fonts, screen: &Screen, layout: &Layou
             }
         }
     }
-    // The hint XP put at the bottom right of the Welcome screen.
     if screen.state == State::ChooseUser {
-        let hint = "After you log on, you can add or change accounts.";
-        let hint = fonts.regular.elide(hint, fb.width / 2);
-        fonts.regular.draw(fb, fb.width - 24 - fonts.regular.measure(&hint), fb.height - band + (band - fonts.regular.height) / 2, &hint, rgb(0xB9CBEF));
+        for (i, hint) in ["After you log on, you can add or change accounts.", "Just go to Control Panel and click User Accounts."].iter().enumerate() {
+            let hint = fonts.regular.elide(hint, fb.width / 2);
+            fonts.regular.draw(
+                fb,
+                fb.width - 24 - fonts.regular.measure(&hint),
+                fb.height - band + 8 + i as i32 * (fonts.regular.height + 2),
+                &hint,
+                rgb(0xB9CBEF),
+            );
+        }
     }
 }
+
 
 fn paint_glass(fb: &mut Framebuffer, screen: &Screen, layout: &Layout, shown: &Shown, frame: u64) {
     let whole = Rect::new(0, 0, fb.width, fb.height);
@@ -1082,9 +1192,11 @@ fn paint_glass(fb: &mut Framebuffer, screen: &Screen, layout: &Layout, shown: &S
         Some(picture) => cover(fb, picture),
         None => match screen.look {
             Look::Vista => {
-                // The dark aurora: deep teal falling to near-black, with soft
-                // diagonal light bands. Neutral fallback (module note).
-                gradient_v(fb, whole, rgb(0x1D4E5E), rgb(0x0A1E2A));
+                // Vista's aurora (Athrio's references, lot 11): green light
+                // at the top falling through teal to blue, diagonal bands.
+                // Neutral fallback; the pack's background replaces it.
+                gradient_v(fb, whole, rgb(0x75B664), rgb(0x3279A5));
+                gradient_v(fb, Rect::new(0, fb.height / 3, fb.width, fb.height / 3), rgb(0x4E9A8E), rgb(0x3C8999));
                 for band in 0..3 {
                     let base = fb.height * (30 + band * 22) / 100;
                     for x in 0..fb.width {
@@ -1092,15 +1204,20 @@ fn paint_glass(fb: &mut Framebuffer, screen: &Screen, layout: &Layout, shown: &S
                         let y = base + wave as i32 - x * fb.height / (fb.width.max(1) * 4);
                         for dy in -26i32..26 {
                             let alpha = (26 - dy.abs()) as u32 * 2;
-                            veil(fb, Rect::new(x, y + dy, 1, 1), rgb(0x7FC4B5), alpha / 3);
+                            veil(fb, Rect::new(x, y + dy, 1, 1), rgb(0xB6E3A2), alpha / 2);
                         }
                     }
                 }
             }
             _ => {
-                // Windows 7's brighter blue: light rays from the bottom centre
-                // and soft bokeh rings. Neutral fallback (module note).
-                gradient_v(fb, whole, rgb(0x2E6DA8), rgb(0x7FB2D9));
+                // Windows 7's blue (Athrio's references, lot 11): deep blue
+                // top-left to bright blue at the bottom, thin light lines
+                // and the green branch at the right. Neutral fallback.
+                gradient_v(fb, whole, rgb(0x0A3A7E), rgb(0x36A3E8));
+                for i in 0..5 {
+                    let bx = fb.width * (86 + i * 3) / 100;
+                    ring(fb, bx, fb.height * (18 + i * 9) / 100, 26 + i * 7, 2, rgb(0x7ED957), 40);
+                }
                 let (cx, cy) = (fb.width / 2, fb.height + fb.height / 4);
                 for y in 0..fb.height {
                     for x in 0..fb.width {
@@ -1119,9 +1236,11 @@ fn paint_glass(fb: &mut Framebuffer, screen: &Screen, layout: &Layout, shown: &S
             }
         },
     }
-    // A soft darkening at the very bottom, where the buttons and the name stand.
-    gradient_v(fb, Rect::new(0, fb.height - 84, fb.width, 84), mix(rgb(0x000000), fb.get(0, fb.height - 84), 255), rgb(0x0A1826));
-    veil(fb, Rect::new(0, fb.height - 84, fb.width, 84), rgb(0x000000), 40);
+    // The glass strip along the bottom (Vista's and 7's logon furniture):
+    // a translucent band with a bright top edge, branding centred on it.
+    veil(fb, Rect::new(0, fb.height - 72, fb.width, 72), rgb(0xFFFFFF), 26);
+    veil(fb, Rect::new(0, fb.height - 72, fb.width, 72), rgb(0x0A2438), 46);
+    fb.hline(0, fb.height - 72, fb.width, rgb(0xDCE9F5));
 
     // The clock and date, top left, on the lock curtain where the host gave them.
     if !shown.clock.is_empty() && matches!(screen.state, State::Locked { .. }) {
@@ -1143,8 +1262,15 @@ fn paint_glass(fb: &mut Framebuffer, screen: &Screen, layout: &Layout, shown: &S
             veil(fb, cell.cell.inset(2, 2, 2, 2), rgb(0xFFFFFF), 34);
             fb.frame(cell.cell.inset(2, 2, 2, 2), rgb(0xCFE2F2), rgb(0xCFE2F2));
         }
-        user_picture(fb, shown.users.get(cell.user).and_then(|u| u.picture), cell.picture, true);
-        centred(fb, name_font, Rect::new(cell.name.x, cell.name.y, cell.name.w, name_font.height), &user.name, rgb(0xFFFFFF), true);
+        if let Some(frame_pic) = shown.frame {
+            // authui's picture frame bitmap (190 in the pack) around it.
+            let fr = cell.picture.inset(-14, -14, -14, -14);
+            let fitted = frame_pic.square(fr.w);
+            fb.draw_icon(&fitted, fr.x, fr.y);
+        }
+        user_picture(fb, shown.users.get(cell.user).and_then(|u| u.picture), cell.picture, shown.frame.is_none());
+        let display_name = if screen.look == Look::Seven { user.name.to_uppercase() } else { user.name.clone() };
+        centred(fb, name_font, Rect::new(cell.name.x, cell.name.y, cell.name.w, name_font.height), &display_name, rgb(0xFFFFFF), true);
         let detail = match screen.state {
             State::Locked { .. } => "Locked".to_string(),
             _ => user.detail.clone(),
@@ -1181,6 +1307,13 @@ fn paint_glass(fb: &mut Framebuffer, screen: &Screen, layout: &Layout, shown: &S
                 fb.frame(r, rgb(0xF0B9AC), rgb(0x6E2013));
                 power_glyph(fb, r.x + r.w / 2, r.y + r.h / 2, 8, rgb(0xFFFFFF));
             }
+            Button::PowerMenu => {
+                gradient_v(fb, r, if hover { rgb(0xD96A55) } else { rgb(0xC7503C) }, rgb(0x9E3524));
+                fb.frame(r, rgb(0xF0B9AC), rgb(0x6E2013));
+                for i in 0..5 {
+                    fb.hline(r.x + r.w / 2 - (4 - i), r.y + r.h / 2 - 2 + i, (4 - i) * 2 + 1, rgb(0xFFFFFF));
+                }
+            }
             Button::Accessibility => {
                 veil(fb, r, rgb(0xFFFFFF), if hover { 70 } else { 36 });
                 fb.frame(r, rgb(0xCFE2F2), rgb(0xCFE2F2));
@@ -1195,6 +1328,31 @@ fn paint_glass(fb: &mut Framebuffer, screen: &Screen, layout: &Layout, shown: &S
         }
     }
 
+    // The inert password field with its blue arrow, as the originals drew
+    // it under the single user. It takes no typing (module note): the
+    // caption under it says who really asks.
+    if let Some(field) = layout.field {
+        if matches!(screen.state, State::ChooseUser | State::Locked { .. }) {
+            fb.fill(field, rgb(0xFFFFFF));
+            fb.frame(field, rgb(0x7E97AD), rgb(0x7E97AD));
+            let hint = detail_font.elide("Password", field.w - 12);
+            detail_font.draw(fb, field.x + 8, field.y + (field.h - detail_font.height) / 2, &hint, rgb(0x6E7E8E));
+            let arrow = Rect::new(field.right() + 6, field.y, 30, field.h);
+            gradient_v(fb, arrow, rgb(0x5B9BD5), rgb(0x2E6DA8));
+            fb.frame(arrow, rgb(0xCFE2F2), rgb(0x1D4E79));
+            for i in 0..7 {
+                fb.vline(arrow.x + 10 + i, arrow.y + arrow.h / 2 - (6 - i), (6 - i) * 2 + 1, rgb(0xFFFFFF));
+            }
+            let caption = "Asked by Windows itself, never here.";
+            centred(fb, detail_font, Rect::new(field.x - 20, field.bottom() + 4, field.w + 76, detail_font.height), caption, rgb(0xD8E6F2), true);
+        }
+    }
+
+    // The branding: basebrd's picture from the pack, centred on the glass
+    // strip; without it, the look's name in words.
+    if let Some(branding) = shown.branding {
+        draw_fitted(fb, branding, fb.width / 2, fb.height - 62, 300, 46);
+    }
     // The look's name at the bottom centre, as Vista/7 signed their logon; on
     // the lock curtain the wide labelled buttons stand there, so it moves left.
     let name_at = if layout.button(Button::SystemLock).is_some() {
@@ -1202,14 +1360,9 @@ fn paint_glass(fb: &mut Framebuffer, screen: &Screen, layout: &Layout, shown: &S
     } else {
         Rect::new(0, fb.height - 30, fb.width, detail_font.height)
     };
-    centred(
-        fb,
-        detail_font,
-        name_at,
-        screen.look.title(),
-        rgb(0xE4EEF8),
-        true,
-    );
+    if shown.branding.is_none() {
+        centred(fb, detail_font, name_at, screen.look.title(), rgb(0xE4EEF8), true);
+    }
 }
 
 #[cfg(test)]
@@ -1401,7 +1554,7 @@ mod tests {
                 let l = layout(look, state, s.users.len(), screen_rect);
                 let shown_users = [ShownUser { picture: Some(&picture) }, ShownUser { picture: None }];
                 for bg in [None, Some(&background)] {
-                    let shown = Shown { users: &shown_users, background: bg, clock: "14:32", date: "Wednesday, 16 December" };
+                    let shown = Shown { users: &shown_users, background: bg, clock: "14:32", date: "Wednesday, 16 December", branding: None, frame: None };
                     let mut fb = Framebuffer::new(960, 540, 0);
                     paint(&mut fb, theme, &fonts, &s, &l, &shown, 3);
                     assert!(fb.pixels.iter().all(|&p| p != 0), "{look:?} {state:?}: painted whole");
@@ -1411,12 +1564,53 @@ mod tests {
             // the classic selection bar).
             let s = Screen::new(look, users(), State::ChooseUser, 0);
             let l = layout(look, s.state, s.users.len(), screen_rect);
-            let shown = Shown { users: &[ShownUser { picture: None }, ShownUser { picture: None }], background: None, clock: "", date: "" };
+            let shown = Shown { users: &[ShownUser { picture: None }, ShownUser { picture: None }], background: None, clock: "", date: "", branding: None, frame: None };
             let mut fb = Framebuffer::new(960, 540, 0);
             paint(&mut fb, theme, &fonts, &s, &l, &shown, 0);
             let (a, b) = (l.users[0].cell, l.users[1].cell);
             assert_ne!(fb.get(a.x + 2, a.y + 2), fb.get(b.x + 2, b.y + 2), "{look:?}: the choice is marked");
         }
+    }
+
+    /// Lot 11: the glass looks draw the originals' password field and
+    /// blue arrow under the single user, inert like the classic one;
+    /// 7's power button carries its options arrow, Vista's does not;
+    /// XP's choose screen and welcome screen differ (logo/help against
+    /// the italic word).
+    #[test]
+    fn logon_glass_field_inert_and_seven_power_arrow() {
+        let screen_rect = Rect::new(0, 0, 1280, 720);
+        for look in [Look::Vista, Look::Seven] {
+            let mut s = Screen::new(look, users(), State::Locked { user: 0 }, 0);
+            let l = layout(look, s.state, s.users.len(), screen_rect);
+            let field = l.field.expect("the glass field stands");
+            assert_eq!(l.hit(field.x + 2, field.y + 2), Hit::Field, "{look:?}");
+            assert_eq!(s.key(Key::Other, 0), Action::Dismiss, "typing lifts the curtain, never enters a field");
+            assert_eq!(l.button(Button::PowerMenu).is_some(), look == Look::Seven, "{look:?}");
+            if let Some(menu) = l.button(Button::PowerMenu) {
+                let mut s = Screen::new(look, users(), State::ChooseUser, 0);
+                let l = layout(look, s.state, 1, screen_rect);
+                let menu = l.button(Button::PowerMenu).unwrap_or(menu);
+                assert_eq!(s.click(&l, menu.x + 2, menu.y + 2, 0), Action::Power);
+            }
+        }
+        // XP choose against welcome paint differently on the left panel.
+        let (regular, bold) = fonts_for(Look::Xp);
+        let fonts = Fonts { regular: &regular, bold: &bold };
+        let theme = bar_theme(Era::Win2000, Depth::TrueColor, BarStyle::Xp);
+        let shown = Shown {
+            users: &[ShownUser { picture: None }, ShownUser { picture: None }],
+            background: None, clock: "", date: "", branding: None, frame: None,
+        };
+        let mut paints = Vec::new();
+        for state in [State::ChooseUser, State::Welcome { user: 0 }] {
+            let s = Screen::new(Look::Xp, users(), state, 0);
+            let l = layout(Look::Xp, state, s.users.len(), screen_rect);
+            let mut fb = Framebuffer::new(1280, 720, 0);
+            paint(&mut fb, theme, &fonts, &s, &l, &shown, 0);
+            paints.push(fb.pixels.clone());
+        }
+        assert_ne!(paints[0], paints[1], "choose and welcome are different screens");
     }
 
     /// An empty user list still gives a screen that points somewhere, and a

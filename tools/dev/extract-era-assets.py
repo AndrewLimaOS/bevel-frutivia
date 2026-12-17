@@ -116,6 +116,87 @@ def _pack_icons(pairs):
     tray-*, game-* and the surfaces' own, each from the era's own files."""
     return {f"icons/{name}": (src, f"icons/{name}.ico") for name, src in pairs}
 
+
+# --- The logon screens' own resources (lot 11, Athrio 2026-12-17) ----------------
+# "Todos os recursos do login de todas as eras ... retirado da ISO": every
+# element of each era's logon/welcome/lock screen that the medium carries
+# as a file or resource, byte for byte. Measured on the owner's ISOs
+# 2026-12-17: XP's logonui.exe UIFILE (type UIFILE id 1000: field
+# rgb(90,126,220), top panel rgb(0,48,156) 80rp, right panel and left
+# help 384rp, account row 80rp, picture frame 58rp bitmap 113/119,
+# product logo 123/127 137x86, glow 100 219x207, dividers 124/125/126,
+# power 107 and undock 108 at 26x26, go/info buttons, password edit
+# 163rp) and its 48x48 account pictures in I386/*.BM_; Vista/7's
+# authui.dll bitmaps (picture frame 190, large frame 238, tile states),
+# basebrd.dll branding, the account pictures in ProgramData, Vista's
+# logon background as imageres.dll IMAGE 5031 (5031-5043 are its
+# resolution variants) and 7's as oobe/background.bmp 1024x768.
+def _logon_pictures(pairs):
+    return {f"logon/user-picture-{name}": (src, f"logon/user-picture-{name}.bmp")
+            for name, src in pairs}
+
+XP_LOGON = {
+    "logon/uifile": ("pe:I386/LOGONUI.EX_#uifile-id:1000", "logon/logonui.uifile"),
+    "logon/logo": ("pe:I386/LOGONUI.EX_#bitmap-id:123", "logon/logo.bmp"),
+    "logon/logo-alt": ("pe:I386/LOGONUI.EX_#bitmap-id:127", "logon/logo-alt.bmp"),
+    "logon/glow": ("pe:I386/LOGONUI.EX_#bitmap-id:100", "logon/glow.bmp"),
+    "logon/picture-frame": ("pe:I386/LOGONUI.EX_#bitmap-id:113", "logon/picture-frame.bmp"),
+    "logon/picture-frame-hot": ("pe:I386/LOGONUI.EX_#bitmap-id:119", "logon/picture-frame-hot.bmp"),
+    "logon/default-picture": ("pe:I386/LOGONUI.EX_#bitmap-id:114", "logon/default-picture.bmp"),
+    "logon/divider-vertical": ("pe:I386/LOGONUI.EX_#bitmap-id:124", "logon/divider-vertical.bmp"),
+    "logon/divider-top": ("pe:I386/LOGONUI.EX_#bitmap-id:125", "logon/divider-top.bmp"),
+    "logon/divider-bottom": ("pe:I386/LOGONUI.EX_#bitmap-id:126", "logon/divider-bottom.bmp"),
+    "logon/power-button": ("pe:I386/LOGONUI.EX_#bitmap-id:107", "logon/power-button.bmp"),
+    "logon/undock-button": ("pe:I386/LOGONUI.EX_#bitmap-id:108", "logon/undock-button.bmp"),
+    "logon/go-button": ("pe:I386/LOGONUI.EX_#bitmap-id:105", "logon/go-button.bmp"),
+    "logon/info-button": ("pe:I386/LOGONUI.EX_#bitmap-id:103", "logon/info-button.bmp"),
+    "logon/welcome": ("I386/XPLOGON.WA_", "logon/welcome.wav"),
+    "logon/lock": ("I386/XPLOGOFF.WA_", "logon/lock.wav"),
+    "logon/logoff": ("I386/XPLOGOFF.WA_", "logon/logoff.wav"),
+    **_logon_pictures([
+        ("airplane", "I386/AIRPLANE.BM_"), ("astronaut", "I386/ASTRO.BM_"),
+        ("beach", "I386/BEACH.BM_"), ("butterfly", "I386/BUTTERFL.BM_"),
+        ("car", "I386/CAR.BM_"), ("cat", "I386/CAT.BM_"),
+        ("chess", "I386/CHESS.BM_"), ("dirt-bike", "I386/DIRTBIKE.BM_"),
+        ("dog", "I386/DOG.BM_"), ("drip", "I386/DRIP.BM_"),
+        ("duck", "I386/DUCK.BM_"), ("fish", "I386/FISH.BM_"),
+        ("frog", "I386/FROG.BM_"), ("guitar", "I386/GUITAR.BM_"),
+        ("horses", "I386/HORSES.BM_"), ("kick", "I386/KICK.BM_"),
+        ("lift-off", "I386/LIFTOFF.BM_"), ("palm-tree", "I386/PALMTREE.BM_"),
+        ("pink-flower", "I386/PNKFLOWR.BM_"), ("red-flower", "I386/REDFLOWR.BM_"),
+        ("skater", "I386/SKATER.BM_"), ("snowflake", "I386/SNWFLAKE.BM_"),
+        ("soccer", "I386/SOCCER.BM_"), ("guest", "I386/GUEST.BM_"),
+    ]),
+}
+
+def _aero_logon(seven):
+    sys32 = "Windows/System32"
+    frame, large = (12223, 12238) if seven else (11142, 11163)
+    tiles = range(10, 45) if seven else range(2, 13)
+    logon = {
+        "logon/uifile": (f"pe:{sys32}/authui.dll#uifile-id:14000", "logon/authui.uifile"),
+        "logon/picture-frame": (f"pe:{sys32}/authui.dll#bitmap-id:{frame}", "logon/picture-frame.bmp"),
+        "logon/picture-frame-large": (f"pe:{sys32}/authui.dll#bitmap-id:{large}", "logon/picture-frame-large.bmp"),
+        "logon/branding": (
+            f"pe:Windows/Branding/Basebrd/basebrd.dll#bitmap-id:{2120 if seven else 120}",
+            "logon/branding.bmp"),
+        "logon/default-picture": (
+            "ProgramData/Microsoft/User Account Pictures/user.bmp", "logon/default-picture.bmp"),
+        "logon/guest-picture": (
+            "ProgramData/Microsoft/User Account Pictures/guest.bmp", "logon/guest-picture.bmp"),
+        "logon/welcome": ("Windows/Media/Windows Logon Sound.wav", "logon/welcome.wav"),
+        "logon/lock": ("Windows/Media/Windows Logoff Sound.wav", "logon/lock.wav"),
+        "logon/logoff": ("Windows/Media/Windows Logoff Sound.wav", "logon/logoff.wav"),
+        **_logon_pictures([
+            (f"tile-{n}", f"ProgramData/Microsoft/User Account Pictures/Default Pictures/usertile{n}.bmp")
+            for n in tiles]),
+    }
+    if seven:
+        logon["logon/background"] = ("Windows/System32/oobe/background.bmp", "logon/background.bmp")
+    else:
+        logon["logon/background"] = (f"pe:{sys32}/imageres.dll#image-id:5031", "logon/background.jpg")
+    return logon
+
 # XP's Control Panel icons, measured on the owner's ISO 2026-12-17 (lot 10):
 # each applet's own .cpl group (visual contact sheets + the complete
 # 48/32/16 set an XP applet icon carries), the categories shell32 268-277
@@ -282,6 +363,7 @@ XP = {
     **_icons("I386/SHELL32.DL_", "I386/EXPLORER.EX_",
              "pe:I386/USER32.DL_#icon-id:100"),
     **XP_ICONS,
+    **XP_LOGON,
 }
 
 # Vista/7, measured on the owner's ISOs 2026-12-16 (lot 5): the paths below
@@ -469,8 +551,8 @@ def _aero_icons(seven):
         ]))
     return icons
 
-VISTA = {**_aero_era("Windows/Web/Wallpaper/img24.jpg", "wallpaper/img24.jpg"), **_aero_icons(False)}
-WIN7 = {**_aero_era("Windows/Web/Wallpaper/Windows/img0.jpg", "wallpaper/img0.jpg"), **_aero_icons(True)}
+VISTA = {**_aero_era("Windows/Web/Wallpaper/img24.jpg", "wallpaper/img24.jpg"), **_aero_icons(False), **_aero_logon(False)}
+WIN7 = {**_aero_era("Windows/Web/Wallpaper/Windows/img0.jpg", "wallpaper/img0.jpg"), **_aero_icons(True), **_aero_logon(True)}
 
 # 3.1's files are KWAJ-compressed at the medium's root. It shipped no cursor or
 # icon files (they are built into its drivers), and no startup sound: tada.wav
@@ -584,6 +666,8 @@ WIN98 = {
     **_icons("WIN98/WIN98_41.CAB!shell32.dll", "WIN98/WIN98_45.CAB!explorer.exe",
              "pe:WIN98/WIN98_41.CAB!shell32.dll#icon-index:2"),
     **WIN98_ICONS,
+    "logon/welcome": ("WIN98/WIN98_54.CAB!logon.wav", "logon/welcome.wav"),
+    "logon/icon": ("pe:WIN98/WIN98_25.CAB!password.cpl#icon-id:1000", "logon/icon.ico"),
 }
 ERAS = {"win31": WIN31, "win95": WIN95, "win98": WIN98, "winxp": XP, "vista": VISTA, "win7": WIN7}
 WIM_ERAS = {"vista", "win7"}
@@ -1161,8 +1245,14 @@ def _pe_resources(data, source):
         named, ids = struct.unpack_from("<HH", data, base + off + 12)
         for i in range(named + ids):
             name, doff = struct.unpack_from("<II", data, base + off + 16 + i * 8)
+            if name & 0x80000000:
+                # A named type/id (UIFILE, IMAGE, ...): the name string sits
+                # in the resource section, length then UTF-16 (lot 11).
+                at = base + (name & 0x7FFFFFFF)
+                length, = struct.unpack_from("<H", data, at)
+                name = data[at + 2:at + 2 + length * 2].decode("utf-16-le", "replace")
             if doff & 0x80000000:
-                walk(doff & 0x7FFFFFFF, path + [name & 0x7FFFFFFF if name & 0x80000000 else name])
+                walk(doff & 0x7FFFFFFF, path + [name])
             else:
                 rva, size, _cp, _res = struct.unpack_from("<IIII", data, base + doff)
                 start = rva_to_off(rva)
@@ -1222,6 +1312,48 @@ def pe_bitmap_frame(data, source, ident, frame, frame_w):
     out += body
     file_header = b"BM" + struct.pack("<IHHI", 14 + len(out), 0, 0, 14 + pixels_at)
     return file_header + bytes(out)
+
+
+def pe_bitmap(data, source, ident):
+    """A bitmap resource (type 2) as a .bmp file: the DIB header, palette
+    and rows exactly as stored, with the 14-byte file header Windows
+    itself puts in front (lot 11, the logon bitmaps)."""
+    dib = _pe_resources(data, source).get((2, ident))
+    if dib is None:
+        raise ValueError(f"{source}: no bitmap resource {ident}")
+    header, _w, _h, _planes, bpp, _comp = struct.unpack_from("<IiiHHI", dib, 0)
+    colors = struct.unpack_from("<I", dib, 32)[0] or (1 << bpp if bpp <= 8 else 0)
+    pixels_at = header + colors * 4
+    return b"BM" + struct.pack("<IHHI", 14 + len(dib), 0, 0, 14 + pixels_at) + dib
+
+
+def pe_named(data, source, type_name, ident):
+    """A named-type resource (UIFILE, IMAGE) byte for byte as stored."""
+    blob = _pe_resources(data, source).get((type_name, ident))
+    if blob is None:
+        raise ValueError(f"{source}: no {type_name} resource {ident}")
+    return blob
+
+
+def pe_asset(data, source, what):
+    """One `pe:` resource selector against a program file's bytes, shared
+    by the ISO and WIM routes: icon/cursor groups, bitmap frames and
+    whole bitmaps, and named resources (lot 11)."""
+    kind, _, number = what.partition(":")
+    if kind == "icon-index":
+        return pe_group(data, source, 14, 3, index=int(number))
+    if kind == "icon-id":
+        return pe_group(data, source, 14, 3, ident=int(number))
+    if kind == "cursor-id":
+        return pe_group(data, source, 12, 1, ident=int(number))
+    if kind == "bitmap-frame":
+        ident, frame, frame_w = (int(part) for part in number.split("-"))
+        return pe_bitmap_frame(data, source, ident, frame, frame_w)
+    if kind == "bitmap-id":
+        return pe_bitmap(data, source, int(number))
+    if kind in ("uifile-id", "image-id"):
+        return pe_named(data, source, kind.split("-")[0].upper(), int(number))
+    raise ValueError(f"{source}#{what}: not a resource this reads")
 
 
 def pe_group(data, source, group_type, image_type, index=None, ident=None):
@@ -1348,18 +1480,7 @@ class Medium:
     def asset(self, source):
         if source.startswith("pe:"):
             path, _, what = source[3:].rpartition("#")
-            kind, _, number = what.partition(":")
-            data = self.plain(path)
-            if kind == "icon-index":
-                return pe_group(data, path, 14, 3, index=int(number))
-            if kind == "icon-id":
-                return pe_group(data, path, 14, 3, ident=int(number))
-            if kind == "cursor-id":
-                return pe_group(data, path, 12, 1, ident=int(number))
-            if kind == "bitmap-frame":
-                ident, frame, frame_w = (int(part) for part in number.split("-"))
-                return pe_bitmap_frame(data, path, ident, frame, frame_w)
-            raise ValueError(f"{source}: not a resource this reads")
+            return pe_asset(self.plain(path), path, what)
         return self.plain(source)
 
     def describe(self, source):
@@ -1807,21 +1928,9 @@ def wim_extract(iso_path, wanted):
         try:
             if source.startswith("pe:"):
                 path, _, what = source[3:].rpartition("#")
-                kind, _, number = what.partition(":")
                 if path not in plain:
                     plain[path] = wim.asset(path)
-                data = plain[path]
-                if kind == "icon-index":
-                    got[source] = pe_group(data, path, 14, 3, index=int(number))
-                elif kind == "icon-id":
-                    got[source] = pe_group(data, path, 14, 3, ident=int(number))
-                elif kind == "cursor-id":
-                    got[source] = pe_group(data, path, 12, 1, ident=int(number))
-                elif kind == "bitmap-frame":
-                    ident, frame, frame_w = (int(part) for part in number.split("-"))
-                    got[source] = pe_bitmap_frame(data, path, ident, frame, frame_w)
-                else:
-                    raise ValueError(f"{source}: not a resource this reads")
+                got[source] = pe_asset(plain[path], path, what)
             else:
                 got[source] = wim.asset(source)
         except (ValueError, struct.error) as error:
@@ -1835,10 +1944,19 @@ def main():
     ap.add_argument("--iso", required=True)
     ap.add_argument("--out", help="the pack root (the data folder's assets/)")
     ap.add_argument("--hashes", help="a sha256sum file the ISO must match (isos-sha256.txt)")
+    ap.add_argument("--only", help="extract only names with this prefix (e.g. logon/)")
+    ap.add_argument("--user-pictures",
+                    help="a folder of the person's own account pictures (e.g. an extracted "
+                         "HD picture pack): copied byte for byte into the pack as "
+                         "logon/user-picture-custom-<name>, pinned in the manifest")
     ap.add_argument("--list", action="store_true",
                     help="list the era's expected files, their container form, and whether this machine can read them")
     args = ap.parse_args()
     expected = ERAS[args.era]
+    if args.only:
+        expected = {n: v for n, v in expected.items() if n.startswith(args.only)}
+        if not expected:
+            raise SystemExit(f"no {args.era} asset name starts with {args.only}")
 
     before = sha256_file(args.iso)
     print(f"ISO sha256 (before): {before}")
@@ -1883,6 +2001,18 @@ def main():
             except (ValueError, struct.error, zlib.error) as error:
                 print(f"  ! {name}: {error}")
                 failed.append(name)
+    if args.user_pictures:
+        import re as _re
+        for entry in sorted(os.listdir(args.user_pictures)):
+            path = os.path.join(args.user_pictures, entry)
+            stem, dot, ext = entry.rpartition(".")
+            if not os.path.isfile(path) or ext.lower() not in ("bmp", "png", "jpg", "jpeg"):
+                continue
+            slug = _re.sub(r"[^a-z0-9]+", "-", stem.lower()).strip("-") or "picture"
+            name = f"logon/user-picture-custom-{slug}"
+            with open(path, "rb") as f:
+                assets[name] = f.read()  # the person's own file, byte for byte
+            expected[name] = (f"user-pictures/{entry}", f"logon/user-picture-custom-{slug}.{ext.lower()}")
     if not assets:
         raise SystemExit("nothing extracted")
 

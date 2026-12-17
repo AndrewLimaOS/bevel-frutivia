@@ -38,8 +38,8 @@ Rectangle {
 
     // ---- backdrop, drawn by code per era ----------------------------------
     gradient: Gradient {
-        GradientStop { position: 0.0; color: root.xp ? "#5a7edc" : (root.vista ? "#1d4e5e" : "#2e6da8") }
-        GradientStop { position: 1.0; color: root.xp ? "#245edb" : (root.vista ? "#0a1e2a" : "#7fb2d9") }
+        GradientStop { position: 0.0; color: root.xp ? "#5a7edc" : (root.vista ? "#75b664" : "#0a3a7e") }
+        GradientStop { position: 1.0; color: root.xp ? "#5a7edc" : (root.vista ? "#3279a5" : "#36a3e8") }
     }
 
     // XP's dark bands and orange rules.

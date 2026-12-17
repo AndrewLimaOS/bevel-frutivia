@@ -68,12 +68,23 @@ Win+L makes), `loginctl lock-session` on Linux.
   shows the logging-off screen and then calls `ExitWindowsEx` as before).
   `logon = windows` in settings.txt turns all of it off and every entry goes
   straight to Windows' own screens, as before this lot.
-- **Sounds and background** come from the user's own era asset pack where it
-  has them (`logon/welcome`, `logon/lock`, `logon/logoff`,
-  `logon/background`), hash-verified by the loader before use (`era_assets`);
-  absent, silence and the code-drawn backdrop. Vista/7's ISOs are temporarily
-  missing from the owner's media, so their backdrop is the neutral code-drawn
-  gradient until the media return and are measured — nothing is invented.
+- **Sounds, background, branding, frame and account pictures** come from
+  the user's own era asset pack where it has them (`logon/welcome`,
+  `logon/lock`, `logon/logoff`, `logon/background`, `logon/branding`,
+  `logon/logo`, `logon/picture-frame`, `logon/user-picture-*`),
+  hash-verified by the loader before use (`era_assets`); absent, silence
+  and the code-drawn backdrop measured below. Lot 11 (2026-12-17) put
+  every logon resource the media carries into the extractor: XP's
+  logonui.exe UIFILE and bitmaps (logo, glow, dividers, picture frames,
+  power/undock/go/info buttons) and its 24 account pictures plus guest;
+  Vista/7's authui.dll UIFILE and picture frames, basebrd branding,
+  ProgramData account pictures (Vista usertile2-12, 7 usertile10-44,
+  user/guest), Vista's background as imageres.dll IMAGE 5031 and 7's as
+  oobe/background.bmp; 98's logon sound and dialog icon. A person's own
+  picture pack (e.g. an HD account-picture pack they extracted) joins
+  the same pack with the extractor's `--user-pictures <folder>`: copied
+  byte for byte as `logon/user-picture-custom-<name>`, pinned in the
+  manifest, never committed. `--only logon/` extracts just these.
 - Ease of Access opens Windows' own settings page (`ms-settings:easeofaccess`);
   Shut down opens our shut-down dialog, never a one-click power-off.
 

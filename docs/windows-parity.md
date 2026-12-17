@@ -584,3 +584,50 @@ Alt-Tab default, gadget art, login background), IE 6 toolbar
 pictures, and real-Windows proof of every host. No Microsoft
 asset committed; proof renders with the owner's pack live outside
 the repo. Still no release/tag/Archive until complete.
+
+Lot 11 (2026-12-17): the logon screens recreated faithfully per era,
+after Athrio's references and his order that every logon resource of
+every era come from the ISO. Measured, not remembered: XP's
+logonui.exe UIFILE (field rgb(90,126,220), top panel rgb(0,48,156)
+80rp, bottom gradient rgb(57,52,173) to rgb(0,48,156), right panel
+384rp, account row 80rp, picture frame 58rp over the 48x48 picture,
+password edit 163rp, logo 137x86) drives the Welcome screen: logo and
+"To begin, click your user name" left of the divider in ChooseUser,
+the italic "welcome" only after sign-in, framed account pictures with
+name and detail ("4 programs running"), square red Turn off computer,
+the two-line hint. Vista: aurora green-to-teal backdrop, glass strip
+along the bottom, centred picture in authui's frame, inert password
+field with blue arrow, branding centred on the strip, Ease of Access
+bottom left, red power bottom right. 7: blue backdrop with thin light
+lines and the green branch, name in capitals under the picture, power
+button with its options arrow. The field never takes typing; the
+caption says Windows itself asks. Classic dialogs keep their dress,
+98's with its pack icon.
+
+The extractor now reads named PE resources (UIFILE, IMAGE) and whole
+bitmap resources, and carries every logon resource the media holds,
+byte for byte with manifest hashes: XP 41 names (logonui UIFILE,
+logo/logo-alt, glow, dividers, picture frames, default picture,
+power/undock/go/info buttons, welcome/lock/logoff sounds, 24 account
+pictures + guest), Vista 21 (authui UIFILE, picture frames 190/238,
+basebrd branding, background as imageres IMAGE 5031, user/guest and
+usertile2-12, sounds), 7 45 (same furniture, background
+oobe/background.bmp 1024x768, usertile10-44), 98 2 (logon sound,
+dialog icon). Proof extractions `--only logon/` to a scratch pack,
+deleted after: XP 41/41, 98 2/2, Vista 21/21, 7 45/45, every ISO
+SHA-256 identical before/after and matching the recorded hash. A
+person's own picture pack joins with `--user-pictures <folder>`
+(copied byte for byte as `logon/user-picture-custom-<name>`, pinned
+in the manifest); Athrio's HD pack .7z has no 7z tool on this machine,
+so it was not opened here -- he extracts it and points the folder.
+With the pack present the screens wear the era's own background,
+branding/logo, frame and account pictures (host and render example
+load them hash-verified); without it, the measured code-drawn
+backdrop stands as the documented no-pack mode. SDDM/LightDM themes
+updated to the same measured colours. Named limits: 3.1 had no logon
+screen; 95's Quantum cabinets still need an external tool; no 2000
+medium in the owner's set; Vista's background JPEG is progressive
+and the core decoder is baseline-only, so that one picture falls
+back to the measured aurora until the decoder learns progressive;
+nothing ran on real Windows or under a
+real greeter. Still no release/tag/Archive until complete.
