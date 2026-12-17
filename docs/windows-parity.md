@@ -631,3 +631,151 @@ and the core decoder is baseline-only, so that one picture falls
 back to the measured aurora until the decoder learns progressive;
 nothing ran on real Windows or under a
 real greeter. Still no release/tag/Archive until complete.
+
+Lot 12 (2026-12-17): the whole logon from the ISOs, no password field
+on the Windows screens, account pictures per era. Athrio: "não precisa
+pôr o campo de senha nas versões Windows" — the drawn inert field and
+its blue arrow are gone from every Windows look (classic dialogs and
+Vista/7 glass alike; `Hit::Field` and `Layout::field` removed, the
+classic titles no longer say Password). Windows itself asks; our
+screens do not even paint the box. On Linux the SDDM/LightDM themes
+keep the greeter's real, functional field (PAM asks through it) —
+nothing fake is drawn over it. The core JPEG decoder learned
+progressive (SOF2: spectral selection, successive approximation,
+EOBRUN, refinement corrections), so Vista's real logon background
+(imageres IMAGE 5031, Adobe progressive 1280x1024) now decodes and
+stands on the screen from the pack instead of the measured aurora;
+pinned by a generated progressive test picture and checked against
+libjpeg on the owner's background (identical channel sum). The
+extractor's `--user-pictures` now takes folders or .zip packs,
+repeatable, byte for byte: era names land on the era's own slots
+(usertileN -> tile-N, "Soccer Ball" -> XP's user-picture-kick,
+user/guest -> default/guest), Edited/ copies win, the rest becomes
+user-picture-custom-<name>. Athrio's packs (MSN/Windows Live
+Messenger + Other Stock Photos for XP, Windows Vista usertile2-12 +
+Longhorn, Windows 7 usertile10-44 + Edited) join that way and are
+never committed. XP's own 24 account pictures + guest from his ISO
+(airplane, astronaut, beach, butterfly, car, cat, chess, dirt-bike,
+dog, drip, duck, fish, frog, guitar, horses, kick, lift-off,
+palm-tree, pink-flower, red-flower, skater, snowflake, soccer,
+guest) are the complete XP set wired to logon/menu, kick first in
+the render. Backgrounds: XP's is logonui's own furniture (no single
+background file on the medium), Vista's and 7's are real pack
+pictures; 98 carries sound + dialog icon only; 95 Quantum and the
+missing 2000 medium remain named limits. Nothing ran on real
+Windows or under a real greeter. Still no release/tag/Archive
+until complete.
+
+Lot 12 continued (2026-12-17, Athrio's same-day additions): the ISO
+request, desktop/window consistency audit, OpenGlass-style glass,
+and Vista/7 themes.
+
+ISO request ("Faça um pedido ao usuário para que ele coloque as
+ISOs"): core model and painting (`iso_request`), one row per era
+(3.1/95/98/XP/Vista/7; 2000 has no pack yet), explanation that the
+faithful artwork comes from the person's own ISO, read-only,
+nothing sent, reduced mode named plainly. Linux generic wires it
+as `bevel-linux --setup-isos` (zenity/kdialog picker or typed
+path, embedded extractor, packs under the data folder's assets/,
+answer remembered; first bar run without a pack prints the
+request). The Frutivia flavor never asks. The Windows host window
+for the same model is named remaining work, not claimed.
+
+Consistency audit (desktop and windows faithful to each other with
+the pack placed): with the era pack present, one visual language
+now stands across bar/menu (era icons and dress), desktop
+(wallpaper and icons from the pack), windows (Luna/Aero frames,
+glass below), Control Panel and Games Explorer (pack icons, lot
+10), tray/clock (pack icons, lot 10), Alt+Tab (pack default icon),
+gadgets (pack artwork), logon (pack furniture and pictures, lots
+11-12) and Personalize themes (below). Still generic with a pack,
+named: IE6 toolbar pictures, Vista/7 Control Panel category
+grouping (visual candidates), the hidden-icons arrow glyph,
+caption buttons' provisional sizes, 95 icons (Quantum), 3.1/2000
+packs, and pack override on some menu/desktop icon slots beyond
+what lots 3-10 wired.
+
+Glass ("efeito de vidro estilo OpenGlass, sem modificar arquivos
+do sistema"): OpenGlass itself hooks the compositor — not used.
+Our own equivalent for our own Vista/7 windows (`glass` +
+`aero_frame::compose_glass`): the backdrop blurred with the
+measured DWM kernel, DWM colourisation formula and balances, the
+window-shifted reflection, caption glow; controls in settings.txt
+(glass, glass_blur 0-4, glass_reflection 0-200%, glass_color,
+glass_intensity, glass_glow 0-3). Honest reach: our own windows
+only; a third-party window cannot be re-glassed without injection,
+which this program does not do. The Windows host still has to
+supply the backdrop (capture or DWM blur-behind for our own
+window) — named remaining, not claimed; renders prove the core
+engine over a busy backdrop.
+
+Themes ("temas do Windows 7 e Vista a nosso cargo"; the MediaFire
+link was reference only — nothing downloaded or embedded): from
+the owner's ISOs through the local pack. Windows 7 media carries
+aero, architecture, characters, landscapes, nature, scenes (six
+wallpapers each, img1-img30, plus Windows/img0) and Ease of Access
+basic, classic, hc1, hc2, hcblack, hcwhite; Vista carries aero
+and Windows Classic with img1-img36. Regional (MCT) themes exist
+only in the component store on this media, not installed — named,
+not extracted as if installed. The extractor now carries the
+.theme files and every slideshow wallpaper byte for byte
+(`themes/…`, `wallpaper/<folder>-imgN`); `personalize` reads a
+.theme file into its changes (wallpaper slideshow, window colour,
+sound/cursor schemes, screen saver), paints the Personalize
+window, and the apply plan touches only this program's surfaces
+and, with confirmation, the person's HKCU — never a system file.
+Host application of a chosen theme is named remaining work.
+
+1:1 transformation checklist (lot 12, Athrio 2026-12-17 19:07): four
+reference videos of complete Windows 11 -> other-era transformations
+without WindowBlinds, studied in the browser by sampling playback
+(nothing downloaded): XP without WindowBlinds (Open-Shell two-column
+XP menu, Luna bar with green Start, XP icons/sounds, Winaero
+Tweaker, 3RVX volume, WMP9-Redux, imageres DLL replacement in
+SysWOW64; Explorer still gives away Windows 11, logon not shown);
+near-1:1 Windows 7 (Aero11 theme, OpenGlass for Aero Glass, 7 bar
+and Start menu, Windhawk mods, classic programs, Explorer 7, IE,
+tray, sounds, flyouts, gadgets, icons, cursors, classic logon and
+Task Manager; network flyout imperfect); Vista on Windows 11 25H2
+(Aero11, Open-Shell Vista menu, black bar with orb, Sidebar/
+gadgets, classic WMP, Chess/FreeCell/Hearts, Explorer Favorite
+Links; modern apps leak through); Windows 7 on 25H2 (NT Modding
+Utility, Pane7, Windows 7 Tray Items, Games Explorer, Winaero,
+install.wim resources, very faithful Explorer/Computer,
+SoundRecorder; tray/network faults admitted). Several of their
+methods MODIFY the system — DLL replacement in SysWOW64, DWM
+registry hooks, Windhawk injection — outside Bevel95 philosophy
+and never used here; our road is our own surfaces plus the ISO
+pack. What Athrio asked is the standard: the same 1:1 concern,
+under that philosophy — no system file modified, no injection. Surface by surface, our state with the era pack placed,
+and the honest limit where one stands:
+
+| Surface | State per era (pack placed) | Reachable without touching the system? |
+|---|---|---|
+| Taskbar + Start menu | 95/98/2000/XP/Vista/7 painted by core, era icons/tray/clock from pack (lots 3,10) | Yes — our own bar |
+| Desktop icons + wallpaper | Era icons, wallpaper and theme slideshows from pack (lots 3,12) | Yes — our own desktop |
+| Explorer/folder windows | Own folder windows per era dress; pack icons | Yes — our own windows; Explorer itself untouched |
+| Window frames (own programs) | Classic/Luna/Aero frames, real glass engine (lot 12) | Yes — our own windows |
+| Window frames (third-party) | Host frame stands | No — would need injection; named limit, never done |
+| Common dialogs | Own dialogs in era dress | Ours yes; another program's file dialog is the host's |
+| Control Panel / Personalize | Per-era Panel (lot 9), pack icons (lot 10), Personalize + themes (lot 12) | Yes — own windows, HKCU only with confirmation |
+| Logon/welcome/lock | Per-era screens, pack furniture/pictures, no password field (lots 11-12) | Welcome/curtain yes; real logon is the host's (no credential provider) |
+| Alt+Tab / Flip 3D | Classic Alt+Tab per era; Flip 3D not recreated | Alt+Tab yes (own hook); Flip 3D named gap |
+| Sounds | Era sounds from pack, per event | Yes — own playback; system scheme only via HKCU with confirmation |
+| Icons everywhere | Pack icons on Panel/tray/Games/menu/desktop slots wired lots 3-10; 95 blocked (Quantum) | Mostly; remaining slots + 95 named |
+| Cursors | Era cursor schemes from pack over own surfaces | Own surfaces yes; system-wide scheme is HKCU with confirmation |
+| Fonts/letters | Era letters in core painting; pack where the era carries them | Own painting yes; installing fonts into the system, no |
+| Animations | Window/menu animation models in core; glass reflection/glow | Own windows yes; DWM's own transitions are the host's |
+| Games/accessories | Recreated catalog (lots 1,2,7), Games Explorer (lot 10) | Yes — own programs |
+| Screen savers | Recreated set (lot 1), own host | Yes — user setting only, originals untouched |
+| Themes | Vista/7 catalog from ISO pack, Personalize (lot 12) | Yes — own surfaces; regional MCT not installed on media |
+| Boot screen | Not recreated | No — host firmware/boot path; named limit |
+| UAC / secure desktop | Host's own | No — secure desktop is the host's; named limit |
+
+Priority from this checklist for the remaining lots: host wiring
+of what the core already proves (glass backdrop on Windows, ISO
+request window on Windows, theme application), then the named
+generic-with-pack slots (IE6 toolbar, category grouping,
+hidden-icons arrow, caption button sizes), then 95 Quantum tooling
+and a 2000 medium, then real-Windows and real-greeter proof of
+every host. Release/tag/Archive only when complete.

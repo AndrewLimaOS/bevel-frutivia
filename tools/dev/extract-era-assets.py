@@ -551,8 +551,38 @@ def _aero_icons(seven):
         ]))
     return icons
 
-VISTA = {**_aero_era("Windows/Web/Wallpaper/img24.jpg", "wallpaper/img24.jpg"), **_aero_icons(False), **_aero_logon(False)}
-WIN7 = {**_aero_era("Windows/Web/Wallpaper/Windows/img0.jpg", "wallpaper/img0.jpg"), **_aero_icons(True), **_aero_logon(True)}
+# Themes (lot 12, Athrio: Windows 7/Vista themes at our charge, from
+# his ISOs only -- never a third-party pack). The .theme files
+# themselves and every wallpaper they slideshow, byte for byte.
+# Measured on his media 2026-12-17: 7 carries aero, architecture,
+# characters, landscapes, nature, scenes (wallpaper folders of six
+# each, img1-img30, plus Windows/img0) and the Ease of Access themes
+# basic, classic, hc1, hc2, hcblack, hcwhite; Vista carries aero and
+# Windows Classic with img1-img36. Regional (MCT) themes live only in
+# winsxs component stores on this media, not as installed themes --
+# named in the parity checklist, not extracted as if installed.
+def _themes(seven):
+    out = {}
+    if seven:
+        for name in ("aero", "architecture", "characters", "landscapes", "nature", "scenes"):
+            out[f"themes/{name}"] = (f"Windows/Resources/Themes/{name}.theme", f"themes/{name}.theme")
+        for name in ("basic", "classic", "hc1", "hc2", "hcblack", "hcwhite"):
+            out[f"themes/ease-{name}"] = (f"Windows/Resources/Ease of Access Themes/{name}.theme", f"themes/ease-{name}.theme")
+        folders = [("nature", range(1, 7)), ("landscapes", range(7, 13)), ("architecture", range(13, 19)),
+                   ("characters", range(19, 25)), ("scenes", range(25, 31))]
+        for folder, imgs in folders:
+            for n in imgs:
+                out[f"wallpaper/{folder}-img{n}"] = (
+                    f"Windows/Web/Wallpaper/{folder.title()}/img{n}.jpg", f"wallpaper/{folder}-img{n}.jpg")
+    else:
+        out["themes/aero"] = ("Windows/Resources/Themes/aero.theme", "themes/aero.theme")
+        out["themes/classic"] = ("Windows/Resources/Themes/Windows Classic.theme", "themes/classic.theme")
+        for n in range(1, 37):
+            out[f"wallpaper/img{n}"] = (f"Windows/Web/Wallpaper/img{n}.jpg", f"wallpaper/img{n}.jpg")
+    return out
+
+VISTA = {**_aero_era("Windows/Web/Wallpaper/img24.jpg", "wallpaper/img24.jpg"), **_aero_icons(False), **_aero_logon(False), **_themes(False)}
+WIN7 = {**_aero_era("Windows/Web/Wallpaper/Windows/img0.jpg", "wallpaper/img0.jpg"), **_aero_icons(True), **_aero_logon(True), **_themes(True)}
 
 # 3.1's files are KWAJ-compressed at the medium's root. It shipped no cursor or
 # icon files (they are built into its drivers), and no startup sound: tada.wav
@@ -1945,10 +1975,15 @@ def main():
     ap.add_argument("--out", help="the pack root (the data folder's assets/)")
     ap.add_argument("--hashes", help="a sha256sum file the ISO must match (isos-sha256.txt)")
     ap.add_argument("--only", help="extract only names with this prefix (e.g. logon/)")
-    ap.add_argument("--user-pictures",
-                    help="a folder of the person's own account pictures (e.g. an extracted "
-                         "HD picture pack): copied byte for byte into the pack as "
-                         "logon/user-picture-custom-<name>, pinned in the manifest")
+    ap.add_argument("--user-pictures", action="append", default=[],
+                    help="the person's own account pictures for this era: a folder or a "
+                         ".zip (repeatable; e.g. the HD packs Athrio sent 2026-12-17). "
+                         "Copied byte for byte, pinned in the manifest. Known era names "
+                         "land on the era's own slots (usertileN -> logon/user-picture-"
+                         "tile-N, 'Soccer Ball' -> XP's logon/user-picture-kick, "
+                         "user/guest -> the default/guest picture), Edited/ copies win "
+                         "over the plain ones, everything else becomes "
+                         "logon/user-picture-custom-<name>")
     ap.add_argument("--list", action="store_true",
                     help="list the era's expected files, their container form, and whether this machine can read them")
     args = ap.parse_args()
@@ -2001,18 +2036,50 @@ def main():
             except (ValueError, struct.error, zlib.error) as error:
                 print(f"  ! {name}: {error}")
                 failed.append(name)
-    if args.user_pictures:
-        import re as _re
-        for entry in sorted(os.listdir(args.user_pictures)):
-            path = os.path.join(args.user_pictures, entry)
-            stem, dot, ext = entry.rpartition(".")
-            if not os.path.isfile(path) or ext.lower() not in ("bmp", "png", "jpg", "jpeg"):
+    # The person's own account pictures for this era (lot 12): folders or
+    # .zip packs, byte for byte. Era names land on the era's own slots so
+    # the logon/menu shows the HD picture where the medium's small one
+    # stood; Edited/ copies win over the plain ones in the same pack.
+    import re as _re
+    def _picture_name(entry):
+        stem = os.path.splitext(os.path.basename(entry))[0]
+        slug = _re.sub(r"[^a-z0-9]+", "-", stem.lower()).strip("-") or "picture"
+        tile = _re.fullmatch(r"usertile(\d+)", slug)
+        if tile:
+            return f"logon/user-picture-tile-{int(tile.group(1))}"
+        if slug in ("soccer-ball", "kick"):
+            return "logon/user-picture-kick"  # XP's kick (Athrio, lot 12)
+        if slug == "user":
+            return "logon/default-picture"
+        if slug == "guest":
+            return "logon/guest-picture"
+        return f"logon/user-picture-custom-{slug}"
+    for pack_path in args.user_pictures:
+        entries = []  # (entry name, bytes)
+        if os.path.isdir(pack_path):
+            for root, _dirs, files in os.walk(pack_path):
+                for entry in sorted(files):
+                    full = os.path.join(root, entry)
+                    with open(full, "rb") as f:
+                        entries.append((os.path.relpath(full, pack_path), f.read()))
+        elif pack_path.lower().endswith(".zip"):
+            import zipfile
+            with zipfile.ZipFile(pack_path) as archive:
+                for info in archive.infolist():
+                    if not info.is_dir():
+                        entries.append((info.filename, archive.read(info)))
+        else:
+            raise SystemExit(f"--user-pictures {pack_path}: not a folder or .zip")
+        # Plain copies first, Edited/ last so the edited HD copy wins.
+        entries.sort(key=lambda e: ("/edited/" in ("/" + e[0].lower()), e[0].lower()))
+        for entry, data in entries:
+            ext = os.path.splitext(entry)[1].lstrip(".").lower()
+            if ext not in ("bmp", "png", "jpg", "jpeg"):
                 continue
-            slug = _re.sub(r"[^a-z0-9]+", "-", stem.lower()).strip("-") or "picture"
-            name = f"logon/user-picture-custom-{slug}"
-            with open(path, "rb") as f:
-                assets[name] = f.read()  # the person's own file, byte for byte
-            expected[name] = (f"user-pictures/{entry}", f"logon/user-picture-custom-{slug}.{ext.lower()}")
+            name = _picture_name(entry)
+            assets[name] = data  # the person's own file, byte for byte
+            expected[name] = (f"user-pictures/{os.path.basename(pack_path)}:{entry}",
+                              f"{name}.{ext}")
     if not assets:
         raise SystemExit("nothing extracted")
 

@@ -81,10 +81,20 @@ Win+L makes), `loginctl lock-session` on Linux.
   ProgramData account pictures (Vista usertile2-12, 7 usertile10-44,
   user/guest), Vista's background as imageres.dll IMAGE 5031 and 7's as
   oobe/background.bmp; 98's logon sound and dialog icon. A person's own
-  picture pack (e.g. an HD account-picture pack they extracted) joins
-  the same pack with the extractor's `--user-pictures <folder>`: copied
-  byte for byte as `logon/user-picture-custom-<name>`, pinned in the
-  manifest, never committed. `--only logon/` extracts just these.
+  picture pack joins the same pack with the extractor's
+  `--user-pictures <folder-or-zip>` (repeatable, lot 12): copied byte
+  for byte and pinned in the manifest, never committed. Era names land
+  on the era's own slots — `usertileN` on `logon/user-picture-tile-N`,
+  "Soccer Ball" on XP's `logon/user-picture-kick`, `user`/`guest` on
+  the default/guest picture, `Edited/` copies winning over plain ones;
+  everything else becomes `logon/user-picture-custom-<name>`. XP's own
+  set from the ISO is the complete 24 + guest (airplane, astronaut,
+  beach, butterfly, car, cat, chess, dirt-bike, dog, drip, duck,
+  fish, frog, guitar, horses, kick, lift-off, palm-tree, pink-flower,
+  red-flower, skater, snowflake, soccer, guest). `--only logon/`
+  extracts just these. Vista's background is a progressive JPEG;
+  the core decoder reads progressive since lot 12, so the real
+  background stands instead of the drawn aurora.
 - Ease of Access opens Windows' own settings page (`ms-settings:easeofaccess`);
   Shut down opens our shut-down dialog, never a one-click power-off.
 
@@ -122,10 +132,10 @@ full in that folder's README:
 
 ## The screens by era
 
-- **95** — teal desktop, "Enter Network Password" dialog, user list, disabled
-  empty password field with its caption, OK/Cancel (Cancel enters, as 95's
-  did).
-- **98** — the same in 98's dress, gradient title, "Enter Windows Password".
+- **95** — teal desktop, logon dialog, user list, OK/Cancel (Cancel enters,
+  as 95's did). No password field is drawn in any look (lot 12): Windows
+  itself asks, so our screens do not even paint the box.
+- **98** — the same in 98's dress, gradient title.
 - **2000** — blue desktop, "Log On to Windows" dialog, and the
   "Press Ctrl+Alt+Del to log on" prompt handing over to the system.
 - **XP** — blue Welcome: dark bands, "welcome" left, user tiles right of the

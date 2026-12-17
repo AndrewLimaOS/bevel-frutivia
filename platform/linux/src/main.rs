@@ -46,6 +46,8 @@ mod dbus;
 mod demo;
 mod frutivia;
 mod icons;
+#[cfg(feature = "generic")]
+mod iso_setup;
 mod shell;
 mod startmenu;
 mod strut;
@@ -417,6 +419,8 @@ enum Mode {
     Selftest(PathBuf),
     /// The selftest's fake StatusNotifier item (see `tray::fake_item`).
     FakeTrayItem(PathBuf, bool),
+    /// The first-run ISO request (lot 12, generic flavor only).
+    SetupIsos,
     /// A plain X11 window with a title and an icon, for the selftest to
     /// launch from the menu and find on the bar (no xterm/xclock is assumed
     /// to exist on the machine running the proof).
@@ -481,6 +485,10 @@ fn parse_args() -> Result<Options, String> {
             "--sound" => options.sound = true,
             "--no-sound" => options.sound = false,
             "--no-strut" => options.no_strut = true,
+            "--setup-isos" => {
+                options.mode = Mode::SetupIsos;
+                mode_chosen = true;
+            }
             "--selftest" => {
                 options.mode = Mode::Selftest(PathBuf::from(value("--selftest")?));
                 mode_chosen = true;
@@ -540,7 +548,7 @@ fn era_names() -> &'static str {
 
 fn usage() -> String {
     if cfg!(feature = "generic") {
-        "usage:\n  bevel-linux --png <folder> [--era win95|win98|win2000|xp|vista|7|frutivia|all] [--width 1280] [--scale 2] [--lang en|pt|panromana|pangermanika|pansinika]\n  bevel-linux --x11|--wayland|--backend auto|x11|wayland [--era <look>|--flavor generic|frutivia] [--scale 2] [--monitor <index|name|primary>] [--no-strut] [--lang <lang>] [--sound|--no-sound] [--seconds N] [--screenshot <file.png>]\n  bevel-linux --selftest <folder> [--era <look>] [--scale 2]"
+        "usage:\n  bevel-linux --png <folder> [--era win95|win98|win2000|xp|vista|7|frutivia|all] [--width 1280] [--scale 2] [--lang en|pt|panromana|pangermanika|pansinika]\n  bevel-linux --x11|--wayland|--backend auto|x11|wayland [--era <look>|--flavor generic|frutivia] [--scale 2] [--monitor <index|name|primary>] [--no-strut] [--lang <lang>] [--sound|--no-sound] [--seconds N] [--screenshot <file.png>]\n  bevel-linux --selftest <folder> [--era <look>] [--scale 2]\n  bevel-linux --setup-isos   ask for your Windows ISOs and build the era packs locally"
             .into()
     } else {
         "usage:\n  bevel-linux --png <folder> [--era frutivia|all] [--width 1280] [--scale 2] [--lang en|pt|panromana|pangermanika|pansinika]\n  bevel-linux --x11|--wayland|--backend auto|x11|wayland [--flavor frutivia] [--scale 2] [--monitor <index|name|primary>] [--no-strut] [--lang <lang>] [--sound|--no-sound] [--seconds N] [--screenshot <file.png>]\n  bevel-linux --selftest <folder> [--scale 2]"
@@ -581,6 +589,12 @@ fn run() -> Result<(), String> {
     }
     if let Mode::FakeTrayItem(log, own_watcher) = &options.mode {
         return tray::fake_item(log, *own_watcher);
+    }
+    if let Mode::SetupIsos = &options.mode {
+        #[cfg(feature = "generic")]
+        return iso_setup::run();
+        #[cfg(not(feature = "generic"))]
+        return Err("the Frutivia flavor never asks for ISOs; it has its own identity".into());
     }
     let lang = frutivia::Lang::detect(options.lang.as_deref());
     frutivia::set_lang(lang);
@@ -674,6 +688,10 @@ fn run() -> Result<(), String> {
             Ok(())
         }
         Mode::Bar => {
+            #[cfg(feature = "generic")]
+            if !flavor_frutivia && iso_setup::request_stands() {
+                println!("first run: no era pack yet — run `bevel-linux --setup-isos` to bring your Windows ISOs (faithful eras), or keep going in the reduced mode");
+            }
             let look = options.era.unwrap_or(LOOKS[0]);
             let apps = load_apps(&[]);
             let monitor = options.monitor.as_deref();
@@ -724,7 +742,7 @@ fn run() -> Result<(), String> {
             let apps = load_apps(&[extra]);
             x11::run(look, options.scale, 0, None, Some(folder), apps, options.monitor.as_deref(), options.no_strut)
         }
-        Mode::TestWindow(_) | Mode::FakeTrayItem(_, _) => unreachable!("handled above"),
+        Mode::TestWindow(_) | Mode::FakeTrayItem(_, _) | Mode::SetupIsos => unreachable!("handled above"),
     }
 }
 

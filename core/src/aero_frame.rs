@@ -310,6 +310,41 @@ pub fn compose(
     fb
 }
 
+/// `compose` with real glass (lot 12): the frame is the backdrop
+/// behind the window, blurred and colourised by `crate::glass`
+/// (OpenGlass-style, our own system for our own windows), instead of
+/// the opaque simulated colour. `behind` is the screen picture round
+/// the window and (`x0`, `y0`) the window's top-left in it. The
+/// caption buttons and title (glow at the settings' radius) paint
+/// over the glass; the client is untouched.
+#[allow(clippy::too_many_arguments)]
+pub fn compose_glass(
+    classic: &Framebuffer,
+    rec: &crate::luna::Record,
+    era: Era,
+    hot: Option<Button>,
+    held: Option<Button>,
+    behind: &Framebuffer,
+    at: (i32, i32),
+    settings: &crate::glass::Settings,
+) -> Framebuffer {
+    let (dx, dy, _) = displacement(rec.kind);
+    let (w, h) = outer_size(rec.kind, rec.size);
+    let mut fb = Framebuffer::new(w.max(1), h.max(1), 0);
+    fb.blit(classic, dx, dy);
+    let inside = composed_client(rec.kind, rec.size);
+    if settings.enabled {
+        let glass = crate::glass::window_glass(behind, at.0, at.1, w, h, settings);
+        crate::glass::lay_frame(&mut fb, &glass, inside);
+    }
+    let placed: Vec<PlacedButton> = record_buttons(era, rec)
+        .into_iter()
+        .map(|b| PlacedButton { pressed: b.pressed || held == Some(b.button), ..b })
+        .collect();
+    paint_placed_glass(&mut fb, era, &rec.title, rec.icon.as_ref(), rec.active, &placed, hot, settings, inside);
+    fb
+}
+
 fn mix(a: u32, b: u32, num: i32, den: i32) -> u32 {
     let ch = |s: u32| {
         let (x, y) = (((a >> s) & 255) as i32, ((b >> s) & 255) as i32);
@@ -358,17 +393,55 @@ pub fn paint_placed(
     glass: u32,
     inside: Rect,
 ) {
+    paint_placed_inner(fb, era, title, icon, active, placed, hot, glass, inside, None);
+}
+
+/// `paint_placed` over real glass already laid in the frame
+/// (`compose_glass`): no opaque gradient, the edge lines and buttons
+/// take the colourisation colour, the title glow follows the
+/// settings.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_placed_glass(
+    fb: &mut Framebuffer,
+    era: Era,
+    title: &str,
+    icon: Option<&Icon>,
+    active: bool,
+    placed: &[PlacedButton],
+    hot: Option<Button>,
+    settings: &crate::glass::Settings,
+    inside: Rect,
+) {
+    let glass = settings.color.opaque();
+    paint_placed_inner(fb, era, title, icon, active, placed, hot, glass, inside, Some(settings));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_placed_inner(
+    fb: &mut Framebuffer,
+    era: Era,
+    title: &str,
+    icon: Option<&Icon>,
+    active: bool,
+    placed: &[PlacedButton],
+    hot: Option<Button>,
+    glass: u32,
+    inside: Rect,
+    real_glass: Option<&crate::glass::Settings>,
+) {
     let (w, h) = (fb.width, fb.height);
     // The glass: lighter at the top, the colour itself through the
     // caption, a little darker down the sides. Vista's is the darker of
     // the two eras' at the same colour.
     let base = if active { glass } else { mix(glass, 0xFFF2_F2F2, 3, 5) };
     let top = mix(base, 0xFFFF_FFFF, if era == Era::Vista { 1 } else { 2 }, 5);
-    for y in 0..h {
-        let row = if y < TOP { mix(top, base, y, TOP) } else { mix(base, 0xFF00_0000, 1, 12) };
-        for x in 0..w {
-            if !inside.contains(x, y) {
-                fb.set(x, y, row);
+    if real_glass.is_none() {
+        for y in 0..h {
+            let row = if y < TOP { mix(top, base, y, TOP) } else { mix(base, 0xFF00_0000, 1, 12) };
+            for x in 0..w {
+                if !inside.contains(x, y) {
+                    fb.set(x, y, row);
+                }
             }
         }
     }
@@ -391,8 +464,9 @@ pub fn paint_placed(
     while font.measure(&shown) > room && shown.len() > 1 {
         shown.pop();
     }
-    for dy in -1..=1 {
-        for dx in -1..=1 {
+    let glow = real_glass.map_or(1, |s| i32::from(s.glow.min(3)));
+    for dy in -glow..=glow {
+        for dx in -glow..=glow {
             if dx != 0 || dy != 0 {
                 font.draw(fb, TITLE_X + dx, TITLE_Y + dy, &shown, 0xFFFF_FFFF);
             }

@@ -104,6 +104,10 @@ pub struct Config {
     pub seven_aero: bool,
     pub seven_color: crate::seven::glass::Colorization,
     pub seven_transparency: bool,
+    /// OpenGlass-style glass on our own Vista/7 windows (lot 12):
+    /// `glass`, `glass_blur`, `glass_reflection`, `glass_color`,
+    /// `glass_intensity`, `glass_glow` (`crate::glass::Settings`).
+    pub glass: crate::glass::Settings,
     /// `seven_peek = no`: under Aero the Show desktop button no longer shows the desktop while the
     /// pointer rests on it (its menu's Peek at desktop cleared; on by default, as Windows 7).
     /// Written only when changed.
@@ -417,6 +421,7 @@ impl Default for Config {
             seven_aero: false,
             seven_color: crate::seven::glass::Colorization::default(),
             seven_transparency: true,
+            glass: crate::glass::Settings::default(),
             seven_peek: true,
             xp_upscaled: true,
             xp_folders_own: true,
@@ -461,6 +466,9 @@ era = win95
 # seven_color = sky (twilight, sea, leaf, lime, sun, pumpkin, ruby, fuchsia, blush, violet,
 # lavender, taupe, chocolate, slate or frost), seven_transparency = no makes it opaque;
 # seven_peek = no: resting on Show desktop no longer peeks at the desktop.
+# Glass on Bevel Frutivia's own Vista/7 windows (never another program's): glass = yes/no,
+# glass_blur = 0..4 extra blur, glass_reflection = 0..200 percent, glass_color = a colour name
+# above or RRGGBB, glass_intensity = 0..90, glass_glow = 0..3 caption glow.
 
 # Colors: true (True Color), 256 (256 Colors: each look as its Windows looked on a 256-color
 # screen) or 16 (16 Colors: as on a 16-color screen, a PC without its display driver).
@@ -614,6 +622,9 @@ pub fn parse(text: &str) -> (Config, Vec<String>) {
                 "no" | "false" | "off" | "0" => *field(&mut config) = false,
                 _ => warn(&format!("{key} must be yes or no")),
             }
+            continue;
+        }
+        if config.glass.apply_line(&key, &value) {
             continue;
         }
         match key.as_str() {

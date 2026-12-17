@@ -1,0 +1,135 @@
+//! The ISO request on Linux (lot 12): `--setup-isos` asks for the
+//! person's Windows ISOs era by era (file picker when the desktop
+//! has one, a typed path otherwise), builds each era pack locally
+//! with the embedded extractor, and remembers the answer so the
+//! request stands once. The ISO is read only, nothing is sent
+//! anywhere, no password is asked. The Frutivia flavor never runs
+//! this (the module is generic-build only).
+
+use std::io::Write;
+use std::path::PathBuf;
+
+use bevel_core::era_assets::PackEra;
+use bevel_core::iso_request::{EraState, Request};
+
+/// The extractor, embedded so the pack builds with no other file.
+const EXTRACTOR: &str = include_str!("../../../tools/dev/extract-era-assets.py");
+
+pub fn data_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("XDG_DATA_HOME") {
+        return PathBuf::from(dir).join("bevel-frutivia");
+    }
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    home.join(".local/share/bevel-frutivia")
+}
+
+pub fn assets_dir() -> PathBuf {
+    data_dir().join("assets")
+}
+
+fn ready_eras() -> Vec<PackEra> {
+    bevel_core::iso_request::ERAS
+        .into_iter()
+        .filter(|era| assets_dir().join(era.dir()).join("manifest.txt").is_file())
+        .collect()
+}
+
+/// Whether the first-run request still stands: no pack for some era
+/// and the person has not answered it yet.
+pub fn request_stands() -> bool {
+    !data_dir().join("iso-setup-done").is_file() && Request::new(&ready_eras()).needed()
+}
+
+fn pick_iso(title: &str) -> Option<String> {
+    for (program, args) in [
+        ("zenity", vec!["--file-selection", "--title", title, "--file-filter=ISO images | *.iso *.ISO"]),
+        ("kdialog", vec!["--getopenfilename", ".", "*.iso *.ISO|ISO images", "--title", title]),
+    ] {
+        if let Ok(out) = std::process::Command::new(program).args(&args).output()
+            && out.status.success()
+        {
+            let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !path.is_empty() {
+                return Some(path);
+            }
+        }
+    }
+    print!("{title} — path to the ISO (empty to skip): ");
+    let _ = std::io::stdout().flush();
+    let mut line = String::new();
+    if std::io::stdin().read_line(&mut line).is_ok() {
+        let path = line.trim().trim_matches('"').to_string();
+        if !path.is_empty() {
+            return Some(path);
+        }
+    }
+    None
+}
+
+fn era_title(era: PackEra) -> &'static str {
+    match era {
+        PackEra::Win31 => "Windows 3.1",
+        PackEra::Win95 => "Windows 95",
+        PackEra::Win98 => "Windows 98",
+        PackEra::Win2000 => "Windows 2000",
+        PackEra::Xp => "Windows XP",
+        PackEra::Vista => "Windows Vista",
+        PackEra::Seven => "Windows 7",
+    }
+}
+
+/// Runs the request: explanation, one picker per era without a pack,
+/// local builds, the reduced mode named plainly for what is skipped.
+pub fn run() -> Result<(), String> {
+    let mut request = Request::new(&ready_eras());
+    println!("Bring your Windows ISOs");
+    println!("Bevel Frutivia is faithful to each era with the icons, sounds, wallpapers,");
+    println!("logon screens and window dress from your own Windows ISO. Each pack is");
+    println!("built on this computer, the ISO is only read, and nothing is sent");
+    println!("anywhere. Without an ISO an era still runs in a reduced mode.");
+    for (era, state) in request.eras.clone() {
+        if state == EraState::Ready {
+            println!("{}: pack ready — this era is faithful", era_title(era));
+            continue;
+        }
+        if let Some(path) = pick_iso(&format!("{} ISO", era_title(era))) {
+            request.choose(era, path);
+        } else {
+            println!("{}: skipped (reduced mode for this era)", era_title(era));
+        }
+    }
+    if !request.chosen().is_empty() {
+        std::fs::create_dir_all(assets_dir()).map_err(|e| format!("cannot make {}: {e}", assets_dir().display()))?;
+        let script = data_dir().join("extract-era-assets.py");
+        std::fs::write(&script, EXTRACTOR).map_err(|e| format!("cannot write {}: {e}", script.display()))?;
+        for (era, iso) in request.chosen().into_iter().map(|(e, p)| (e, p.to_string())).collect::<Vec<_>>() {
+            println!("{}: building the pack from {} …", era_title(era), iso);
+            request.building(era);
+            let result = std::process::Command::new("python3")
+                .arg(&script)
+                .args(["--era", era.dir(), "--iso", &iso, "--out"])
+                .arg(assets_dir())
+                .status();
+            let outcome = match result {
+                Ok(status) if status.success() => Ok(()),
+                Ok(status) => Err(format!("extractor exited with {status}")),
+                Err(e) => Err(format!("cannot run python3: {e}")),
+            };
+            if let Err(words) = &outcome {
+                eprintln!("{}: could not build: {words}", era_title(era));
+            }
+            request.built(era, outcome);
+        }
+    }
+    std::fs::create_dir_all(data_dir()).map_err(|e| format!("cannot make {}: {e}", data_dir().display()))?;
+    std::fs::write(data_dir().join("iso-setup-done"), "answered; run bevel-linux --setup-isos to ask again\n")
+        .map_err(|e| format!("cannot remember the answer: {e}"))?;
+    let ready: Vec<&str> = request
+        .eras
+        .iter()
+        .filter(|(_, s)| *s == EraState::Ready)
+        .map(|(era, _)| era_title(*era))
+        .collect();
+    println!("Faithful eras: {}", if ready.is_empty() { "none yet (reduced mode)".into() } else { ready.join(", ") });
+    Ok(())
+}

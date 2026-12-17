@@ -72,8 +72,9 @@ fn main() {
             .or_else(|| pack_picture(pack.as_deref(), era, "logon/icon"));
         let frame = pack_picture(pack.as_deref(), era, logon::FRAME_PICTURE);
         // Account pictures from the pack: the era's own defaults, as a
-        // person who picked them would see (XP duck/guest, Vista/7 tiles).
-        let first = ["logon/user-picture-duck", "logon/user-picture-tile-10", "logon/default-picture"]
+        // person who picked them would see (XP kick/guest — Athrio's
+        // pick, lot 12 — Vista/7 tiles).
+        let first = ["logon/user-picture-kick", "logon/user-picture-duck", "logon/user-picture-tile-10", "logon/default-picture"]
             .iter()
             .find_map(|name| pack_picture(pack.as_deref(), era, name));
         let second = ["logon/user-picture-guest", "logon/guest-picture", "logon/user-picture-tile-11"]

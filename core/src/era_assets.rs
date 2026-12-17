@@ -427,6 +427,16 @@ pub fn expected_names(era: PackEra) -> &'static [&'static str] {
         "sounds/minimize", "sounds/navigate", "sounds/notify", "sounds/print-complete",
         "sounds/restore", "sounds/ring-in", "sounds/ring-out", "sounds/shutdown",
         "sounds/startup", "sounds/user-account-control", "wallpaper/default",
+        "themes/aero", "themes/classic", "wallpaper/img1", "wallpaper/img2",
+        "wallpaper/img3", "wallpaper/img4", "wallpaper/img5", "wallpaper/img6",
+        "wallpaper/img7", "wallpaper/img8", "wallpaper/img9", "wallpaper/img10",
+        "wallpaper/img11", "wallpaper/img12", "wallpaper/img13", "wallpaper/img14",
+        "wallpaper/img15", "wallpaper/img16", "wallpaper/img17", "wallpaper/img18",
+        "wallpaper/img19", "wallpaper/img20", "wallpaper/img21", "wallpaper/img22",
+        "wallpaper/img23", "wallpaper/img24", "wallpaper/img25", "wallpaper/img26",
+        "wallpaper/img27", "wallpaper/img28", "wallpaper/img29", "wallpaper/img30",
+        "wallpaper/img31", "wallpaper/img32", "wallpaper/img33", "wallpaper/img34",
+        "wallpaper/img35", "wallpaper/img36",
         ],
         PackEra::Seven => &[
         "cursors/alternate", "cursors/busy", "cursors/diagonal-nesw", "cursors/diagonal-nwse",
@@ -479,6 +489,17 @@ pub fn expected_names(era: PackEra) -> &'static [&'static str] {
         "sounds/notify", "sounds/print-complete", "sounds/restore", "sounds/ring-in",
         "sounds/ring-out", "sounds/shutdown", "sounds/startup", "sounds/user-account-control",
         "wallpaper/default",
+        "themes/aero", "themes/architecture", "themes/characters", "themes/landscapes",
+        "themes/nature", "themes/scenes", "themes/ease-basic", "themes/ease-classic",
+        "themes/ease-hc1", "themes/ease-hc2", "themes/ease-hcblack", "themes/ease-hcwhite",
+        "wallpaper/nature-img1", "wallpaper/nature-img2", "wallpaper/nature-img3", "wallpaper/nature-img4",
+        "wallpaper/nature-img5", "wallpaper/nature-img6", "wallpaper/landscapes-img7", "wallpaper/landscapes-img8",
+        "wallpaper/landscapes-img9", "wallpaper/landscapes-img10", "wallpaper/landscapes-img11", "wallpaper/landscapes-img12",
+        "wallpaper/architecture-img13", "wallpaper/architecture-img14", "wallpaper/architecture-img15", "wallpaper/architecture-img16",
+        "wallpaper/architecture-img17", "wallpaper/architecture-img18", "wallpaper/characters-img19", "wallpaper/characters-img20",
+        "wallpaper/characters-img21", "wallpaper/characters-img22", "wallpaper/characters-img23", "wallpaper/characters-img24",
+        "wallpaper/scenes-img25", "wallpaper/scenes-img26", "wallpaper/scenes-img27", "wallpaper/scenes-img28",
+        "wallpaper/scenes-img29", "wallpaper/scenes-img30",
         ],
     }
 }
@@ -745,8 +766,8 @@ mod tests {
             (PackEra::Win98, 82),
             (PackEra::Win2000, 0),
             (PackEra::Xp, 162),
-            (PackEra::Vista, 155),
-            (PackEra::Seven, 197),
+            (PackEra::Vista, 193),
+            (PackEra::Seven, 239),
         ] {
             let names = expected_names(era);
             assert_eq!(names.len(), count, "{}", era.dir());

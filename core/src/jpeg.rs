@@ -9,7 +9,9 @@
 //! (jdcolor.c). Decoded so, Bliss equals the installed BMP in every pixel
 //! (`xp_desktop::tests::bliss_decodes_to_the_installed_bitmap`).
 //!
-//! Only what such a file holds: 8-bit baseline (SOF0), one component or three (Y with 1x1, 2x1 or
+//! Baseline (SOF0) and progressive (SOF2, spectral selection and successive
+//! approximation — lot 12, for Vista's logon background, an Adobe progressive
+//! JPEG in imageres.dll), 8-bit, one component or three (Y with 1x1, 2x1 or
 //! 2x2 sampling, the chroma 1x1). Anything else gives `None`.
 
 use crate::display::Picture;
@@ -24,6 +26,13 @@ struct Component {
     /// The decoded samples, `bw * 8` wide (whole blocks).
     data: Vec<u8>,
     bw: usize,
+    bh: usize,
+    /// Blocks that really exist (a one-component scan carries only
+    /// these; interleaved scans pad the MCU grid to bw x bh).
+    aw: usize,
+    ah: usize,
+    /// The coefficients, block by block (progressive scans refine these).
+    coeffs: Vec<[i32; 64]>,
     pred: i32,
 }
 
@@ -135,13 +144,29 @@ pub fn decode(bytes: &[u8]) -> Option<Picture> {
     let (mut dc, mut ac) = (vec![Huffman::default(); 4], vec![Huffman::default(); 4]);
     let mut comps: Vec<Component> = Vec::new();
     let (mut width, mut height, mut restart) = (0usize, 0usize, 0usize);
+    let mut progressive = false;
     let mut i = 2;
     loop {
+        // Markers may be preceded by fill 0xFF bytes.
         if bytes.get(i) != Some(&0xFF) {
             return None;
         }
-        let marker = *bytes.get(i + 1)?;
+        let mut marker = *bytes.get(i + 1)?;
+        while marker == 0xFF {
+            i += 1;
+            marker = *bytes.get(i + 1)?;
+        }
+        if marker == 0xD9 {
+            break;
+        }
+        if (0xD0..=0xD7).contains(&marker) || marker == 0x01 {
+            i += 2;
+            continue;
+        }
         let len = usize::from(*bytes.get(i + 2)?) << 8 | usize::from(*bytes.get(i + 3)?);
+        if len < 2 {
+            return None;
+        }
         let seg = bytes.get(i + 4..i + 2 + len)?;
         match marker {
             0xDB => {
@@ -172,10 +197,11 @@ pub fn decode(bytes: &[u8]) -> Option<Picture> {
                     p += 17 + n;
                 }
             }
-            0xC0 => {
-                if seg[0] != 8 {
+            0xC0 | 0xC2 => {
+                if seg[0] != 8 || !comps.is_empty() {
                     return None;
                 }
+                progressive = marker == 0xC2;
                 height = usize::from(seg[1]) << 8 | usize::from(seg[2]);
                 width = usize::from(seg[3]) << 8 | usize::from(seg[4]);
                 for k in 0..usize::from(seg[5]) {
@@ -189,90 +215,294 @@ pub fn decode(bytes: &[u8]) -> Option<Picture> {
                         ta: 0,
                         data: Vec::new(),
                         bw: 0,
+                        bh: 0,
+                        aw: 0,
+                        ah: 0,
+                        coeffs: Vec::new(),
                         pred: 0,
                     });
                 }
+                geometry(width, height, &mut comps)?;
             }
-            0xC1..=0xC3 | 0xC5..=0xCF if marker != 0xC8 && marker != 0xCC => return None,
+            0xC1 | 0xC3 | 0xC5..=0xCF if marker != 0xC8 && marker != 0xCC => return None,
             0xDD => restart = usize::from(seg[0]) << 8 | usize::from(seg[1]),
             0xDA => {
-                for k in 0..usize::from(seg[0]) {
+                let ns = usize::from(*seg.first()?);
+                let mut scan_comps = Vec::new();
+                for k in 0..ns {
                     let id = *seg.get(1 + 2 * k)?;
                     let t = *seg.get(2 + 2 * k)?;
-                    let c = comps.iter_mut().find(|c| c.id == id)?;
-                    c.td = usize::from(t >> 4) & 3;
-                    c.ta = usize::from(t & 15) & 3;
+                    let idx = comps.iter().position(|c| c.id == id)?;
+                    comps[idx].td = usize::from(t >> 4) & 3;
+                    comps[idx].ta = usize::from(t & 15) & 3;
+                    scan_comps.push(idx);
                 }
-                return scan(&bytes[i + 2 + len..], width, height, restart, &mut comps, &quant, &dc, &ac);
+                let tail = seg.get(1 + 2 * ns..4 + 2 * ns)?;
+                let (ss, se, ah, al) = (usize::from(tail[0]), usize::from(tail[1]), u32::from(tail[2] >> 4), u32::from(tail[2] & 15));
+                let data = &bytes[i + 2 + len..];
+                let used = scan(data, restart, &mut comps, &scan_comps, &dc, &ac, ss, se, ah, al, progressive)?;
+                i += 2 + len + used;
+                continue;
             }
             _ => {}
         }
         i += 2 + len;
     }
+    finish(width, height, &mut comps, &quant)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn scan(data: &[u8], width: usize, height: usize, restart: usize, comps: &mut [Component], quant: &[[u16; 64]; 4], dc: &[Huffman], ac: &[Huffman]) -> Option<Picture> {
+/// Sizes every component's block grid; `None` for sampling this decoder
+/// does not read (Y 1x1/2x1/2x2, chroma 1x1, or one component).
+fn geometry(width: usize, height: usize, comps: &mut [Component]) -> Option<()> {
     if width == 0 || height == 0 || !(comps.len() == 1 || comps.len() == 3) {
         return None;
     }
     let (hmax, vmax) = (comps.iter().map(|c| c.h).max()?, comps.iter().map(|c| c.v).max()?);
-    let ok = comps.len() == 1 || ((comps[0].h, comps[0].v) == (hmax, vmax) && comps[1..].iter().all(|c| (c.h, c.v) == (1, 1)) && vmax <= 2 && hmax <= 2);
+    let ok = comps.len() == 1
+        || ((comps[0].h, comps[0].v) == (hmax, vmax) && comps[1..].iter().all(|c| (c.h, c.v) == (1, 1)) && vmax <= 2 && hmax <= 2);
     if !ok {
         return None;
     }
-    // A file of one component is read block by block whatever its sampling says.
     let single = comps.len() == 1;
     let (hmax, vmax) = if single { (1, 1) } else { (hmax, vmax) };
     let (mcux, mcuy) = (width.div_ceil(8 * hmax), height.div_ceil(8 * vmax));
     for c in comps.iter_mut() {
         let (h, v) = if single { (1, 1) } else { (c.h, c.v) };
         c.bw = mcux * h;
-        c.data = vec![0; c.bw * 8 * mcuy * v * 8];
+        c.bh = mcuy * v;
+        c.aw = (width * h).div_ceil(hmax).div_ceil(8).min(c.bw);
+        c.ah = (height * v).div_ceil(vmax).div_ceil(8).min(c.bh);
+        c.coeffs = vec![[0; 64]; c.bw * c.bh];
+        c.data = vec![0; c.bw * 8 * c.bh * 8];
     }
+    Some(())
+}
+
+/// One scan (baseline interleaved, or one progressive spectral band).
+/// Returns the entropy bytes consumed, so the marker loop can go on.
+#[allow(clippy::too_many_arguments)]
+fn scan(
+    data: &[u8],
+    restart: usize,
+    comps: &mut [Component],
+    scan_comps: &[usize],
+    dc: &[Huffman],
+    ac: &[Huffman],
+    ss: usize,
+    se: usize,
+    ah: u32,
+    al: u32,
+    progressive: bool,
+) -> Option<usize> {
+    if scan_comps.is_empty() || se > 63 || ss > se {
+        return None;
+    }
+    let single = comps.len() == 1;
+    let (hmax, vmax) = if single {
+        (1, 1)
+    } else {
+        (comps.iter().map(|c| c.h).max()?, comps.iter().map(|c| c.v).max()?)
+    };
+    // MCU grid: interleaved scans walk MCUs; a one-component scan walks
+    // that component's own blocks.
+    let interleaved = scan_comps.len() > 1;
+    let (units_x, units_y) = if interleaved {
+        (comps[0].bw / comps[0].h.max(1), comps[0].bh / comps[0].v.max(1))
+    } else {
+        let c = &comps[scan_comps[0]];
+        (c.aw, c.ah)
+    };
+    let _ = (hmax, vmax);
     let mut bits = Bits { data, pos: 0, acc: 0, n: 0 };
-    let mut block = [0i32; 64];
-    let mut count = 0;
-    for my in 0..mcuy {
-        for mx in 0..mcux {
+    let mut eobrun = 0usize;
+    let mut count = 0usize;
+    for c in comps.iter_mut() {
+        c.pred = 0;
+    }
+    for uy in 0..units_y {
+        for ux in 0..units_x {
             if restart > 0 && count > 0 && count % restart == 0 {
                 bits.restart();
+                eobrun = 0;
                 for c in comps.iter_mut() {
                     c.pred = 0;
                 }
             }
             count += 1;
-            for c in comps.iter_mut() {
-                let (h, v) = if single { (1, 1) } else { (c.h, c.v) };
+            for &idx in scan_comps {
+                let (h, v) = if interleaved && !single { (comps[idx].h, comps[idx].v) } else { (1, 1) };
                 for by in 0..v {
                     for bx in 0..h {
-                        block.fill(0);
-                        let t = u32::from(bits.decode(&dc[c.td])?);
-                        let diff = extend(bits.bits(t), t);
-                        c.pred += diff;
-                        block[0] = c.pred;
-                        let mut k = 1;
-                        while k < 64 {
-                            let rs = bits.decode(&ac[c.ta])?;
-                            let (r, s) = (usize::from(rs >> 4), u32::from(rs & 15));
-                            if s == 0 {
-                                if r == 15 {
-                                    k += 16;
-                                    continue;
+                        let (block_x, block_y) = if interleaved { (ux * h + bx, uy * v + by) } else { (ux, uy) };
+                        let bw = comps[idx].bw;
+                        let block = &mut comps[idx].coeffs[block_y * bw + block_x];
+                        if !progressive {
+                            let t = u32::from(bits.decode(&dc[comps[idx].td])?);
+                            comps[idx].pred += extend(bits.bits(t), t);
+                            block[0] = comps[idx].pred;
+                            let mut k = 1;
+                            while k < 64 {
+                                let rs = bits.decode(&ac[comps[idx].ta])?;
+                                let (r, s) = (usize::from(rs >> 4), u32::from(rs & 15));
+                                if s == 0 {
+                                    if r == 15 {
+                                        k += 16;
+                                        continue;
+                                    }
+                                    break;
                                 }
-                                break;
+                                k += r;
+                                if k > 63 {
+                                    return None;
+                                }
+                                block[ZIGZAG[k]] = extend(bits.bits(s), s);
+                                k += 1;
                             }
-                            k += r;
-                            if k > 63 {
-                                return None;
+                        } else if ss == 0 {
+                            // DC first (ah = 0) or DC refinement.
+                            if ah == 0 {
+                                let t = u32::from(bits.decode(&dc[comps[idx].td])?);
+                                comps[idx].pred += extend(bits.bits(t), t);
+                                block[0] = comps[idx].pred << al;
+                            } else if bits.bit() == 1 {
+                                block[0] |= 1 << al;
                             }
-                            block[ZIGZAG[k]] = extend(bits.bits(s), s);
-                            k += 1;
+                        } else {
+                            ac_scan(&mut bits, &ac[comps[idx].ta], block, ss, se, ah, al, &mut eobrun)?;
                         }
-                        let (x0, y0) = ((mx * h + bx) * 8, (my * v + by) * 8);
-                        idct(&block, &quant[c.tq], &mut c.data, c.bw * 8, x0, y0);
                     }
                 }
+            }
+        }
+    }
+    Some(bits.pos)
+}
+
+/// One progressive AC block: first transmission (ah = 0) or refinement,
+/// with the end-of-block run shared across the scan.
+#[allow(clippy::too_many_arguments)]
+fn ac_scan(bits: &mut Bits, table: &Huffman, block: &mut [i32; 64], ss: usize, se: usize, ah: u32, al: u32, eobrun: &mut usize) -> Option<()> {
+    let p1 = 1i32 << al;
+    // A refinement correction bit for a coefficient already nonzero.
+    let correct = |bits: &mut Bits, coef: &mut i32| {
+        if bits.bit() == 1 && *coef & p1 == 0 {
+            *coef += if *coef > 0 { p1 } else { -p1 };
+        }
+    };
+    if ah == 0 {
+        if *eobrun > 0 {
+            *eobrun -= 1;
+            return Some(());
+        }
+        let mut k = ss;
+        while k <= se {
+            let rs = bits.decode(table)?;
+            let (r, s) = (usize::from(rs >> 4), u32::from(rs & 15));
+            if s == 0 {
+                if r == 15 {
+                    k += 16;
+                    continue;
+                }
+                *eobrun = 1usize << r;
+                if r > 0 {
+                    *eobrun += bits.bits(r as u32) as usize;
+                }
+                *eobrun -= 1;
+                break;
+            }
+            let value = extend(bits.bits(s), s) << al;
+            k += r;
+            if k > se {
+                return None;
+            }
+            block[ZIGZAG[k]] = value;
+            k += 1;
+        }
+        return Some(());
+    }
+    // Refinement.
+    if *eobrun > 0 {
+        for k in ss..=se {
+            let coef = &mut block[ZIGZAG[k]];
+            if *coef != 0 {
+                correct(bits, coef);
+            }
+        }
+        *eobrun -= 1;
+        return Some(());
+    }
+    let mut k = ss;
+    while k <= se {
+        let rs = bits.decode(table)?;
+        let (r, s) = (usize::from(rs >> 4), u32::from(rs & 15));
+        if s == 0 {
+            if r == 15 {
+                // ZRL: skip 16 zero coefficients, correcting the nonzero
+                // ones passed on the way.
+                let mut left = 16;
+                while left > 0 && k <= se {
+                    let coef = &mut block[ZIGZAG[k]];
+                    if *coef != 0 {
+                        correct(bits, coef);
+                    } else {
+                        left -= 1;
+                    }
+                    k += 1;
+                }
+                continue;
+            }
+            *eobrun = 1usize << r;
+            if r > 0 {
+                *eobrun += bits.bits(r as u32) as usize;
+            }
+            // The rest of this block still takes its correction bits;
+            // the run then covers the following blocks.
+            for kk in k..=se {
+                let coef = &mut block[ZIGZAG[kk]];
+                if *coef != 0 {
+                    correct(bits, coef);
+                }
+            }
+            *eobrun -= 1;
+            break;
+        }
+        if s != 1 {
+            return None;
+        }
+        let value = if bits.bit() == 1 { p1 } else { -p1 };
+        // Skip r zero coefficients, correcting nonzero ones passed.
+        let mut left = r;
+        loop {
+            if k > se {
+                return None;
+            }
+            let coef = &mut block[ZIGZAG[k]];
+            if *coef != 0 {
+                correct(bits, coef);
+            } else if left == 0 {
+                break;
+            } else {
+                left -= 1;
+            }
+            k += 1;
+        }
+        block[ZIGZAG[k]] = value;
+        k += 1;
+    }
+    Some(())
+}
+
+/// Coefficients to pixels: the IDCT per block, fancy chroma upsampling,
+/// YCbCr conversion — the baseline path's ending, shared.
+fn finish(width: usize, height: usize, comps: &mut [Component], quant: &[[u16; 64]; 4]) -> Option<Picture> {
+    if comps.is_empty() || comps.iter().any(|c| c.coeffs.is_empty()) {
+        return None;
+    }
+    for c in comps.iter_mut() {
+        for by in 0..c.bh {
+            for bx in 0..c.bw {
+                let block = c.coeffs[by * c.bw + bx];
+                idct(&block, &quant[c.tq], &mut c.data, c.bw * 8, bx * 8, by * 8);
             }
         }
     }
@@ -287,6 +517,7 @@ fn scan(data: &[u8], width: usize, height: usize, restart: usize, comps: &mut [C
         }
         return Some(Picture { width: width as i32, height: height as i32, pixels });
     }
+    let (hmax, vmax) = (comps[0].h, comps[0].v);
     let (cw, ch) = (width.div_ceil(hmax), height.div_ceil(vmax));
     let cb = upsample(&comps[1].data, comps[1].bw * 8, cw, ch, hmax, vmax, width, height);
     let cr = upsample(&comps[2].data, comps[2].bw * 8, cw, ch, hmax, vmax, width, height);
@@ -445,4 +676,25 @@ fn odd(t0: i64, t1: i64, t2: i64, t3: i64, f: [i64; 9]) -> (i64, i64, i64, i64) 
     let (z1, z2) = (z1 * -f0_899, z2 * -f2_562);
     let (z3, z4) = (z3 * -f1_961 + z5, z4 * -f0_390 + z5);
     (t0 + z1 + z3, t1 + z2 + z4, t2 + z2 + z3, t3 + z1 + z4)
+}
+
+#[cfg(test)]
+mod tests {
+    /// A progressive JPEG (spectral selection + successive approximation,
+    /// 2x2 sampling) generated for this test: decodes to the same pixels
+    /// libjpeg gives (channel sum pinned). Vista's logon background is
+    /// the same kind of file (Adobe progressive, lot 12).
+    #[test]
+    fn progressive_decodes() {
+        const BYTES: &[u8] = &[255, 216, 255, 224, 0, 16, 74, 70, 73, 70, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0, 255, 219, 0, 67, 0, 3, 2, 2, 3, 2, 2, 3, 3, 3, 3, 4, 3, 3, 4, 5, 8, 5, 5, 4, 4, 5, 10, 7, 7, 6, 8, 12, 10, 12, 12, 11, 10, 11, 11, 13, 14, 18, 16, 13, 14, 17, 14, 11, 11, 16, 22, 16, 17, 19, 20, 21, 21, 21, 12, 15, 23, 24, 22, 20, 24, 18, 20, 21, 20, 255, 219, 0, 67, 1, 3, 4, 4, 5, 4, 5, 9, 5, 5, 9, 20, 13, 11, 13, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 255, 194, 0, 17, 8, 0, 24, 0, 32, 3, 1, 34, 0, 2, 17, 1, 3, 17, 1, 255, 196, 0, 23, 0, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 0, 6, 8, 255, 196, 0, 24, 1, 0, 2, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 7, 3, 6, 8, 255, 218, 0, 12, 3, 1, 0, 2, 16, 3, 16, 0, 0, 1, 231, 247, 180, 175, 192, 54, 105, 237, 43, 231, 51, 199, 122, 171, 89, 125, 247, 168, 214, 127, 255, 196, 0, 22, 16, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 255, 218, 0, 8, 1, 1, 0, 1, 5, 2, 76, 34, 97, 19, 8, 152, 68, 194, 38, 17, 48, 137, 132, 76, 34, 97, 19, 8, 152, 79, 255, 196, 0, 25, 17, 0, 3, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 33, 3, 4, 49, 255, 218, 0, 8, 1, 3, 1, 1, 63, 1, 92, 211, 148, 92, 211, 148, 95, 177, 146, 81, 126, 198, 73, 79, 255, 196, 0, 23, 17, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 1, 3, 255, 218, 0, 8, 1, 2, 1, 1, 63, 1, 29, 161, 218, 11, 96, 182, 255, 196, 0, 21, 16, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 49, 255, 218, 0, 8, 1, 1, 0, 6, 63, 2, 136, 136, 136, 136, 136, 136, 255, 196, 0, 21, 16, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 49, 255, 218, 0, 8, 1, 1, 0, 1, 63, 33, 153, 50, 100, 201, 147, 38, 76, 153, 50, 100, 207, 255, 218, 0, 12, 3, 1, 0, 2, 0, 3, 0, 0, 0, 16, 109, 167, 94, 255, 196, 0, 20, 17, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32, 255, 218, 0, 8, 1, 3, 1, 1, 63, 16, 8, 152, 135, 255, 196, 0, 22, 17, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 97, 0, 16, 255, 218, 0, 8, 1, 2, 1, 1, 63, 16, 73, 53, 47, 255, 196, 0, 21, 16, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 241, 255, 218, 0, 8, 1, 1, 0, 1, 63, 16, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 255, 217];
+        let picture = super::decode(BYTES).expect("progressive decodes");
+        assert_eq!((picture.width, picture.height), (32, 24));
+        let sum: u64 = picture
+            .pixels
+            .iter()
+            .map(|&px| u64::from(px & 0xFF) + u64::from((px >> 8) & 0xFF) + u64::from((px >> 16) & 0xFF))
+            .sum();
+        assert_eq!(sum, 266_833);
+        assert_eq!(picture.pixels[0] & 0xFF_FFFF, 0x00_0102);
+    }
 }

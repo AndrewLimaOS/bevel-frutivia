@@ -27,12 +27,11 @@
 //! asset pack may supply the background picture and the sounds named below, hash
 //! verified by the loader, `era_assets`):
 //!
-//! - Windows 95/98: the teal desktop with the network/password dialog centred
-//!   ("Enter Network Password" / "Enter Windows Password"), user list, OK/Cancel.
-//!   The password field is drawn **disabled and empty, and takes no typing**: it is
-//!   there because the dialog had one, and the caption under it says the password
-//!   is asked by the system itself, never here. (95/98 had no real lock; Cancel
-//!   entering the desktop is theirs, kept.)
+//! - Windows 95/98: the teal desktop with the logon dialog centred, user list,
+//!   OK/Cancel. **No password field is drawn in any look** (Athrio, lot 12:
+//!   "não precisa pôr o campo de senha nas versões Windows" — Windows itself
+//!   asks, so our screens do not even paint the box). (95/98 had no real lock;
+//!   Cancel entering the desktop is theirs, kept.)
 //! - Windows 2000: the blue desktop, the "Log On to Windows" dialog, and the
 //!   "Press Ctrl+Alt+Del to log on" prompt (`State::SecureAttention`). Ctrl+Alt+Del
 //!   is the system's secure attention sequence and cannot (and must not) be taken
@@ -240,9 +239,6 @@ impl Button {
 pub enum Hit {
     User(usize),
     Button(Button),
-    /// The classic dialog's disabled password field: clicking it does nothing,
-    /// ever — it takes no typing (see the module note).
-    Field,
     Background,
 }
 
@@ -340,7 +336,7 @@ impl Screen {
         let hit = layout.hit(x, y);
         let lit = match hit {
             Hit::User(_) | Hit::Button(_) => Some(hit),
-            Hit::Field | Hit::Background => None,
+            Hit::Background => None,
         };
         let changed = lit != self.hover;
         self.hover = lit;
@@ -377,7 +373,7 @@ impl Screen {
                 Hit::Button(Button::SystemLock) => Action::SystemLock,
                 Hit::Button(Button::Ok) => self.choose(self.selected, now_ms),
                 Hit::Button(Button::Cancel) => Action::Dismiss,
-                Hit::Button(_) | Hit::Field | Hit::Background => Action::None,
+                Hit::Button(_) | Hit::Background => Action::None,
             },
         }
     }
@@ -483,22 +479,15 @@ pub struct Layout {
     pub buttons: Vec<(Button, Rect)>,
     /// The classic dialog, where the look has one.
     pub dialog: Option<Rect>,
-    /// The classic dialog's disabled password field, where it stands.
-    pub field: Option<Rect>,
     /// Where the heading stands ("welcome", "Please wait", the dialog's text).
     pub heading: Rect,
 }
 
 impl Layout {
-    /// What is at a point (buttons first, then users, then the field).
+    /// What is at a point (buttons first, then users).
     pub fn hit(&self, x: i32, y: i32) -> Hit {
         if let Some(&(button, _)) = self.buttons.iter().find(|(_, r)| r.contains(x, y)) {
             return Hit::Button(button);
-        }
-        // The field stands inside the single user's cell (glass looks);
-        // it wins the hit so clicking it never picks the user.
-        if self.field.is_some_and(|r| r.contains(x, y)) {
-            return Hit::Field;
         }
         if let Some(cell) = self.users.iter().find(|c| c.cell.contains(x, y)) {
             return Hit::User(cell.user);
@@ -538,7 +527,7 @@ fn layout_classic(era: Era, state: State, count: usize, screen: Rect) -> Layout 
     let users_shown = shown_users(state, count);
     let choosing = state == State::ChooseUser;
     // The dialog grows with the user list (rows of 20) and holds the disabled
-    // password field under it in every state but the Ctrl+Alt+Del prompt.
+    // No password field under it, in any state (lot 12).
     let list_h = if choosing { (users_shown.len() as i32 * 20 + 4).min(screen.h - 190) } else { 34 };
     let w = 400.min(screen.w - 16).max(280);
     let h = (150 + list_h).min(screen.h - 16).max(180);
@@ -546,7 +535,6 @@ fn layout_classic(era: Era, state: State, count: usize, screen: Rect) -> Layout 
     let inner = dialog.inset(12, 30, 12, 12);
     let heading = Rect::new(inner.x, inner.y, inner.w, 28);
     let mut users = Vec::new();
-    let mut field = None;
     if state != State::SecureAttention {
         if choosing {
             let list = Rect::new(inner.x, heading.bottom() + 4, inner.w, list_h);
@@ -556,12 +544,10 @@ fn layout_classic(era: Era, state: State, count: usize, screen: Rect) -> Layout 
                     users.push(UserCell { user, cell, picture: Rect::new(cell.x, cell.y, 0, 0), name: cell.inset(6, 0, 6, 0) });
                 }
             }
-            field = Some(Rect::new(inner.x + 92, list.bottom() + 10, inner.w - 92, 21));
         } else {
             let user = users_shown[0];
             let cell = Rect::new(inner.x, heading.bottom() + 4, inner.w, 30);
             users.push(UserCell { user, cell, picture: Rect::new(cell.x, cell.y, 0, 0), name: cell });
-            field = Some(Rect::new(inner.x + 92, cell.bottom() + 8, inner.w - 92, 21));
         }
     }
     let _ = era;
@@ -585,7 +571,7 @@ fn layout_classic(era: Era, state: State, count: usize, screen: Rect) -> Layout 
             buttons.push((Button::Ok, Rect::new(dialog.right() - 12 - 75 - 8 - 75, by, 75, 23)));
         }
     }
-    Layout { look: Look::Classic(era), state, window: screen, users, buttons, dialog: Some(dialog), field, heading }
+    Layout { look: Look::Classic(era), state, window: screen, users, buttons, dialog: Some(dialog), heading }
 }
 
 fn layout_xp(state: State, count: usize, screen: Rect) -> Layout {
@@ -624,7 +610,7 @@ fn layout_xp(state: State, count: usize, screen: Rect) -> Layout {
         buttons.push((Button::SwitchUser, Rect::new(screen.right() - 24 - 150, screen.bottom() - band + (band - 32) / 2, 150, 32)));
         buttons.push((Button::SystemLock, Rect::new(screen.right() - 24 - 150 - 8 - 210, screen.bottom() - band + (band - 32) / 2, 210, 32)));
     }
-    Layout { look: Look::Xp, state, window: screen, users, buttons, dialog: None, field: None, heading }
+    Layout { look: Look::Xp, state, window: screen, users, buttons, dialog: None, heading }
 }
 
 fn layout_glass(look: Look, state: State, count: usize, screen: Rect) -> Layout {
@@ -663,13 +649,6 @@ fn layout_glass(look: Look, state: State, count: usize, screen: Rect) -> Layout 
         });
     }
     let heading = Rect::new(screen.x + 24, screen.y + 20, screen.w - 48, 64);
-    // The password field the originals drew under the single user: inert
-    // here (never typed into; the system asks), with its blue arrow.
-    let field = if choosing {
-        None
-    } else {
-        users.first().map(|cell| Rect::new(cell.cell.x + (cell.cell.w - 232) / 2, cell.name.bottom() + 4, 196, 30))
-    };
     let mut buttons = Vec::new();
     if !matches!(state, State::Welcome { .. } | State::LoggingOff { .. } | State::Waiting { .. }) {
         // Bottom right, as Vista/7 had them: Ease of Access, Switch User (from
@@ -697,7 +676,7 @@ fn layout_glass(look: Look, state: State, count: usize, screen: Rect) -> Layout 
         }
         buttons.push((Button::Accessibility, Rect::new(screen.x + 24, by, 44, 36)));
     }
-    Layout { look, state, window: screen, users, buttons, dialog: None, field, heading }
+    Layout { look, state, window: screen, users, buttons, dialog: None, heading }
 }
 
 /// One user as painted: their real picture where the platform read one (`None`:
@@ -931,8 +910,8 @@ fn paint_classic(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, screen: &Sc
     let title_text = match (screen.look, screen.state) {
         (_, State::Locked { .. }) => "Computer Locked",
         (_, State::SecureAttention) => "Log On to Windows",
-        (Look::Classic(Era::Win95), _) => "Enter Network Password",
-        (Look::Classic(Era::Win98), _) => "Enter Windows Password",
+        (Look::Classic(Era::Win95), _) => "Welcome to Windows",
+        (Look::Classic(Era::Win98), _) => "Welcome to Windows",
         _ => "Log On to Windows",
     };
     fonts.bold.draw(fb, title.x + 4, title.y + (title.h - fonts.bold.height) / 2, title_text, rgb(0xFFFFFF));
@@ -954,8 +933,8 @@ fn paint_classic(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, screen: &Sc
         State::LoggingOff { .. } => "Logging off...".to_string(),
         State::Waiting { .. } => format!("Please wait: signing in as {} is Windows' own screen.", user.name),
         State::ChooseUser => match screen.look {
-            Look::Classic(Era::Win2000) => "Type a user name and password to log on to Windows.".to_string(),
-            _ => "Enter your user name and password to log on.".to_string(),
+            Look::Classic(Era::Win2000) => "Choose a user name to log on to Windows.".to_string(),
+            _ => "Choose your user name to log on.".to_string(),
         },
     };
     for (i, line) in heading.lines().enumerate() {
@@ -988,17 +967,6 @@ fn paint_classic(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, screen: &Sc
         sunken(fb, field, c);
         let text = fonts.regular.elide(&user.name, field.w - 8);
         fonts.regular.draw(fb, field.x + 4, field.y + (field.h - fonts.regular.height) / 2, &text, c.text);
-    }
-
-    // The password field: drawn as the dialog had it, disabled and empty, with
-    // the caption that says who really asks. It takes no typing (module note).
-    if let Some(field) = layout.field {
-        fonts.regular.draw(fb, field.x - 92, field.y + 4, "Password:", c.text);
-        fb.fill(field, mix(c.face, rgb(0xFFFFFF), 90));
-        sunken(fb, field, c);
-        let caption = "Asked by Windows itself, never here.";
-        let caption = fonts.regular.elide(caption, field.w);
-        fonts.regular.draw(fb, field.x, field.bottom() + 3, &caption, c.shadow);
     }
 
     for &(button, r) in &layout.buttons {
@@ -1328,26 +1296,6 @@ fn paint_glass(fb: &mut Framebuffer, screen: &Screen, layout: &Layout, shown: &S
         }
     }
 
-    // The inert password field with its blue arrow, as the originals drew
-    // it under the single user. It takes no typing (module note): the
-    // caption under it says who really asks.
-    if let Some(field) = layout.field {
-        if matches!(screen.state, State::ChooseUser | State::Locked { .. }) {
-            fb.fill(field, rgb(0xFFFFFF));
-            fb.frame(field, rgb(0x7E97AD), rgb(0x7E97AD));
-            let hint = detail_font.elide("Password", field.w - 12);
-            detail_font.draw(fb, field.x + 8, field.y + (field.h - detail_font.height) / 2, &hint, rgb(0x6E7E8E));
-            let arrow = Rect::new(field.right() + 6, field.y, 30, field.h);
-            gradient_v(fb, arrow, rgb(0x5B9BD5), rgb(0x2E6DA8));
-            fb.frame(arrow, rgb(0xCFE2F2), rgb(0x1D4E79));
-            for i in 0..7 {
-                fb.vline(arrow.x + 10 + i, arrow.y + arrow.h / 2 - (6 - i), (6 - i) * 2 + 1, rgb(0xFFFFFF));
-            }
-            let caption = "Asked by Windows itself, never here.";
-            centred(fb, detail_font, Rect::new(field.x - 20, field.bottom() + 4, field.w + 76, detail_font.height), caption, rgb(0xD8E6F2), true);
-        }
-    }
-
     // The branding: basebrd's picture from the pack, centred on the glass
     // strip; without it, the look's name in words.
     if let Some(branding) = shown.branding {
@@ -1477,17 +1425,15 @@ mod tests {
         assert_eq!(s.tick(LOGGING_OFF_MS), Action::LogOff);
     }
 
-    /// No state takes typing: the classic dialog's password field is inert,
-    /// letter keys do nothing in the user list, and the Ctrl+Alt+Del prompt
-    /// hands over to the system instead of pretending to be it.
+    /// No state takes typing and no password field is drawn anywhere
+    /// (lot 12): letter keys do nothing in the user list, and the
+    /// Ctrl+Alt+Del prompt hands over to the system instead of
+    /// pretending to be it.
     #[test]
     fn logon_never_collects_a_password() {
         let screen_rect = Rect::new(0, 0, 960, 540);
         let mut s = Screen::new(Look::Classic(Era::Win98), users(), State::ChooseUser, 0);
         let l = layout(s.look, s.state, s.users.len(), screen_rect);
-        let field = l.field.expect("the classic dialog draws its field");
-        assert_eq!(l.hit(field.x + 2, field.y + 2), Hit::Field);
-        assert_eq!(s.click(&l, field.x + 2, field.y + 2, 0), Action::None, "the field is inert");
         assert_eq!(s.key(Key::Other, 0), Action::None, "typing goes nowhere");
         assert_eq!(s.state, State::ChooseUser);
         // Keyboard choice still works, and Enter chooses.
@@ -1498,8 +1444,6 @@ mod tests {
         let mut s = Screen::new(Look::Classic(Era::Win2000), users(), State::SecureAttention, 0);
         assert_eq!(s.key(Key::Other, 0), Action::SystemLock, "the real Ctrl+Alt+Del screen is the system's");
         assert_eq!(s.key(Key::Escape, 0), Action::Dismiss);
-        let l = layout(s.look, s.state, s.users.len(), screen_rect);
-        assert!(l.field.is_none(), "the prompt has no field at all");
     }
 
     /// Layouts fit the screen at the sizes the bar gives them, buttons do not
@@ -1572,19 +1516,16 @@ mod tests {
         }
     }
 
-    /// Lot 11: the glass looks draw the originals' password field and
-    /// blue arrow under the single user, inert like the classic one;
-    /// 7's power button carries its options arrow, Vista's does not;
-    /// XP's choose screen and welcome screen differ (logo/help against
-    /// the italic word).
+    /// Lot 12: no password field is drawn in the glass looks either
+    /// (Windows asks, we do not even paint the box); 7's power button
+    /// carries its options arrow, Vista's does not; XP's choose screen
+    /// and welcome screen differ (logo/help against the italic word).
     #[test]
-    fn logon_glass_field_inert_and_seven_power_arrow() {
+    fn logon_no_password_field_and_seven_power_arrow() {
         let screen_rect = Rect::new(0, 0, 1280, 720);
         for look in [Look::Vista, Look::Seven] {
             let mut s = Screen::new(look, users(), State::Locked { user: 0 }, 0);
             let l = layout(look, s.state, s.users.len(), screen_rect);
-            let field = l.field.expect("the glass field stands");
-            assert_eq!(l.hit(field.x + 2, field.y + 2), Hit::Field, "{look:?}");
             assert_eq!(s.key(Key::Other, 0), Action::Dismiss, "typing lifts the curtain, never enters a field");
             assert_eq!(l.button(Button::PowerMenu).is_some(), look == Look::Seven, "{look:?}");
             if let Some(menu) = l.button(Button::PowerMenu) {
