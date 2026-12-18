@@ -1,5 +1,10 @@
 //! Cargo build script for the Windows programs. The MSVC linker accepts a .res
-//! alongside its object files, so a plain cargo build embeds, in every program:
+//! alongside its object files, and the GNU linker accepts the same .res turned
+//! into a COFF object by windres (mingw-w64's resource compiler; without one
+//! in reach the GNU build goes on without the resource, as it did before
+//! 2026-12-17, when a GNU test package reached a real Windows PC with no
+//! icon, no version information and no manifest at all), so a plain cargo
+//! build embeds, in every program:
 //! - the icons from the core;
 //! - the version information Windows shows in a file's Properties > Details (file and product
 //!   version from the workspace version, the product name, the publisher, a plain description,
@@ -87,7 +92,8 @@ fn main() {
     if env::var("CARGO_PKG_NAME").as_deref() == Ok("restore-taskbar") {
         build_stamp();
     }
-    if env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
+    let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
+    if target_env != "msvc" && target_env != "gnu" {
         return;
     }
     let program = env::var("CARGO_PKG_NAME").unwrap();
@@ -140,13 +146,13 @@ fn main() {
     group.extend_from_slice(&(SIZES.len() as u16).to_le_bytes());
     for (i, size) in SIZES.into_iter().enumerate() {
         let source = if size.is_multiple_of(32) { &large } else { &small };
-        let image = bitmap(source, size);
+        let (image, bits) = bitmap(source, size);
         let id = (i + 1) as u16;
         resource(&mut res, RT_ICON, id, 0x1010, &image);
         // A group entry names its RT_ICON. Zero in a dimension byte means 256.
-        group.extend_from_slice(&[size as u8, size as u8, 16, 0]);
+        group.extend_from_slice(&[size as u8, size as u8, if bits == 4 { 16 } else { 0 }, 0]);
         group.extend_from_slice(&1u16.to_le_bytes()); // planes
-        group.extend_from_slice(&4u16.to_le_bytes()); // bits per pixel
+        group.extend_from_slice(&bits.to_le_bytes()); // bits per pixel
         group.extend_from_slice(&(image.len() as u32).to_le_bytes());
         group.extend_from_slice(&id.to_le_bytes());
     }
@@ -154,9 +160,36 @@ fn main() {
     resource(&mut res, RT_VERSION, 1, 0x0030, &version_info(&program));
     // ID 1: the manifest Windows reads when it starts the program.
     resource(&mut res, RT_MANIFEST, 1, 0x0030, MANIFEST.as_bytes());
-    let path = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("program-icon.res");
+    let out_dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    let path = out_dir.join("program-icon.res");
     fs::write(&path, res).expect("write executable icon resource");
-    println!("cargo:rustc-link-arg-bin={program}={}", path.display());
+    if target_env == "msvc" {
+        println!("cargo:rustc-link-arg-bin={program}={}", path.display());
+        return;
+    }
+    // GNU: the linker takes objects, not .res files, so windres turns the .res
+    // into one. $WINDRES names it when it is not on PATH under a usual name.
+    // No windres, or one that refuses: the build goes on without the resource
+    // and says so, instead of failing a build that worked before.
+    let object = out_dir.join("program-icon.o");
+    let named = env::var_os("WINDRES").map(PathBuf::from);
+    let candidates: Vec<PathBuf> = named
+        .into_iter()
+        .chain(["x86_64-w64-mingw32-windres", "windres"].into_iter().map(PathBuf::from))
+        .collect();
+    for windres in candidates {
+        let done = quiet::command(&windres)
+            .args(["--input-format=res", "--output-format=coff", "-i"])
+            .arg(&path)
+            .arg("-o")
+            .arg(&object)
+            .output();
+        if matches!(&done, Ok(out) if out.status.success()) && object.is_file() {
+            println!("cargo:rustc-link-arg-bin={program}={}", object.display());
+            return;
+        }
+    }
+    println!("cargo:warning={program}: no windres in reach, so this GNU build carries no icon, version information or manifest");
 }
 
 // Every process started without a window (`platform/winkit/src/quiet.rs`, as winkit's build script).
@@ -272,28 +305,43 @@ fn resource(out: &mut Vec<u8>, kind: u16, id: u16, flags: u16, data: &[u8]) {
 }
 
 /// An icon DIB has a bottom-up color bitmap followed by a 1-bit transparency mask.
-/// The programs' icons fit a 16-color palette and have fully opaque or transparent pixels.
-fn bitmap(icon: &Icon, size: usize) -> Vec<u8> {
+/// The programs' icons have fully opaque or transparent pixels. Most fit a
+/// 16-color palette (4 bits); the richer ones (Chess Titans' piece, found
+/// 2026-12-17 when the GNU build first ran this script) take a 256-color
+/// palette (8 bits), their colors rounded down a channel step at a time
+/// until they fit — the same source gives the same bytes either way.
+fn bitmap(icon: &Icon, size: usize) -> (Vec<u8>, u16) {
     let side = icon.width as usize;
     assert_eq!(icon.height, icon.width);
     assert!(size.is_multiple_of(side));
     let scale = size / side;
-    let mut palette: Vec<_> = icon.pixels.iter().map(|&p| p & 0x00ff_ffff).collect();
-    palette.sort_unstable();
-    palette.dedup();
-    assert!(palette.len() <= 16);
+    // Round each channel to `keep` bits until at most 256 colors stand.
+    let mut keep = 8u32;
+    let (palette, rounded) = loop {
+        let mask = if keep == 8 { 0x00ff_ffff } else { let m = (0xffu32 << (8 - keep)) & 0xff; (m << 16) | (m << 8) | m };
+        let rounded: Vec<u32> = icon.pixels.iter().map(|&p| p & mask).collect();
+        let mut palette: Vec<u32> = rounded.clone();
+        palette.sort_unstable();
+        palette.dedup();
+        if palette.len() <= 256 || keep == 1 {
+            break (palette, rounded);
+        }
+        keep -= 1;
+    };
+    let bits: u16 = if palette.len() <= 16 { 4 } else { 8 };
+    let entries = if bits == 4 { 16 } else { 256 };
 
     let mut data = Vec::new();
     data.extend_from_slice(&40u32.to_le_bytes()); // BITMAPINFOHEADER
     data.extend_from_slice(&(size as u32).to_le_bytes());
     data.extend_from_slice(&(2 * size as u32).to_le_bytes()); // includes the mask
     data.extend_from_slice(&1u16.to_le_bytes());
-    data.extend_from_slice(&4u16.to_le_bytes());
-    data.extend_from_slice(&[0; 24]); // uncompressed, full 16-entry color table
-    for i in 0..16 {
+    data.extend_from_slice(&bits.to_le_bytes());
+    data.extend_from_slice(&[0; 24]); // uncompressed, full color table
+    for i in 0..entries {
         data.extend_from_slice(&palette.get(i).copied().unwrap_or(0).to_le_bytes());
     }
-    let color_stride = size.div_ceil(8) * 4;
+    let color_stride = if bits == 4 { size.div_ceil(8) * 4 } else { size.div_ceil(4) * 4 };
     let mask_stride = size.div_ceil(32) * 4;
     let color_start = data.len();
     let mask_start = color_start + color_stride * size;
@@ -301,14 +349,18 @@ fn bitmap(icon: &Icon, size: usize) -> Vec<u8> {
     for y in 0..size {
         let row = size - 1 - y;
         for x in 0..size {
-            let pixel = icon.pixels[(y / scale) * side + x / scale];
-            if pixel >> 24 == 0 {
+            let at = (y / scale) * side + x / scale;
+            if icon.pixels[at] >> 24 == 0 {
                 data[mask_start + row * mask_stride + x / 8] |= 0x80 >> (x % 8);
             } else {
-                let index = palette.binary_search(&(pixel & 0x00ff_ffff)).unwrap() as u8;
-                data[color_start + row * color_stride + x / 2] |= if x % 2 == 0 { index << 4 } else { index };
+                let index = palette.binary_search(&rounded[at]).unwrap() as u8;
+                if bits == 4 {
+                    data[color_start + row * color_stride + x / 2] |= if x % 2 == 0 { index << 4 } else { index };
+                } else {
+                    data[color_start + row * color_stride + x] = index;
+                }
             }
         }
     }
-    data
+    (data, bits)
 }

@@ -35,7 +35,7 @@ Work in progress. There is no public release yet — development happens on the 
 
 Bevel Frutivia started as a fork of [Bevel95](https://github.com/madkmedia/Bevel95) by madkmedia and grew into its own project: Linux support, era login screens, ISO-extracted faithful assets and the Frutivia flavor. Full history is preserved in this repository.
 
-Licensed under the **GPL-3.0**, like the original. Windows is a trademark of Microsoft; this project is not affiliated with or endorsed by Microsoft.
+Licensed under the **GPL-3.0**, like the original. To support the original Bevel95, see https://patreon.com/madkmedia. Windows is a trademark of Microsoft; this project is not affiliated with or endorsed by Microsoft.
 
 By Andrew Lima.
 
@@ -78,7 +78,7 @@ Em desenvolvimento. Ainda não há release pública — o trabalho acontece na b
 
 O Bevel Frutivia começou como fork do [Bevel95](https://github.com/madkmedia/Bevel95), de madkmedia, e virou projeto próprio: suporte a Linux, login por era, assets fiéis extraídos da ISO e o sabor Frutivia. O histórico completo está preservado neste repositório.
 
-Licenciado sob a **GPL-3.0**, como o original. Windows é marca da Microsoft; este projeto não é afiliado nem endossado pela Microsoft.
+Licenciado sob a **GPL-3.0**, como o original. Para apoiar o Bevel95 original, veja https://patreon.com/madkmedia. Windows é marca da Microsoft; este projeto não é afiliado nem endossado pela Microsoft.
 
 Por Andrew Lima.
 

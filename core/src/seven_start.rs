@@ -167,7 +167,7 @@ pub fn vista_menu(user: &str, programs: &[(String, Option<Icon>)], max_h: i32, g
         });
     }
     entries.push(MenuEntry::item("Shut Down", None));
-    entries.push(MenuEntry::item("Lock this computer", None));
+    entries.push(MenuEntry::item("Lock (Windows)", None));
     entries.push(MenuEntry::submenu("Shut Down options", None));
     Menu { entries, user: user.to_string(), seven: Some(shape), ..Menu::default() }
 }
@@ -177,18 +177,25 @@ pub fn vista_menu(user: &str, programs: &[(String, Option<Icon>)], max_h: i32, g
 pub enum VistaPower {
     SwitchUser,
     LogOff,
-    Lock,
+    /// The system's real lock (`LockWorkStation`): Windows asks, as Win+L.
+    LockWindows,
+    /// The era's own lock screen (our curtain, Unlock on it): a separate
+    /// shortcut that never replaces the system's lock (Athrio, 2026-12-17).
+    LockScreen,
     Restart,
     Sleep,
     ShutDown,
 }
 
 /// Vista's power menu (the capture `vista-sm-arrow-menu`: Switch User, Log Off, Lock | Restart |
-/// Sleep, Hibernate, Shut Down), without Hibernate, which Bevel95 has no command for.
-const VISTA_POWER: [Option<(VistaPower, &str)>; 8] = [
+/// Sleep, Hibernate, Shut Down), without Hibernate, which Bevel95 has no command for. The one
+/// Lock is two clearly separate entries (Athrio, 2026-12-17): the system's real lock, and the
+/// era's lock screen as its own shortcut.
+const VISTA_POWER: [Option<(VistaPower, &str)>; 9] = [
     Some((VistaPower::SwitchUser, "Switch &User")),
     Some((VistaPower::LogOff, "&Log Off")),
-    Some((VistaPower::Lock, "L&ock")),
+    Some((VistaPower::LockWindows, "Lock (&Windows)")),
+    Some((VistaPower::LockScreen, "Lock screen (Vista style)")),
     None,
     Some((VistaPower::Restart, "&Restart")),
     None,
@@ -592,6 +599,22 @@ mod tests {
         let mut cov = [255, 0];
         cross_fade(&old, &[0, 255], &mut new, &mut cov, 128);
         assert_eq!((new.pixels[0], cov), (0xFF80_8080, [128, 127]));
+    }
+
+    /// The two Locks are separate entries with separate names (Athrio,
+    /// 2026-12-17): the system's real lock, and the era's lock screen as
+    /// its own shortcut; Vista's lock button is named for the system's.
+    #[test]
+    fn vista_power_menu_has_two_separate_locks() {
+        let menu = vista_power_menu();
+        let labels: Vec<&str> = menu.entries.iter().map(|e| e.label.as_str()).collect();
+        assert!(labels.contains(&"Lock (&Windows)"), "{labels:?}");
+        assert!(labels.contains(&"Lock screen (Vista style)"), "{labels:?}");
+        let at = |label: &str| vista_power_at(labels.iter().position(|l| *l == label).unwrap());
+        assert_eq!(at("Lock (&Windows)"), Some(VistaPower::LockWindows));
+        assert_eq!(at("Lock screen (Vista style)"), Some(VistaPower::LockScreen));
+        let start = vista_menu("User", &names(2), 2000, false);
+        assert!(start.entries.iter().any(|e| e.label == "Lock (Windows)"), "the lock button names the system's lock");
     }
 
     /// The user tile is clicked inside its frame, on Basic and on Aero (above the menu), and nowhere

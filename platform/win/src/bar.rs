@@ -3220,9 +3220,11 @@ pub fn seven_start_action(item: bevel_core::seven_start::Item) {
     match item {
         // (Vista's right-column Search too: XP's Search is Quick Search as well)
         Item::Search | Item::Right(bevel_core::seven_start::Right::Search) => open_find(),
-        // Vista's power button: what 7's Shut down does; its lock button locks the session.
+        // Vista's power button: what 7's Shut down does; its lock button is the
+        // system's real lock ("Lock (Windows)"), as Vista's own was — the era's
+        // lock screen is the power menu's separate shortcut.
         Item::ShutDown => dialogs::open(DialogKind::ShutDown),
-        Item::Lock => dialogs::lock(),
+        Item::Lock => dialogs::lock_windows(),
         _ => {}
     }
 }

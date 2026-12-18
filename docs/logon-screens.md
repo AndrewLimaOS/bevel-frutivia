@@ -30,18 +30,22 @@ What remains is still most of what a person sees:
 |---|---|---|
 | After the system's logon | the look's **welcome** screen, briefly (click/key/timer dismisses) | the system already did, before us |
 | After the system unlock | the same welcome screen | the system already did |
-| Lock from our bar/menu | our **lock curtain** in the look's dress | nobody — a click or key lifts it; its labelled "Lock (system password)" button hands over to the real lock |
+| Lock (Windows) — Vista's lock button, the power menu's entry, the curtain's own button | **the system's real lock** (`LockWorkStation`, as Win+L) | the system, on its own screen |
+| Lock screen (era style) — its own power-menu shortcut | our **lock curtain** in the look's dress (Unlock in the classic, Vista and 7 looks; Switch User, power and "Lock (Windows)" beside it) | nobody — a click or key lifts it, and no screen mentions a password at all (2026-12-17: the password is the system's own; the era screen is a separate shortcut and never replaces the system's lock) |
 | Switch User from our menu | the look's **user list** (real accounts, real pictures) | choosing another account hands over to the system's sign-in, which asks and switches |
 | Log Off from our menu | the look's **logging-off** screen, then the real logoff | — |
 | The real sign-in itself | **not ours** | the system (Windows LogonUI / the display manager + PAM) |
 | Linux display-manager greeter | **themes** the user installs for SDDM/LightDM (below) | the display manager + PAM, as always |
 
 The lock curtain is a curtain, not a lock: it hides the desktop and wears the
-era's dress, and anyone at the keyboard can lift it. That is stated on the
-screen itself (the system-lock button is labelled with what it does) rather
-than implied away. When a password must actually protect the session, the
-route is always the system's: `LockWorkStation` on Windows (the same call
-Win+L makes), `loginctl lock-session` on Linux.
+era's dress, and anyone at the keyboard can lift it. Its screens show the
+user, their picture and the branding, with Unlock (Vista/7 and the classic
+dialog), Switch User, power and the system's own "Lock (Windows)" button —
+and no mention of a password anywhere (Athrio, 2026-12-17). The two locks
+are clearly separate paths: the system's real lock (Win+L /
+`LockWorkStation` on Windows, `loginctl lock-session` on Linux) always
+exists as itself, and the era's lock screen is another shortcut beside it,
+never its replacement.
 
 ## Windows host (`platform/win/src/logon.rs`)
 

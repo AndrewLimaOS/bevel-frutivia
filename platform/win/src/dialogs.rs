@@ -325,10 +325,11 @@ fn activate(part: Part) {
         _ => {}
     }
 }
-/// Carries out an entry of the Vista style's power menu (its Start menu's arrow button). Lock
-/// shows our lock curtain and Switch User our user list first (lot 4; the system's real
-/// lock/sign-in is one labelled button or one chosen account away, and `logon = windows`
-/// goes straight to Windows' own); Sleep is Stand by, at once. Restart and Shut Down open
+/// Carries out an entry of the Vista style's power menu (its Start menu's arrow button). The
+/// two Locks are separate paths (Athrio, 2026-12-17): "Lock (Windows)" is the system's real
+/// lock at once, "Lock screen (Vista style)" shows our era curtain and never replaces it;
+/// Switch User shows our user list first (lot 4; `logon = windows` goes straight to
+/// Windows' own); Sleep is Stand by, at once. Restart and Shut Down open
 /// the Shut Down window with that choice chosen, and Log Off the look's Log Off question,
 /// as Bevel95's other looks ask (2026-12-09: never a restart, a shut down or a log off
 /// from one click; Vista itself did them at once).
@@ -336,7 +337,8 @@ pub fn vista_power(choice: bevel_core::seven_start::VistaPower) {
     use bevel_core::seven_start::VistaPower;
     match choice {
         VistaPower::SwitchUser => shut_down(ShutDownChoice::SwitchUser),
-        VistaPower::Lock => lock(),
+        VistaPower::LockWindows => lock_windows(),
+        VistaPower::LockScreen => lock_screen(),
         VistaPower::Sleep => shut_down(ShutDownChoice::StandBy),
         VistaPower::LogOff => open(DialogKind::LogOff),
         VistaPower::Restart => open_choosing(DialogKind::ShutDown, Some(ShutDownChoice::Restart)),
@@ -344,18 +346,27 @@ pub fn vista_power(choice: bevel_core::seven_start::VistaPower) {
     }
 }
 
-/// Locks the session (Vista's and 7's lock buttons): our lock curtain in the
-/// look's dress first (lot 4 — a click lifts it, its labelled button hands over
-/// to Windows' real lock), or Windows' own lock at once where `logon = windows`
-/// or the look has no screen of ours.
-pub fn lock() {
-    if !crate::logon::show_lock() {
-        // SAFETY: plain Win32 call, the same Win+L makes.
-        unsafe {
-            if windows_sys::Win32::System::Shutdown::LockWorkStation() == 0 {
-                log_win32("LockWorkStation (lock)");
-            }
+/// The system's real lock, at once (Vista's lock button, the power menu's
+/// "Lock (Windows)"): `LockWorkStation`, the same call Win+L makes, and
+/// Windows itself asks. It is its own path, never replaced by the era's
+/// lock screen (Athrio, 2026-12-17).
+pub fn lock_windows() {
+    // SAFETY: plain Win32 call, the same Win+L makes.
+    unsafe {
+        if windows_sys::Win32::System::Shutdown::LockWorkStation() == 0 {
+            log_win32("LockWorkStation (lock)");
         }
+    }
+}
+
+/// The era's lock screen as its own shortcut (the power menu's "Lock screen
+/// (Vista style)"): our curtain in the look's dress, Unlock on it, asking
+/// nothing and mentioning no password; its "Lock (Windows)" button hands
+/// over to the real lock. Where `logon = windows` or the look has no screen
+/// of ours, the real lock stands instead, as before.
+pub fn lock_screen() {
+    if !crate::logon::show_lock() {
+        lock_windows();
     }
 }
 

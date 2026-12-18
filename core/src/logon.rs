@@ -14,10 +14,13 @@
 //!
 //! - a **welcome** screen after the system's own logon (or unlock) has already
 //!   happened — it asks nothing and goes away on a click, a key, or its timer;
-//! - our own **lock curtain** when the person locks from our bar or menu — a click
-//!   or a key takes it away again, with no password of ours, and a clearly labelled
-//!   button hands over to the system's real lock (`LockWorkStation` on Windows,
-//!   `loginctl lock-session` on Linux) whenever a password must actually be asked;
+//! - our own **lock curtain** (the era's lock screen, its own shortcut) — a click
+//!   or a key takes it away again (the Vista/7 looks name that button Unlock),
+//!   and no screen here mentions a password at all (Athrio, 2026-12-17: the
+//!   password is the system's own, so our screens neither ask it nor name it).
+//!   The system's real lock keeps its own, separate button on the curtain,
+//!   labelled "Lock (Windows)" — two clearly separate paths, and the era
+//!   screen never replaces the system's lock;
 //! - a **choose-user** screen whose other users hand over to the system's sign-in
 //!   (the host locks the session; Windows or the display manager asks the password
 //!   and does the switching, exactly as its own Switch User ends there).
@@ -206,9 +209,13 @@ pub enum Button {
     PowerMenu,
     /// Show the user list (from the lock curtain).
     SwitchUser,
-    /// The system's real lock, where a password is asked by the system itself.
+    /// The system's real lock (`LockWorkStation` on Windows), its own
+    /// button beside the era screen's, labelled "Lock (Windows)" — never
+    /// a mention of a password, which is the system's to ask
+    /// (Athrio, 2026-12-17).
     SystemLock,
-    /// Take our lock curtain away (no password of ours is asked).
+    /// Take our lock curtain away (nothing is asked; the Vista/7 looks and
+    /// the classic dialog name it, as theirs did).
     Unlock,
     Ok,
     Cancel,
@@ -226,7 +233,7 @@ impl Button {
             Button::Accessibility => "Ease of Access",
             Button::PowerMenu => "Shut down options",
             Button::SwitchUser => "Switch User",
-            Button::SystemLock => "Lock (system password)",
+            Button::SystemLock => "Lock (Windows)",
             Button::Unlock => "Unlock",
             Button::Ok => "OK",
             Button::Cancel => "Cancel",
@@ -362,8 +369,7 @@ impl Screen {
                     Action::Repaint
                 }
                 // The curtain itself, its user, its Unlock button, OK: away it
-                // goes, asking nothing (that is the documented bargain; the
-                // system lock above is the one that asks).
+                // goes, asking nothing (that is the documented bargain).
                 _ => Action::Dismiss,
             },
             State::ChooseUser => match hit {
@@ -556,10 +562,10 @@ fn layout_classic(era: Era, state: State, count: usize, screen: Rect) -> Layout 
     let mut buttons = vec![(Button::Cancel, Rect::new(dialog.right() - 12 - 75, by, 75, 23))];
     match state {
         State::Locked { .. } => {
-            // Unlock (OK's place) and the system's real lock beside it, wider
-            // because its label says what it is.
+            // Unlock in OK's place, and the system's own lock as its own
+            // button at the dialog's left: two separate paths.
             buttons.push((Button::Unlock, Rect::new(dialog.right() - 12 - 75 - 8 - 75, by, 75, 23)));
-            buttons.push((Button::SystemLock, Rect::new(dialog.x + 12, by, 170, 23)));
+            buttons.push((Button::SystemLock, Rect::new(dialog.x + 12, by, 130, 23)));
         }
         State::SecureAttention => {
             buttons.push((Button::Ok, Rect::new(dialog.right() - 12 - 75 - 8 - 75, by, 75, 23)));
@@ -608,7 +614,7 @@ fn layout_xp(state: State, count: usize, screen: Rect) -> Layout {
     }
     if matches!(state, State::Locked { .. }) {
         buttons.push((Button::SwitchUser, Rect::new(screen.right() - 24 - 150, screen.bottom() - band + (band - 32) / 2, 150, 32)));
-        buttons.push((Button::SystemLock, Rect::new(screen.right() - 24 - 150 - 8 - 210, screen.bottom() - band + (band - 32) / 2, 210, 32)));
+        buttons.push((Button::SystemLock, Rect::new(screen.right() - 24 - 150 - 8 - 160, screen.bottom() - band + (band - 32) / 2, 160, 32)));
     }
     Layout { look: Look::Xp, state, window: screen, users, buttons, dialog: None, heading }
 }
@@ -652,8 +658,8 @@ fn layout_glass(look: Look, state: State, count: usize, screen: Rect) -> Layout 
     let mut buttons = Vec::new();
     if !matches!(state, State::Welcome { .. } | State::LoggingOff { .. } | State::Waiting { .. }) {
         // Bottom right, as Vista/7 had them: Ease of Access, Switch User (from
-        // the lock curtain), the red power button; the system lock labelled
-        // beside them where the curtain stands.
+        // the lock curtain), the red power button; the system's own lock
+        // beside them where the curtain stands, as its own button.
         let by = screen.bottom() - 56;
         let mut bx = screen.right() - 24;
         if look == Look::Seven {
@@ -667,9 +673,10 @@ fn layout_glass(look: Look, state: State, count: usize, screen: Rect) -> Layout 
         if matches!(state, State::Locked { .. }) {
             bx -= 8 + 150;
             buttons.push((Button::SwitchUser, Rect::new(bx, by, 150, 36)));
-            bx -= 8 + 216;
-            buttons.push((Button::SystemLock, Rect::new(bx, by, 216, 36)));
-            // Unlock under the user, where the eye already is.
+            bx -= 8 + 160;
+            buttons.push((Button::SystemLock, Rect::new(bx, by, 160, 36)));
+            // Unlock under the user, where the eye already is (it stays in
+            // both Vista and 7: Athrio, 2026-12-17).
             if let Some(cell) = users.first() {
                 buttons.push((Button::Unlock, Rect::new(cell.cell.x + (cell.cell.w - 140) / 2, cell.name.bottom() + 6, 140, 34)));
             }
@@ -927,7 +934,7 @@ fn paint_classic(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, screen: &Sc
     };
     let user = &screen.users[screen.state.user().unwrap_or(screen.selected).min(screen.users.len() - 1)];
     let heading = match screen.state {
-        State::SecureAttention => "Press Ctrl+Alt+Del to log on.\nWindows itself answers it; this screen never asks a password.".to_string(),
+        State::SecureAttention => "Press Ctrl+Alt+Del to log on.\nWindows itself answers it.".to_string(),
         State::Locked { .. } => format!("This computer is in use and has been locked.\nOnly {} or an administrator can unlock it.", user.name),
         State::Welcome { .. } => format!("Welcome, {}.", user.name),
         State::LoggingOff { .. } => "Logging off...".to_string(),
@@ -1302,7 +1309,7 @@ fn paint_glass(fb: &mut Framebuffer, screen: &Screen, layout: &Layout, shown: &S
         draw_fitted(fb, branding, fb.width / 2, fb.height - 62, 300, 46);
     }
     // The look's name at the bottom centre, as Vista/7 signed their logon; on
-    // the lock curtain the wide labelled buttons stand there, so it moves left.
+    // the lock curtain the labelled buttons stand there, so it moves left.
     let name_at = if layout.button(Button::SystemLock).is_some() {
         Rect::new(84, fb.height - 30, 200, detail_font.height)
     } else {
@@ -1391,17 +1398,33 @@ mod tests {
     }
 
     /// The lock curtain: a click or any key lifts it asking nothing; its
-    /// labelled buttons are the real routes (system lock, switch user, power,
-    /// accessibility). Logging off stands its time, then asks the host.
+    /// buttons are switch user, power and accessibility, Unlock where
+    /// the look names it (classic, Vista and 7 — Athrio, 2026-12-17: the
+    /// Unlock that was already right in Vista stays in 7 too), and the
+    /// system's real lock as its own "Lock (Windows)" button: two clearly
+    /// separate paths, and no label mentions a password, which is the
+    /// system's own to ask. Logging off stands its time, then asks the host.
     #[test]
-    fn logon_lock_curtain_lifts_freely_and_system_lock_is_labelled() {
+    fn logon_lock_curtain_lifts_freely_and_never_mentions_a_password() {
         let screen_rect = Rect::new(0, 0, 960, 540);
-        for look in [Look::Classic(Era::Win95), Look::Classic(Era::Win2000), Look::Xp, Look::Vista, Look::Seven] {
+        for look in [Look::Classic(Era::Win95), Look::Classic(Era::Win98), Look::Classic(Era::Win2000), Look::Xp, Look::Vista, Look::Seven] {
+            for state in [State::ChooseUser, State::Locked { user: 0 }, State::Welcome { user: 0 }, State::SecureAttention] {
+                let l = layout(look, state, 2, screen_rect);
+                for &(button, _) in &l.buttons {
+                    let label = button.label(look).to_ascii_lowercase();
+                    assert!(!label.contains("password"), "{look:?} {state:?}: no password is mentioned");
+                }
+            }
             let mut s = Screen::new(look, users(), State::Locked { user: 0 }, 0);
             let l = layout(look, s.state, s.users.len(), screen_rect);
-            let system = l.button(Button::SystemLock).expect("the real lock is offered");
+            let system = l.button(Button::SystemLock).expect("the system's own lock stands, as its own button");
+            assert_eq!(Button::SystemLock.label(look), "Lock (Windows)", "{look:?}");
             assert_eq!(s.click(&l, system.x + 2, system.y + 2, 10), Action::SystemLock, "{look:?}");
             assert_eq!(s.state, State::Locked { user: 0 }, "the curtain stands until the system takes over");
+            if matches!(look, Look::Classic(_) | Look::Vista | Look::Seven) {
+                let unlock = l.button(Button::Unlock).expect("Unlock stands");
+                assert_eq!(s.click(&l, unlock.x + 2, unlock.y + 2, 10), Action::Dismiss, "{look:?}");
+            }
             if let Some(power) = l.button(Button::Power) {
                 assert_eq!(s.click(&l, power.x + 2, power.y + 2, 10), Action::Power, "{look:?}");
             }
@@ -1433,7 +1456,6 @@ mod tests {
     fn logon_never_collects_a_password() {
         let screen_rect = Rect::new(0, 0, 960, 540);
         let mut s = Screen::new(Look::Classic(Era::Win98), users(), State::ChooseUser, 0);
-        let l = layout(s.look, s.state, s.users.len(), screen_rect);
         assert_eq!(s.key(Key::Other, 0), Action::None, "typing goes nowhere");
         assert_eq!(s.state, State::ChooseUser);
         // Keyboard choice still works, and Enter chooses.

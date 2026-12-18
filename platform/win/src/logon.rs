@@ -13,10 +13,13 @@
 //! - the look's **welcome** screen after Windows' own logon (the bar starting
 //!   moments after `WTSLogonTime`) and after Windows' own unlock
 //!   (`WTS_SESSION_UNLOCK`, registered already for the idle tick);
-//! - our **lock curtain** when the person locks from our bar or menu — a click
-//!   or a key lifts it asking nothing, and its labelled "Lock (system password)"
-//!   button calls `LockWorkStation`, the same call Win+L makes, whenever a
-//!   password must really be asked;
+//! - our **lock curtain** (the era's lock screen, its own shortcut in the
+//!   power menu) — a click or a key lifts it asking nothing (Unlock in the
+//!   classic, Vista and 7 looks); no screen mentions a password at all
+//!   (Athrio, 2026-12-17: the password is Windows' own). The system's real
+//!   lock keeps its own separate paths — Vista's lock button and the power
+//!   menu's "Lock (Windows)", both `LockWorkStation` at once, and the same
+//!   labelled button on the curtain — and the era screen never replaces it;
 //! - the look's **user list** for Switch User — choosing another account calls
 //!   `LockWorkStation` too, and Windows' own sign-in asks their password and
 //!   does the switching, exactly where Windows' own Switch User ends;
@@ -36,8 +39,8 @@
 //! process is changed either way: no system file, no registry write, no hook.
 //!
 //! shortcut: the screen stands on the bar's monitor only, like the Alt-Tab box;
-//! another monitor keeps showing the desktop behind our curtain (which is why
-//! the curtain is labelled a curtain and the real lock is one labelled button
+//! another monitor keeps showing the desktop behind our curtain (one more
+//! reason the curtain asks nothing and the real lock is Windows' own
 //! away). Upgrade with a window per monitor when the bar learns other monitors.
 
 use std::cell::RefCell;
