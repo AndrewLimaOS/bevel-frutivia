@@ -189,6 +189,7 @@ unsafe extern "C" {
     fn XMoveResizeWindow(display: *mut Display, window: Window, x: c_int, y: c_int, width: c_uint, height: c_uint) -> c_int;
     fn XUnmapWindow(display: *mut Display, window: Window) -> c_int;
     fn XRaiseWindow(display: *mut Display, window: Window) -> c_int;
+    fn XQueryPointer(display: *mut Display, window: Window, root_return: *mut Window, child_return: *mut Window, root_x: *mut c_int, root_y: *mut c_int, win_x: *mut c_int, win_y: *mut c_int, mask_return: *mut c_uint) -> c_int;
     fn XIconifyWindow(display: *mut Display, window: Window, screen: c_int) -> c_int;
     fn XSendEvent(display: *mut Display, window: Window, propagate: c_int, event_mask: i64, event: *mut [u8; 192]) -> c_int;
     fn XCreateGC(display: *mut Display, drawable: Window, valuemask: c_ulong, values: *mut c_void) -> Gc;
@@ -852,9 +853,16 @@ struct Shell {
     /// The attention blink's phase, flipped by the loop while an item
     /// needs attention.
     attention_phase: bool,
-    /// Hidden by the toggle (menu entry or Super+Alt+B): unmapped, strut
-    /// withdrawn, process alive so the shortcut/launcher brings it back.
+    /// Auto-hide on (menu entry or Super+Alt+B): the bar slides below
+    /// the bottom edge leaving a 2px strip; hovering the edge reveals
+    /// it, leaving hides it again. The shortcut toggles auto-hide off
+    /// and pins the bar visible, so it can never stay stuck hidden
+    /// (Athrio's 18/12/2026 report: unmapped bar never came back).
+    auto_hide: bool,
+    /// Slid away right now (auto-hide on and pointer elsewhere).
     hidden: bool,
+    /// When the pointer left the bar area while auto-hide revealed it.
+    away_since: Option<Instant>,
     no_strut: bool,
     monitor: Monitor,
 }
@@ -1186,32 +1194,97 @@ impl Shell {
         }
     }
 
-    /// Hides or shows the bar: unmap + withdraw the strut, or map back at
-    /// the anchored bottom edge + restore it. The process stays resident,
-    /// so Super+Alt+B (and the launcher toggle) always brings it back.
-    unsafe fn toggle_bar(&mut self, display: *mut Display, atoms: &Atoms) {
+    /// Slides the bar back to the anchored bottom edge + restores strut.
+    unsafe fn show_bar(&mut self, display: *mut Display, atoms: &Atoms, why: &str) {
         // SAFETY: plain libX11 calls on the live bar window.
         unsafe {
-            if self.hidden {
-                self.hidden = false;
-                XMoveResizeWindow(display, self.bar_window, self.bar_x, self.bar_y, self.bar_w as c_uint, self.bar_h as c_uint);
-                XMapWindow(display, self.bar_window);
-                XRaiseWindow(display, self.bar_window);
-                if !self.no_strut {
-                    let partial = strut::strut_partial(self.screen_h, &self.monitor, self.bar_h);
-                    let legacy = strut::strut_legacy(self.screen_h, &self.monitor, self.bar_h);
-                    set_longs(display, self.bar_window, atoms.strut_partial, XA_CARDINAL, &partial.map(u64::from));
-                    set_longs(display, self.bar_window, atoms.strut, XA_CARDINAL, &legacy.map(u64::from));
-                }
-                println!("bar shown again at ({}, {}) (toggle)", self.bar_x, self.bar_y);
-            } else {
-                self.hidden = true;
-                XDeleteProperty(display, self.bar_window, atoms.strut_partial);
-                XDeleteProperty(display, self.bar_window, atoms.strut);
-                XUnmapWindow(display, self.bar_window);
-                println!("bar hidden (toggle); Super+Alt+B or the launcher brings it back");
+            self.hidden = false;
+            self.away_since = None;
+            XMoveResizeWindow(display, self.bar_window, self.bar_x, self.bar_y, self.bar_w as c_uint, self.bar_h as c_uint);
+            XMapWindow(display, self.bar_window);
+            XRaiseWindow(display, self.bar_window);
+            if !self.no_strut && !self.auto_hide {
+                let partial = strut::strut_partial(self.screen_h, &self.monitor, self.bar_h);
+                let legacy = strut::strut_legacy(self.screen_h, &self.monitor, self.bar_h);
+                set_longs(display, self.bar_window, atoms.strut_partial, XA_CARDINAL, &partial.map(u64::from));
+                set_longs(display, self.bar_window, atoms.strut, XA_CARDINAL, &legacy.map(u64::from));
             }
             XFlush(display);
+            println!("bar shown at ({}, {}) ({why})", self.bar_x, self.bar_y);
+        }
+    }
+
+    /// Slides the bar below the bottom edge, leaving a 2px strip the
+    /// pointer can hover to reveal it again; strut withdrawn. Never
+    /// unmaps: an unmapped bar has no edge to hover and the shortcut
+    /// alone left Athrio stuck with no bar (18/12/2026).
+    unsafe fn hide_bar(&mut self, display: *mut Display, atoms: &Atoms, why: &str) {
+        // SAFETY: plain libX11 calls on the live bar window.
+        unsafe {
+            self.hidden = true;
+            self.away_since = None;
+            XDeleteProperty(display, self.bar_window, atoms.strut_partial);
+            XDeleteProperty(display, self.bar_window, atoms.strut);
+            let strip_y = self.monitor.bottom() - 2;
+            XMoveResizeWindow(display, self.bar_window, self.bar_x, strip_y, self.bar_w as c_uint, self.bar_h as c_uint);
+            XMapWindow(display, self.bar_window);
+            XRaiseWindow(display, self.bar_window);
+            XFlush(display);
+            println!("bar auto-hidden ({why}); hover the bottom edge or Super+Alt+B brings it back");
+        }
+    }
+
+    /// Menu entry / Super+Alt+B: toggles auto-hide itself. Turning it
+    /// on slides the bar away (hover reveals); turning it off pins the
+    /// bar visible. Either way the state can never stick hidden.
+    unsafe fn toggle_bar(&mut self, display: *mut Display, atoms: &Atoms) {
+        if self.auto_hide {
+            self.auto_hide = false;
+            // SAFETY: as `show_bar`.
+            unsafe { self.show_bar(display, atoms, "auto-hide off, pinned") };
+        } else {
+            self.auto_hide = true;
+            // SAFETY: as `hide_bar`.
+            unsafe { self.hide_bar(display, atoms, "auto-hide on") };
+        }
+    }
+
+    /// Auto-hide pointer poll (loop tick): hovering the bottom edge
+    /// reveals the bar; leaving the bar area for 600ms hides it again.
+    /// Menus open keep it revealed.
+    unsafe fn poll_auto_hide(&mut self, display: *mut Display, root: Window, atoms: &Atoms, visual: *mut Visual, depth: i32) {
+        if !self.auto_hide {
+            return;
+        }
+        let (mut rr, mut child, mut rx, mut ry, mut wx, mut wy, mut mask) =
+            (0 as Window, 0 as Window, 0, 0, 0, 0, 0 as c_uint);
+        // SAFETY: plain libX11 query on the root window.
+        let ok = unsafe {
+            XQueryPointer(display, root, &mut rr, &mut child, &mut rx, &mut ry, &mut wx, &mut wy, &mut mask)
+        };
+        if ok == 0 {
+            return;
+        }
+        let bottom = self.monitor.bottom();
+        if self.hidden {
+            if ry >= bottom - 2 {
+                // SAFETY: as `show_bar`/`paint_bar`.
+                unsafe {
+                    self.show_bar(display, atoms, "edge hover");
+                    self.paint_bar(display, visual, depth);
+                }
+            }
+        } else if self.menus.is_empty() && ry < self.bar_y - 4 {
+            match self.away_since {
+                None => self.away_since = Some(Instant::now()),
+                Some(since) if since.elapsed() >= Duration::from_millis(600) => {
+                    // SAFETY: as `hide_bar`.
+                    unsafe { self.hide_bar(display, atoms, "pointer left") };
+                }
+                _ => {}
+            }
+        } else {
+            self.away_since = None;
         }
     }
 
@@ -1613,7 +1686,9 @@ pub fn run(
             tray: Tray::new(),
             tray_visible: Vec::new(),
             attention_phase: false,
+            auto_hide: false,
             hidden: false,
+            away_since: None,
             no_strut,
             monitor: monitor.clone(),
         };
@@ -2282,6 +2357,7 @@ pub fn run(
             // titles or state without touching the root properties we watch).
             shell.tick_clock(display, visual, depth);
             shell.poll_tray(display, visual, depth);
+            shell.poll_auto_hide(display, root, &atoms, visual, depth);
             if shell.tray.items().iter().any(|i| i.needs_attention()) && last_blink.elapsed() >= Duration::from_millis(700) {
                 last_blink = Instant::now();
                 shell.attention_phase = !shell.attention_phase;
