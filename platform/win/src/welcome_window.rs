@@ -403,6 +403,8 @@ fn finish(ok: bool) {
     }
     // Bevel95's other programs read the look from settings.txt: now it is there.
     kit::tell_programs_look_changed();
+    // Then the ISO request, when it stands (2026-12-19).
+    crate::iso_setup::maybe_open();
 }
 
 /// The bar's look, size or desktop changed: the open welcome shows it, in the new look, in the

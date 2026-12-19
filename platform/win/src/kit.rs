@@ -18,7 +18,12 @@ fn bar_look() -> Option<Look> {
             regular: fonts.regular.clone(),
             bold: fonts.bold.clone(),
             scale: app.scale,
-            aero: bevel_winkit::kit::AeroLook::of(app.theme.bar_style, app.seven_color.opaque()),
+            aero: bevel_winkit::kit::AeroLook::of(app.theme.bar_style, app.seven_color.opaque()).map(|mut a| {
+                a.settings = app.glass;
+                a.settings.enabled = app.glass.enabled && app.seven_aero && app.seven_transparency;
+                a.settings.color = app.seven_color;
+                a
+            }),
         }
     })
 }
@@ -28,11 +33,14 @@ fn bar_look() -> Option<Look> {
 /// themselves). Windows 7 Basic keeps the sheets as they were before Aero came (the bar's look);
 /// Aero is on as the bar has it (`bar::aero_now`: at 100% only).
 fn sheet_look() -> Option<Look> {
+    // Vista/7 sheets always carry the era's dialog look (2026-12-19):
+    // Basic kept them in the 2000 dress, which read as not the era.
     let look = bar_look()?;
-    if !crate::bar::aero_now() {
-        return Some(look);
+    if matches!(look.theme.bar_style, bevel_core::theme::BarStyle::Seven | bevel_core::theme::BarStyle::Vista) {
+        Some(seven_dialog_look(look))
+    } else {
+        Some(look)
     }
-    Some(seven_dialog_look(look))
 }
 
 /// The bar's look with Windows 7's dialog colours, controls and letters.

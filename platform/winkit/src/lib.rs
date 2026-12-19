@@ -27,6 +27,7 @@ pub static STAMP: &str = concat!(
 );
 
 pub mod art_file;
+pub mod backdrop;
 pub mod bitlocker;
 pub mod clipboard;
 pub mod com;

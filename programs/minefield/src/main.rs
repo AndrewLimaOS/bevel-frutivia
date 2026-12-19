@@ -484,6 +484,7 @@ fn main() {
         SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64) ^ u64::from(std::process::id())
     });
     let mut form = MinefieldWindow::new(era, level, custom, settings.marks, seed);
+    form.advanced = matches!(paints.theme.bar_style, bevel_core::theme::BarStyle::Vista | bevel_core::theme::BarStyle::Seven);
     form.color = settings.color;
     form.sound = settings.sound;
     let saved = settings.window;

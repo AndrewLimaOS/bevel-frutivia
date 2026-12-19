@@ -332,7 +332,7 @@ impl Form for SolitaireWindow {
             },
         );
         if self.victory_done {
-            fb.fill(bounds, 0xff008000);
+            fb.fill(bounds, if matches!(theme.bar_style, crate::theme::BarStyle::Vista | crate::theme::BarStyle::Seven) { 0xff0f913b } else { 0xff008000 });
             return;
         }
         Board { bounds }.paint(
@@ -340,6 +340,7 @@ impl Form for SolitaireWindow {
             &self.game,
             &View {
                 era: self.era,
+                aero_felt: matches!(theme.bar_style, crate::theme::BarStyle::Vista | crate::theme::BarStyle::Seven),
                 back: self.back,
                 ticks: self.displayed_back_ticks,
                 drag: self.drag,

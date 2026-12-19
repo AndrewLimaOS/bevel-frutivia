@@ -299,7 +299,15 @@ pub fn look_chosen(running: (Era, BarStyle), saved: BarStyle, chosen: (Era, BarS
 /// The theme Bevel95's own windows draw with when the bar draws with `bar`: under the XP style XP's
 /// dialog colours and Luna controls (`WINXP_DIALOGS`), else the bar's own.
 pub fn windows_theme(bar: &'static Theme) -> &'static Theme {
-    if bar.bar_style == BarStyle::Xp { &WINXP_DIALOGS } else { bar }
+    match bar.bar_style {
+        BarStyle::Xp => &WINXP_DIALOGS,
+        // Vista/7 windows carry Aero dialog colours and controls, not the
+        // 2000 look the bar themes spread from (Athrio's test, 2026-12-19:
+        // beveled gray buttons inside an Aero frame read as not the era).
+        BarStyle::Seven => &WIN7_DIALOGS,
+        BarStyle::Vista => &WINVISTA_DIALOGS,
+        _ => bar,
+    }
 }
 
 /// The theme the bar draws with: the look's in `depth` colors, or XP's (always True Color).
@@ -1008,6 +1016,13 @@ pub const WIN7_DIALOGS: Theme = Theme {
         ..WIN7.colors
     },
     ..WIN7
+};
+
+/// Vista's dialogs: the same Aero system colours and controls as the 7
+/// sheets (`WIN7_DIALOGS`), over Vista's bar metrics.
+pub const WINVISTA_DIALOGS: Theme = Theme {
+    colors: Colors { aero: true, ..WIN7_DIALOGS.colors },
+    ..WINVISTA
 };
 
 // The three looks on a 16-color screen: the same sizes, the colors each Windows took there

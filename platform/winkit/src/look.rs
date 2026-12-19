@@ -54,9 +54,22 @@ fn for_settings(settings: &config::Config, scale: Scale) -> Look {
     if xp_frame(settings.bar_style) {
         Look { theme: &theme::WINXP_DIALOGS, ..look }
     } else {
-        // Vista/7: the Aero frame round the 2000 look's windows (lot 6),
-        // its glass the person's window colour made opaque.
-        Look { aero: AeroLook::of(settings.bar_style, settings.seven_color.opaque()), ..look }
+        // Vista/7: the Aero frame round windows painted with the era's
+        // dialog colours and Aero controls (2026-12-19; before, the
+        // 2000 look inside the frame), real glass with the person's
+        // glass_* controls when Aero is on.
+        let aero = AeroLook::of(settings.bar_style, settings.seven_color.opaque()).map(|mut a| {
+            a.settings = settings.glass;
+            a.settings.enabled = settings.glass.enabled && settings.seven_aero && settings.seven_transparency;
+            a.settings.color = settings.seven_color;
+            a
+        });
+        let theme = match settings.bar_style {
+            theme::BarStyle::Seven => &theme::WIN7_DIALOGS,
+            theme::BarStyle::Vista => &theme::WINVISTA_DIALOGS,
+            _ => look.theme,
+        };
+        Look { theme, aero, ..look }
     }
 }
 

@@ -779,3 +779,48 @@ generic-with-pack slots (IE6 toolbar, category grouping,
 hidden-icons arrow, caption button sizes), then 95 Quantum tooling
 and a 2000 medium, then real-Windows and real-greeter proof of
 every host. Release/tag/Archive only when complete.
+
+Correction lot (2026-12-19, Athrio's real-Windows test of the
+030010e package: "não está tendo a mesma janela do Windows 7 e do
+Windows Vista nem a aba", "não está pedindo ISO para extrair",
+"o Aero está quebrado", "os jogos não são os mesmos"):
+
+- Cause of the first three was one: Aero was off by default
+  (`seven_aero: false`), Vista's bar never had glass at all, own
+  Vista/7 windows painted the 2000 look inside an opaque simulated
+  frame, and the ISO request window existed only on Linux. Now:
+  Aero on by default; Vista's bar stands over the captured glass
+  (dark translucent column over it); Vista/7 windows paint Aero
+  dialog colours/controls (`WIN7_DIALOGS`/`WINVISTA_DIALOGS` via
+  `windows_theme` and the programs' look) inside a frame composed
+  with real glass — backdrop captured through Windows' magnifier
+  with the window left out (`platform/winkit/src/backdrop.rs`, the
+  bar glass's road), blurred/colourised by the core engine with the
+  person's `glass_*` controls, opaque frame as the honest fallback
+  when the read fails; round top corners cut by region. In the
+  bar's own process the magnifier already serves the bar glass's
+  thread, so the bar's windows keep the opaque frame (logged).
+- ISO request on Windows (`platform/win/src/iso_setup.rs`): at the
+  bar's start and after the welcome's OK, whenever some era has no
+  pack and the answer is not remembered, the window asks era by
+  era with a file picker, builds packs locally with the embedded
+  extractor in a worker thread (ISO read only, hashed before/after
+  by the extractor), clears the pack caches, and remembers the
+  answer (`iso-setup-done`). Python 3 missing is said plainly.
+  Eras without a pack run reduced and say so.
+- Games studied from Athrio's own ISOs (Ghidra 12.2 headless +
+  PE/NE resource parsing; REA 7.2.0 reinstalled but not executed —
+  a runtime security warning stopped it, Athrio's word needed;
+  notes in the prep folder, no Microsoft binary downloaded or
+  embedded, ISO hashes identical before/after). Corrected from the
+  media: Hearts is on the 7 ISO and listed again; Pinball is not
+  listed in classic looks (XP only); FreeCell is not offered in
+  3.1; FreeCell deals run to 1,000,000; Minesweeper's hardest
+  level is Advanced under Vista/7; Solitaire's Vista/7 felt is
+  Classic Felt (centre #0f913b, radial falloff). Still named gaps
+  from the same study: InkBall (Vista only, not recreated),
+  Internet games on the 7 media (servers dead; local-AI only if
+  ever), Vista/7 card canvas 800x496 with decks/backgrounds and
+  Change Appearance/Statistics/Options, Minesweeper tile 18 and
+  custom mines to 668, Chess level 1-10, Mahjong 6 layouts 45x60,
+  Purble grids/ranks, Pinball missions/multiball.

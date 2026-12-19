@@ -287,6 +287,9 @@ pub static WM_TEST_ICON_CHOICE: Private = Private::new("Bevel95.Bar.TestIconChoi
 /// settings in force (`bevel95.exe --welcome`: nothing is saved unless its OK is pressed). It had
 /// no `WM_APP` number.
 pub static WM_BAR_WELCOME: Private = Private::new("Bevel95.Bar.Welcome");
+/// The ISO request (`iso_setup`): wParam 0 opens it when it stands,
+/// 1 takes build results from its worker thread.
+pub static WM_BAR_ISO: Private = Private::new("Bevel95.Bar.IsoSetup");
 const TEST_ICON_TIP: &str = "Bevel95 test icon";
 /// 0xBE95_7E57 ("Bevel95 test"), set by `tools\dev\testicon.ps1`.
 const TEST_ICON_NUMBER: u32 = 0xBE95_7E57;
@@ -332,6 +335,7 @@ fn register_messages() {
     WM_PAUSE_MONITOR_LINES.id();
     WM_TEST_ICON_CHOICE.id();
     WM_BAR_WELCOME.id();
+    WM_BAR_ISO.id();
     WM_APPWIZ.id();
     bevel_winkit::on_top::WM_RAISE_LINES.id();
     // Posted by the keyboard hook's thread at Win+E (2026-12-09): registered before the hook runs.
@@ -566,6 +570,7 @@ pub struct App {
     pub seven_aero: bool,
     pub seven_color: bevel_core::seven::glass::Colorization,
     pub seven_transparency: bool,
+    pub glass: bevel_core::glass::Settings,
     /// Aero's glass behind the bar, as last made.
     /// Windows XP above size 1 drawn from Bevel95's own 4x masters (`xp_drawn`; brief 121).
     pub xp_upscaled: bool,
@@ -759,6 +764,13 @@ impl App {
     /// the screen's own size.
     pub fn aero_glass(&self) -> bool {
         aero_glass_of(self.bar_style, self.seven_aero)
+    }
+
+    /// The bar itself stands over Aero glass: Vista's bar as well as
+    /// 7's (2026-12-19). The 7-only Aero features (peek, previews,
+    /// progress) keep asking `aero_glass`.
+    pub fn bar_glass(&self) -> bool {
+        matches!(self.bar_style, theme::BarStyle::Seven | theme::BarStyle::Vista) && self.seven_aero
     }
 
     /// The bar's height in its own (`bar_scale`) pixels.
@@ -1116,6 +1128,7 @@ pub fn run() -> u32 {
         kit::register::<crate::clock_flyout_window::ClockFlyoutHost>();
         kit::register::<find_window::FindHost>();
         kit::register::<crate::welcome_window::WelcomeHost>();
+        kit::register::<crate::iso_setup::IsoHost>();
         other(register_class(instance, tray::TRAY_CLASS, Some(tray::tray_proc)));
         other(register_class(instance, tray::NOTIFY_CLASS, Some(tray::tray_proc)));
         other(register_class(instance, tip::TIP_CLASS, Some(tip::tip_proc)));
@@ -1280,6 +1293,7 @@ pub fn run() -> u32 {
             seven_aero: settings.seven_aero,
             seven_color: settings.seven_color,
             seven_transparency: settings.seven_transparency,
+            glass: settings.glass,
             xp_upscaled: settings.xp_upscaled,
             ql: quick_launch::State::new(settings.quick_launch),
             shown_px: 0,
@@ -1412,6 +1426,13 @@ pub fn run() -> u32 {
     if crate::welcome_window::held() {
         // SAFETY: posting to our own window.
         unsafe { PostMessageW(bar, WM_BAR_WELCOME.id(), 0, 0) };
+    }
+    // The ISO request (2026-12-19): asked at the start whenever some
+    // era has no pack and the person has not answered — the welcome's
+    // OK asks too, so a first start is welcome first, ISOs after.
+    if !crate::welcome_window::held() && crate::iso_setup::stands() {
+        // SAFETY: posting to our own window.
+        unsafe { PostMessageW(bar, WM_BAR_ISO.id(), 0, 0) };
     }
 
     let mut msg = MSG::default();
@@ -5202,7 +5223,7 @@ fn paint_bar(bar: HWND) {
         if app.bar_style == theme::BarStyle::Vista {
             state.task_windows = app.groups.iter().map(|g| g.windows.len()).collect();
         }
-        state.seven_glass = if app.aero_glass() {
+        state.seven_glass = if app.bar_glass() {
             crate::glass::glass_for(bar, &app.placed, &app.monitor, app.seven_color, app.seven_transparency, app.bar_scale())
         } else {
             crate::glass::unwatch();
@@ -7020,6 +7041,14 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         m if m == WM_BAR_WELCOME.id() => {
             crate::welcome_window::open(wparam == 1);
+            return 0;
+        }
+        m if m == WM_BAR_ISO.id() => {
+            if wparam == 1 {
+                crate::iso_setup::poll();
+            } else {
+                crate::iso_setup::maybe_open();
+            }
             return 0;
         }
         m if m == WM_APPWIZ.id() => {

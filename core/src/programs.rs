@@ -280,7 +280,7 @@ pub fn picture_under_xp(file: &str, n: i32) -> Option<Icon> {
 /// Frutivia (2026-12-16) lists the rest of what each later Windows shipped, in that Windows'
 /// places, even where the program's own window is still an earlier look (PROVISIONAL, tracked in
 /// `docs/windows-parity.md`): XP had Hearts, Internet Explorer 6 and Outlook Express 6; Vista and
-/// 7 had Minesweeper, Solitaire, Calculator, Notepad and Paint (Vista also Hearts; 7 dropped it).
+/// 7 had Minesweeper, Solitaire, Hearts, Calculator, Notepad and Paint.
 /// `None`: left out under that style.
 pub fn later_place(style: crate::theme::BarStyle, file: &str) -> Option<&'static [&'static str]> {
     use crate::theme::BarStyle;
@@ -291,8 +291,9 @@ pub fn later_place(style: crate::theme::BarStyle, file: &str) -> Option<&'static
             Some(&[ACCESSORIES])
         }
         (BarStyle::Xp | BarStyle::Vista | BarStyle::Seven, "minefield.exe" | "solitaire.exe") => Some(&["Games"]),
-        // Hearts shipped in XP and Vista, not in 7.
-        (BarStyle::Xp | BarStyle::Vista, "hearts.exe") => Some(&["Games"]),
+        // Hearts shipped in XP, Vista and 7 (measured on Athrio's 7
+        // ISO 2026-12-19; an earlier note wrongly dropped it from 7).
+        (BarStyle::Xp | BarStyle::Vista | BarStyle::Seven, "hearts.exe") => Some(&["Games"]),
         // Internet Explorer and Outlook Express stood at the top of XP's All Programs.
         (BarStyle::Xp, "explorer-web.exe" | "mail.exe") => Some(&[]),
         // Lot 2: FreeCell in every later Games folder; Mahjong Titans and Sticky Notes are
@@ -334,6 +335,10 @@ pub fn listed(program: &OwnProgram, era: Era) -> bool {
         "mahjong.exe" | "sticky-notes.exe" => false,
         // Spider Solitaire arrived with ME; Chess Titans and Purble Place with Vista.
         "spider.exe" | "chess.exe" | "purble.exe" | "games-explorer.exe" => false,
+        // 3D Pinball arrived with Plus!/98's demo and shipped whole
+        // from ME to XP; no classic look here lists it (2026-12-19,
+        // measured on Athrio's ISOs).
+        "pinball.exe" => false,
         // Task Manager is NT/2000's; 95/98 had only the Close Program dialog.
         "task-manager.exe" => era == Era::Win2000,
         // MSConfig arrived with Windows 98.
@@ -353,7 +358,8 @@ pub fn add_own_programs(root: &mut Folder, era: Era, target: impl FnMut(&OwnProg
 /// Whether the Windows 3.1 look offers the program: 3.1 had no Hearts (the person, 2026-12-12: "3.1
 /// doesn't need hearts"), so neither Program Manager's Games group nor Quick Search lists it there.
 pub fn offered_in_31(file: &str) -> bool {
-    !file.eq_ignore_ascii_case("hearts.exe")
+    // 3.1 shipped Solitaire and Minesweeper only (measured 2026-12-19).
+    !file.eq_ignore_ascii_case("hearts.exe") && !file.eq_ignore_ascii_case("freecell.exe")
 }
 
 /// `add_own_programs`, under the Windows 3.1 look (`win31`, over the 95 era) without what 3.1 never had.
@@ -951,12 +957,12 @@ mod tests {
         let mut top: Vec<String> = xp.items.iter().map(|i| i.name.clone()).collect();
         top.sort();
         assert_eq!(top, ["Internet Explorer", "Outlook Express"]);
-        // Vista and 7 list the classic programs they shipped (Hearts only in Vista).
+        // Vista and 7 list the classic programs they shipped (Hearts in both).
         assert_eq!(later_place(BarStyle::Seven, "notepad.exe"), Some(&[ACCESSORIES][..]));
         assert_eq!(later_place(BarStyle::Seven, "paint.exe"), Some(&[ACCESSORIES][..]));
         assert_eq!(later_place(BarStyle::Seven, "minefield.exe"), Some(&["Games"][..]));
         assert_eq!(later_place(BarStyle::Vista, "hearts.exe"), Some(&["Games"][..]));
-        assert_eq!(later_place(BarStyle::Seven, "hearts.exe"), None, "7 dropped Hearts");
+        assert_eq!(later_place(BarStyle::Seven, "hearts.exe"), Some(&["Games"][..]), "Hearts is on the 7 ISO");
         let found = crate::find::programs(&xp);
         for (typed, name) in [("calc", "Calculator"), ("mine", "Minesweeper"), ("sol", "Solitaire"), ("notepad", "Notepad"), ("paint", "Paint")] {
             let hits = crate::find::find(&found, typed);
@@ -966,7 +972,7 @@ mod tests {
         add_own_programs_later(&mut seven, BarStyle::Seven, |p| Some(p.file.to_string()));
         seven.sort();
         assert_eq!(names(&seven, &[ACCESSORIES]), ["Calculator", "Notepad", "Paint", "Sticky Notes", "Windows Explorer", "WordPad"]);
-        assert_eq!(names(&seven, &["Games"]), vec!["Chess Titans".to_string(), "FreeCell".to_string(), "Games".to_string(), "Mahjong Titans".to_string(), "Minesweeper".to_string(), "Purble Place".to_string(), "Solitaire".to_string(), "Spider Solitaire".to_string()]);
+        assert_eq!(names(&seven, &["Games"]), vec!["Chess Titans".to_string(), "FreeCell".to_string(), "Games".to_string(), "Hearts".to_string(), "Mahjong Titans".to_string(), "Minesweeper".to_string(), "Purble Place".to_string(), "Solitaire".to_string(), "Spider Solitaire".to_string()]);
         assert_eq!(later_place(BarStyle::Seven, "pinball.exe"), None, "Pinball ended with XP");
         assert_eq!(later_place(BarStyle::Xp, "mahjong.exe"), None, "Mahjong Titans is Vista/7");
         assert_eq!(later_place(BarStyle::Xp, "chess.exe"), None, "Chess Titans is Vista/7");

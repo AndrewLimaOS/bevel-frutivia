@@ -116,6 +116,9 @@ pub enum Part {
 #[derive(Clone, Debug)]
 pub struct MinefieldWindow {
     pub era: Era,
+    /// Vista/7 call the hardest level Advanced, not Expert (measured
+    /// on Athrio's ISOs 2026-12-19); the host sets this from the style.
+    pub advanced: bool,
     pub level: Level,
     /// What the Custom Field box last said.
     pub custom: Field,
@@ -157,6 +160,7 @@ impl MinefieldWindow {
         let field = level.field(era).unwrap_or(custom);
         MinefieldWindow {
             era,
+            advanced: false,
             level,
             custom,
             marks,
@@ -254,6 +258,7 @@ impl MinefieldWindow {
                 let Some((label, command)) = entry else {
                     return MenuEntry::separator();
                 };
+                let label = if self.advanced && command == Command::Level(Level::Expert) { "&Advanced" } else { label };
                 let checked = match command {
                     Command::Level(level) => level == self.level,
                     Command::Custom => self.level == Level::Custom,

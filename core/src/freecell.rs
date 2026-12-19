@@ -32,7 +32,9 @@ pub const FOUNDATIONS: usize = 4;
 /// Cascades (columns) the deal is spread over.
 pub const CASCADES: usize = 8;
 /// The classic numbered deals run from 1 to this number.
-pub const MAX_NUMBERED_DEAL: u32 = 32_000;
+/// Vista/7 FreeCell numbers deals to a million (measured on Athrio's
+/// ISOs 2026-12-19); the classic 32,000 are the same deals.
+pub const MAX_NUMBERED_DEAL: u32 = 1_000_000;
 /// The one deal in 1..=32,000 that cannot be won. It can still be selected by number,
 /// as in the original, but a random game never deals it.
 pub const UNWINNABLE_DEAL: u32 = 11_982;
@@ -1845,7 +1847,7 @@ pub mod window {
                         "Drag cards, or click a card and then its place.".into(),
                         "Double-click sends a card to its foundation.".into(),
                         "Hold the right button on a card to see it whole.".into(),
-                        "F2 new game, Ctrl+Z undo. Deals are numbered 1 to 32000,".into(),
+                        "F2 new game, Ctrl+Z undo. Deals are numbered 1 to 1000000,".into(),
                         "the classic numbers: the same number, the same deal.".into(),
                     ],
                 ),

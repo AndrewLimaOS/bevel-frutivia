@@ -54,20 +54,28 @@ pub fn verified_bytes(era: PackEra, name: &str, max_bytes: u64) -> Option<Vec<u8
 /// A pack picture, cached for the process: the bar paints often and
 /// the pack does not change under a running program (a look change
 /// restarts the reading through the same cache keys).
+static CACHE: std::sync::Mutex<Option<HashMap<(PackEra, String), Option<Icon>>>> =
+    std::sync::Mutex::new(None);
+
+/// Forgets every cached pack picture (a pack was just built from the
+/// person's ISO): the next asking reads the pack afresh.
+pub fn forget() {
+    if let Ok(mut guard) = CACHE.lock() {
+        *guard = None;
+    }
+}
+
 pub fn picture_cached(era: PackEra, name: &str) -> Option<Icon> {
-    use std::sync::{Mutex, OnceLock};
-    static CACHE: OnceLock<Mutex<HashMap<(PackEra, String), Option<Icon>>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let cache = guard.get_or_insert_with(HashMap::new);
     let key = (era, name.to_string());
-    if let Ok(guard) = cache.lock()
-        && let Some(hit) = guard.get(&key)
-    {
+    if let Some(hit) = cache.get(&key) {
         return hit.clone();
     }
+    drop(guard);
     let picture = picture(era, name);
-    if let Ok(mut guard) = cache.lock() {
-        guard.insert(key, picture.clone());
-    }
+    let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    guard.get_or_insert_with(HashMap::new).insert(key, picture.clone());
     picture
 }
 

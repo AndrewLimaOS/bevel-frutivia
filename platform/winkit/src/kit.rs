@@ -169,6 +169,10 @@ pub struct Look {
 pub struct AeroLook {
     pub era: bevel_core::aero_frame::Era,
     pub glass: u32,
+    /// Real glass over the captured backdrop (`backdrop` +
+    /// `aero_frame::compose_glass`) with the person's `glass_*`
+    /// controls; disabled: the opaque simulated frame.
+    pub settings: bevel_core::glass::Settings,
 }
 
 impl AeroLook {
@@ -177,8 +181,8 @@ impl AeroLook {
     pub fn of(style: bevel_core::theme::BarStyle, glass: u32) -> Option<AeroLook> {
         use bevel_core::{aero_frame::Era, theme::BarStyle};
         match style {
-            BarStyle::Vista => Some(AeroLook { era: Era::Vista, glass }),
-            BarStyle::Seven => Some(AeroLook { era: Era::Seven, glass }),
+            BarStyle::Vista => Some(AeroLook { era: Era::Vista, glass, settings: Default::default() }),
+            BarStyle::Seven => Some(AeroLook { era: Era::Seven, glass, settings: Default::default() }),
             _ => None,
         }
     }
@@ -1097,20 +1101,20 @@ fn reshape<H: Hosted>(hwnd: HWND) {
 
 /// Shapes the window by a region: to the form and its open list while a list reaches past the
 /// form, and under XP's frame (XP folder windows) to the frame's cut top corners (`luna::CORNER`) unless
-/// maximized; none otherwise. (Aero's round top corners are not cut:
-/// the composed window's corners are square, a named limit.)
+/// maximized; none otherwise. Aero's round top corners are cut the
+/// same way (2026-12-19).
 fn hosted_cuts<H: Hosted>() -> Vec<(i32, i32, i32)> {
     lift::<H, _>(|host| host.hosted.form().cut_rows()).unwrap_or_default()
 }
 
 fn shape<H: Hosted>(hwnd: HWND) {
     let cuts = hosted_cuts::<H>();
-    let Some((s, (ox, oy), (w, h), disp, luna, drop, past)) = lift::<H, _>(|host| {
+    let Some((s, (ox, oy), (w, h), disp, luna, drop, past, aero)) = lift::<H, _>(|host| {
         let (w, h) = host.hosted.form().size();
         let disp = host.displacement();
         let own = bevel_core::fb::Rect::new(-disp.0, -disp.1, w + 2 * disp.0, h + disp.1 + disp.2);
         let past = bounds(host.hosted.form(), disp) != own;
-        (host.look.scale, host.origin, (w, h), disp, host.luna, host.hosted.form().drop_rect(), past)
+        (host.look.scale, host.origin, (w, h), disp, host.luna, host.hosted.form().drop_rect(), past, host.aero)
     }) else {
         return;
     };
@@ -1119,8 +1123,11 @@ fn shape<H: Hosted>(hwnd: HWND) {
     // them) or deleted.
     unsafe {
         let corners = luna && dy > 0 && IsZoomed(hwnd) == 0;
+        // Aero's round top corners, cut like Luna's (2026-12-19; the
+        // insets are DWM's corner arc at 1x, provisional to a pixel).
+        let aero_corners = aero && IsZoomed(hwnd) == 0;
         let drop = drop.filter(|_| past);
-        let region = if !corners && !past && cuts.is_empty() {
+        let region = if !corners && !aero_corners && !past && cuts.is_empty() {
             null_mut()
         } else {
             let top = oy - dy;
@@ -1137,6 +1144,16 @@ fn shape<H: Hosted>(hwnd: HWND) {
                 let rest = CreateRectRgn(left, rows.last().map_or(y0, |r| r.1), right, s.at(oy + h));
                 for &(ya, yb, xa, xb) in &rows {
                     let line = CreateRectRgn(xa, ya, xb, yb);
+                    CombineRgn(rest, rest, line, RGN_OR);
+                    DeleteObject(line);
+                }
+                rest
+            } else if aero_corners && cuts.is_empty() && !past {
+                const INSETS: [i32; 6] = [5, 3, 2, 1, 1, 0];
+                let (left, right) = (s.at(ox - disp.0), s.at(ox + w + disp.0));
+                let rest = CreateRectRgn(left, s.at(top + INSETS.len() as i32), right, s.at(oy + h + disp.2));
+                for (k, &inset) in INSETS.iter().enumerate() {
+                    let line = CreateRectRgn(s.at(ox - disp.0 + inset), s.at(top + k as i32), s.at(ox + w + disp.0 - inset), s.at(top + k as i32 + 1));
                     CombineRgn(rest, rest, line, RGN_OR);
                     DeleteObject(line);
                 }

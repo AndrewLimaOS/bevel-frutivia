@@ -97,8 +97,9 @@ pub struct Config {
     /// margin lines drawn 2 wide, from 3 three wide. Windows 7 never did this. Off unless switched on;
     /// written only when changed.
     pub seven_thick_lines: bool,
-    /// `seven_aero = yes`: the 7 style's Aero look, its bar and Start menu of glass (2026-12-08);
-    /// no, the default, Windows 7 Basic. `seven_color = sky` (Window Color and Appearance's sixteen
+    /// `seven_aero = yes`: the Vista/7 styles' Aero look, bar and Start menu of glass
+    /// (2026-12-08; on by default since Athrio's real-Windows test of 2026-12-19 — choosing
+    /// Vista or 7 and getting Basic read as broken Aero); `no` is Windows 7 Basic. `seven_color = sky` (Window Color and Appearance's sixteen
     /// by name) and `seven_transparency = no` (its Enable transparency box cleared) are Aero's.
     /// Each written only when changed.
     pub seven_aero: bool,
@@ -418,7 +419,7 @@ impl Default for Config {
             scale_7: None,
             scale_vista: None,
             seven_thick_lines: false,
-            seven_aero: false,
+            seven_aero: true,
             seven_color: crate::seven::glass::Colorization::default(),
             seven_transparency: true,
             glass: crate::glass::Settings::default(),
@@ -462,7 +463,7 @@ era = win95
 # or exact (the 1x pictures enlarged); xp_folders = own (Bevel95's XP folder windows, the default)
 # or windows (Windows' own Explorer; by hand only). Under 7: seven_thick_lines = yes draws the thin
 # lines thicker at larger sizes (Bevel95's own choice; no, the default, as Windows 7 did);
-# seven_aero = yes draws Windows 7's Aero glass (no, the default: Windows 7 Basic), in
+# seven_aero = yes draws Vista/7 Aero glass (the default; no is Windows 7 Basic), in
 # seven_color = sky (twilight, sea, leaf, lime, sun, pumpkin, ruby, fuchsia, blush, violet,
 # lavender, taupe, chocolate, slate or frost), seven_transparency = no makes it opaque;
 # seven_peek = no: resting on Show desktop no longer peeks at the desktop.

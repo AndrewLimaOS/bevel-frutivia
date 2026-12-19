@@ -241,7 +241,7 @@ pub fn bar_layout(_fonts: &Fonts, width: i32, bar: &Bar) -> BarLayout {
         tray_arrow: arrow,
         task_pages: Vec::new(),
         language: None,
-        aero: false,
+        aero: bar.seven_glass.is_some(),
     }
 }
 
@@ -304,12 +304,31 @@ fn content_shift(look: Option<i32>) -> i32 {
 /// Paints the Vista bar (the framebuffer `H` tall) and returns where everything went.
 pub fn paint_bar(fb: &mut Framebuffer, fonts: &Fonts, bar: &Bar) -> BarLayout {
     let layout = bar_layout(fonts, fb.width, bar);
-    // The bar: its one column repeated.
+    // The bar: its one column repeated. With Aero glass behind it
+    // (`bar.seven_glass`, the captured backdrop blurred and coloured as
+    // DWM did), the column stands over the glass as Vista's dark
+    // translucent bar did: the column's colour at 62% over the glass,
+    // its top highlight row kept whole. Without glass: Vista Basic,
+    // the column opaque (Athrio's test 2026-12-19: Vista never had
+    // glass at all, which read as broken Aero).
     let column = icon_of(BAR_PIC.bytes(), 1);
     for y in 0..H.min(fb.height) {
         let p = column.pixels[y as usize] | 0xFF00_0000;
         for x in 0..fb.width {
-            fb.set(x, y, p);
+            let under = bar.seven_glass.as_ref().and_then(|g| {
+                (x < g.width && y < g.height).then(|| g.pixels[(y * g.width + x) as usize])
+            });
+            let px = match under {
+                Some(g) if y > 0 => {
+                    let mix = |a: u32, b: u32| (a * 62 + b * 38) / 100;
+                    0xFF00_0000
+                        | mix((p >> 16) & 0xFF, (g >> 16) & 0xFF) << 16
+                        | mix((p >> 8) & 0xFF, (g >> 8) & 0xFF) << 8
+                        | mix(p & 0xFF, g & 0xFF)
+                }
+                _ => p,
+            };
+            fb.set(x, y, px);
         }
     }
     if let (Some(band), Some(q)) = (&layout.quick, &bar.quick_launch) {

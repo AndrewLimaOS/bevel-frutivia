@@ -49,6 +49,7 @@ mod frame;
 mod gadgets;
 mod glass;
 mod install;
+mod iso_setup;
 mod installed;
 mod jump_list;
 mod key_dialog;

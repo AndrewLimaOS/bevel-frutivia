@@ -198,7 +198,34 @@ impl<H: Hosted> Host<H> {
                     }
                     bevel_core::window::TitleButton::Close => bevel_core::aero_frame::Button::Close,
                 };
-                *fb = bevel_core::aero_frame::compose(fb, rec, aero.era, self.frame_hot.map(button), self.frame_held.map(button), aero.glass);
+                // Real glass when the backdrop can be read (2026-12-19):
+                // the screen behind this window, itself left out,
+                // blurred and colourised by the core engine with the
+                // person's glass_* controls. A failed read keeps the
+                // opaque simulated frame — never a black window.
+                let behind = aero.settings.enabled.then(|| {
+                    let mut r = RECT::default();
+                    // SAFETY: plain query of our own window.
+                    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect(self.hwnd, &mut r) };
+                    crate::backdrop::behind(self.hwnd, Rect::new(r.left, r.top, r.right - r.left, r.bottom - r.top))
+                }).flatten();
+                *fb = match behind {
+                    Some(behind) => {
+                        // The backdrop at the composed picture's 1x size.
+                        let (dx, dy, bottom) = bevel_core::aero_frame::displacement(rec.kind);
+                        let (ow, oh) = (w + 2 * dx, h + dy + bottom);
+                        let mut small = Framebuffer::new(ow.max(1), oh.max(1), 0);
+                        for y in 0..small.height {
+                            for x in 0..small.width {
+                                let sx = (x * behind.width / small.width.max(1)).min(behind.width - 1).max(0);
+                                let sy = (y * behind.height / small.height.max(1)).min(behind.height - 1).max(0);
+                                small.set(x, y, behind.get(sx, sy));
+                            }
+                        }
+                        bevel_core::aero_frame::compose_glass(fb, rec, aero.era, self.frame_hot.map(button), self.frame_held.map(button), &small, (0, 0), &aero.settings)
+                    }
+                    None => bevel_core::aero_frame::compose(fb, rec, aero.era, self.frame_hot.map(button), self.frame_held.map(button), aero.glass),
+                };
                 let (dx, dy, _) = bevel_core::aero_frame::displacement(rec.kind);
                 ox -= dx;
                 oy -= dy;

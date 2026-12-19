@@ -17,6 +17,9 @@ pub struct Board {
 
 pub struct View {
     pub era: Era,
+    /// Vista/7's Classic Felt (centre #0f913b measured on Athrio's
+    /// ISOs 2026-12-19) instead of the classic #008000.
+    pub aero_felt: bool,
     pub back: usize,
     pub ticks: u32,
     pub drag: Option<Drag>,
@@ -207,14 +210,27 @@ impl Board {
     }
 
     pub fn paint(self, fb: &mut Framebuffer, game: &Game, view: &View, exposures: &Exposures) {
-        let View { era, back, ticks, drag, outline, stock_edge } = *view;
+        let View { era, aero_felt, back, ticks, drag, outline, stock_edge } = *view;
         let bounds = self.bounds;
         if bounds.w <= 0 || bounds.h <= 0 {
             return;
         }
         // GDI clips SOL's drawing to the client. In particular a long column or a card
         // dragged off the edge must never cover the menu, status bar or resize border.
-        let mut felt = Framebuffer::new(bounds.w, bounds.h, FELT);
+        let mut felt = Framebuffer::new(bounds.w, bounds.h, if aero_felt { 0xff0f913b } else { FELT });
+        if aero_felt {
+            // Classic Felt's radial falloff: centre #0f913b to a
+            // darker edge, as the Vista/7 background measures.
+            for y in 0..bounds.h {
+                for x in 0..bounds.w {
+                    let dx = (2 * x - bounds.w) as f32 / bounds.w.max(1) as f32;
+                    let dy = (2 * y - bounds.h) as f32 / bounds.h.max(1) as f32;
+                    let d = (dx * dx + dy * dy).min(1.0);
+                    let mix = |c: u32, e: u32| (c as f32 + (e as f32 - c as f32) * d) as u32;
+                    felt.set(x, y, 0xff00_0000 | mix(0x0f, 0x06) << 16 | mix(0x91, 0x5a) << 8 | mix(0x3b, 0x24));
+                }
+            }
+        }
         let local = |r: Rect| (r.x - bounds.x, r.y - bounds.y);
         let (sx, sy) = local(self.stock());
         if game.stock().is_empty() {
@@ -302,7 +318,7 @@ impl Board {
                 // a differently colored pile until it is redrawn there on release.
                 let height = HEIGHT + (cards.len().saturating_sub(1) as i32) * FACE_STEP;
                 let (sx, sy) = local(drag.origin);
-                let mut packet = Framebuffer::new(WIDTH, height, FELT);
+                let mut packet = Framebuffer::new(WIDTH, height, if aero_felt { 0xff0f913b } else { FELT });
                 let left = (-sx).clamp(0, WIDTH);
                 let right = (felt.width - sx).clamp(0, WIDTH);
                 if right > left {
