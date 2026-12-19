@@ -152,10 +152,59 @@ again (**this lot**, windows still in an earlier look, provisional).
 
 Recreated since: FreeCell, Mahjong Titans and 3D Pinball (lots
 1-2), Spider Solitaire, Chess Titans and Purble Place (lot 7,
-below). Missing: Vista/7 statistics and 7 skins on the classic
-three (S/M), InkBall (M/L), full Pinball table fidelity. Internet
-Games depended on dead Microsoft servers; local-AI versions only if
-ever (M each, low priority).
+below), and InkBall (Vista only). The games lot of 2026-12-19
+closed the measured Vista/7 gaps in the core: InkBall playable
+(ink strokes, coloured balls/holes, timer, five difficulties);
+Minesweeper Vista/7 (18px checker tiles, Advanced, custom Height
+9-24 / Width 9-30 / Mines 10-668 at 94%, Minesweeper/Flower
+Garden styles, Silver and Blue/Green boards, double right-click
+question marks); Chess Titans levels 1-10 (presets 2/5/8), local
+human opponent, Resign, per-level statistics, piece/board sets;
+Mahjong Titans six named 144-tile layouts at 45x60 with a Choose
+Layout screen, three tile sets, five backgrounds, animals matching
+among themselves; Purble Place Beginner/Intermediate/Advanced,
+Pairs 5x5/6x6/8x8 with Sneak Peek, Shop 3/4/5 features and
+colours, measured rank names, Main Menu F3; Pinball named
+missions in sequence, Lt Commander in the rank ladder,
+multipliers 2/3/5/10x, multiball with jackpot and ball-save;
+card games Vista/7 shared appearance (Classic/Hearts/Seasons/
+Large Print decks, five backgrounds with Classic Felt #0f913b
+default, Change Appearance F7, Statistics F4, Options F5, Hint H
+except Hearts) on Solitaire/FreeCell/Spider/Hearts, Spider
+Beginner/Intermediate/Advanced vs XP Easy/Medium/Difficult,
+Hearts West/North/East. All art drawn by code from the ISO
+measurements; a user's local pack may supply real art later.
+The REA study of 2026-12-19 (Athrio's authorization; notes in the
+prep folder) added measured scoring, now in: Solitaire's deltas
+already matched (waste +5, foundation +10, turn +5, back -15,
+recycle -100/-20 after 3 passes, Vegas -52/+5/-5, -2 per 10 s,
+win bonus (20000/seconds)*35 integer-first); Spider 500 start,
+-1 a move, +100 a sequence, floor 0; Hearts 1/13, moon shooter 0
+others +26, game at 100 lowest wins (already so); Mahjong match
+base 2 + blocking tiles with combo x1/2/4/8/16, tile pitch 40x56
+(half-steps 20/28), measured tiles per layer for all six layouts
+(Turtle 87/36/16/4/1 etc., row shapes ours); Purble Cakes
++10/-10, +50/-50, +100/-100 with 5/5/6 cakes and 3/3/2 lost,
+Pairs match 10, Shop starts at 100 with guess caps Intermediate 7
+/ Advanced 13 (Beginner unlimited in the data; colour 10 / feature
+5 is our reading of diverging names); InkBall board counts per
+difficulty (138/48 ... 45/17, 411+140), a bonus board every fifth
+level, drain table 200/400/800/1600 (colour order ours, mapping
+unconfirmed); Pinball mission accept 10k/20k/30k and complete
+500k..5M by mission in the original's order, jackpot from 20k
+growing with points marked to a 5M cap, bonus pool from 10k,
+field multiplier levels 1/1/2/3/5/10, score rollover at 1e9.
+Chess depth per level was not found; the level-to-depth/noise/
+blunder ladder stays our own mapping, named as such in the code.
+Still named gaps: the card games' scalable 800x496 canvas and
+measured layouts are constants in `core/src/card_games.rs`, not
+yet the windows' geometry (windows keep their classic fixed
+sizes, backgrounds/decks/menus applied); InkBall Custom difficulty
+and the original level set; Chess 3D view, opening book and clock;
+Mahjong exact tile multiset/art; Pinball faithful table art,
+hyperspace/wormholes, demo mode, 1-4 players; save-game in the
+Vista/7 card games. Internet Games depended on dead Microsoft
+servers; local-AI versions only if ever (M each, low priority).
 
 ## Accessories
 
@@ -799,7 +848,20 @@ Windows Vista nem a aba", "não está pedindo ISO para extrair",
   person's `glass_*` controls, opaque frame as the honest fallback
   when the read fails; round top corners cut by region. In the
   bar's own process the magnifier already serves the bar glass's
-  thread, so the bar's windows keep the opaque frame (logged).
+  thread, so the bar's windows read their backdrop through that
+  thread (`backdrop::set_reader` + `glass::window_behind`): the
+  first cut started a second magnifier thread there. Opening
+  Bevel95 Settings from the bar's right-click menu crashed the
+  program on Athrio's PC (2026-12-19); reproduced in the core: a
+  sheet under the 7 style starts with a 1x1 one-colour glass, and
+  the frame paint sampled it unclamped (`seven::flyout`), so the
+  first paint — before the host's first glass read — panicked.
+  The sample is clamped now (one colour everywhere until read),
+  covered by `settings_paints_in_every_look` (both sheets, every
+  era/style/page, 1x1 and full glass, both dialog themes).
+  Programs keep their own backdrop thread, which now answers its
+  windows' messages like the glass thread does. Only Athrio's PC
+  confirms Settings opens and its frame is real glass there.
 - ISO request on Windows (`platform/win/src/iso_setup.rs`): at the
   bar's start and after the welcome's OK, whenever some era has no
   pack and the answer is not remembered, the window asks era by
@@ -817,10 +879,10 @@ Windows Vista nem a aba", "não está pedindo ISO para extrair",
   listed in classic looks (XP only); FreeCell is not offered in
   3.1; FreeCell deals run to 1,000,000; Minesweeper's hardest
   level is Advanced under Vista/7; Solitaire's Vista/7 felt is
-  Classic Felt (centre #0f913b, radial falloff). Still named gaps
-  from the same study: InkBall (Vista only, not recreated),
+  Classic Felt (centre #0f913b, radial falloff). The measured
+  gaps from the same study were closed in the core in the games
+  lot of 2026-12-19 (see Games above); remaining named gaps:
   Internet games on the 7 media (servers dead; local-AI only if
-  ever), Vista/7 card canvas 800x496 with decks/backgrounds and
-  Change Appearance/Statistics/Options, Minesweeper tile 18 and
-  custom mines to 668, Chess level 1-10, Mahjong 6 layouts 45x60,
-  Purble grids/ranks, Pinball missions/multiball.
+  ever), the card windows' scalable 800x496 geometry, InkBall
+  Custom, Chess 3D/book/clock, Pinball table fidelity/demo/
+  1-4 players.

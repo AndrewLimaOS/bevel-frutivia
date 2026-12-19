@@ -10,7 +10,7 @@ use crate::fb::{Framebuffer, Icon, Rect};
 use crate::kit::{self, Button, Effect, Key, Mods, Press};
 use crate::minefield::art;
 use crate::minefield::board::{self, Board, Held, View};
-use crate::minefield::game::{Cover, Field, Game, Level, State};
+use crate::minefield::game::{BoardTheme, Cover, Field, Game, Level, State, Style};
 use crate::paint::{Mark, Menu, MenuEntry};
 use crate::text::{Fonts, split_access_key};
 use crate::theme::{Era, Theme};
@@ -32,6 +32,8 @@ pub enum Command {
     Custom,
     /// Question marks on or off.
     Marks,
+    Style(Style),
+    Theme(BoardTheme),
     Color,
     Sound,
     BestTimes,
@@ -45,6 +47,24 @@ pub enum Command {
 /// The entries of the two menus; `None` is a separator.
 type Entry = Option<(&'static str, Command)>;
 
+const VISTA_MENU: &[Entry] = &[
+    Some(("&New\tF2", Command::NewGame)),
+    None,
+    Some(("&Beginner", Command::Level(Level::Beginner))),
+    Some(("&Intermediate", Command::Level(Level::Intermediate))),
+    Some(("&Advanced", Command::Level(Level::Expert))),
+    Some(("&Custom...", Command::Custom)),
+    None,
+    Some(("Allow &question marks (on double right-click)", Command::Marks)),
+    Some(("Style: &Minesweeper", Command::Style(Style::Minesweeper))),
+    Some(("Style: &Flower Garden", Command::Style(Style::FlowerGarden))),
+    Some(("Board: &Silver and Blue", Command::Theme(BoardTheme::SilverAndBlue))),
+    Some(("Board: &Green", Command::Theme(BoardTheme::Green))),
+    None,
+    Some(("Best &Times...", Command::BestTimes)),
+    None,
+    Some(("E&xit", Command::Exit)),
+];
 const GAME_MENU: &[Entry] = &[
     Some(("&New\tF2", Command::NewGame)),
     None,
@@ -71,8 +91,9 @@ const HELP_2000: &[Entry] = &[
     Some(("&About Minesweeper...", Command::About)),
 ];
 
-fn entries(era: Era, menu: usize) -> impl Iterator<Item = Entry> {
+fn entries(era: Era, menu: usize, advanced: bool) -> impl Iterator<Item = Entry> {
     let items = match menu {
+        0 if advanced => VISTA_MENU,
         0 => GAME_MENU,
         1 if era == Era::Win2000 => HELP_2000,
         1 => HELP_MENU,
@@ -82,8 +103,8 @@ fn entries(era: Era, menu: usize) -> impl Iterator<Item = Entry> {
 }
 
 /// What entry `entry` of menu `menu` does.
-pub fn command_at(era: Era, menu: usize, entry: usize) -> Option<Command> {
-    entries(era, menu).nth(entry).flatten().map(|(_, command)| command)
+pub fn command_at(era: Era, menu: usize, entry: usize, advanced: bool) -> Option<Command> {
+    entries(era, menu, advanced).nth(entry).flatten().map(|(_, command)| command)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,6 +145,8 @@ pub struct MinefieldWindow {
     pub custom: Field,
     /// Question marks are on.
     pub marks: bool,
+    pub style: Style,
+    pub theme: BoardTheme,
     pub color: bool,
     pub sound: bool,
     pub game: Game,
@@ -152,6 +175,9 @@ pub struct MinefieldWindow {
     at: Option<(usize, usize)>,
     /// Both buttons were let go of once in this press: the button still down does nothing more.
     spent: bool,
+    /// The square just unflagged by a right click: an immediate repeat
+    /// right click there is the double right-click question mark.
+    unflagged: Option<(usize, usize)>,
 }
 
 impl MinefieldWindow {
@@ -164,11 +190,21 @@ impl MinefieldWindow {
             level,
             custom,
             marks,
+            style: Style::Minesweeper,
+            theme: BoardTheme::SilverAndBlue,
             color: true,
             sound: false,
             game: Game::new(field, seed),
             seed,
-            board: Board { era, width: field.width, height: field.height, initial: true },
+            board: Board {
+                era,
+                width: field.width,
+                height: field.height,
+                vista: false,
+                style: Style::Minesweeper,
+                theme: BoardTheme::SilverAndBlue,
+                initial: true,
+            },
             titles: Vec::new(),
             icon: art::icon(era, 16),
             active: true,
@@ -183,7 +219,21 @@ impl MinefieldWindow {
             middle: false,
             at: None,
             spent: false,
+            unflagged: None,
         }
+    }
+
+    /// Vista/7 look on or off: Advanced label, 18px tiles, the
+    /// style/theme menu and double right-click question marks.
+    pub fn set_advanced(&mut self, advanced: bool) {
+        self.advanced = advanced;
+        self.sync_board();
+    }
+
+    fn sync_board(&mut self) {
+        self.board.vista = self.advanced;
+        self.board.style = self.style;
+        self.board.theme = self.theme;
     }
 
     /// The field being played.
@@ -237,6 +287,14 @@ impl MinefieldWindow {
                 self.new_game();
             }
             Command::Marks => self.marks = !self.marks,
+            Command::Style(style) => {
+                self.style = style;
+                self.sync_board();
+            }
+            Command::Theme(theme) => {
+                self.theme = theme;
+                self.sync_board();
+            }
             Command::Color => self.color = !self.color,
             Command::Sound if self.era == Era::Win2000 => self.sound = !self.sound,
             _ => return false,
@@ -253,7 +311,7 @@ impl MinefieldWindow {
 
     /// Menu `menu` as it shows now (the level in play and question marks checked).
     pub fn menu(&self, menu: usize) -> Menu {
-        let entries = entries(self.era, menu)
+        let entries = entries(self.era, menu, self.advanced)
             .map(|entry| {
                 let Some((label, command)) = entry else {
                     return MenuEntry::separator();
@@ -263,6 +321,8 @@ impl MinefieldWindow {
                     Command::Level(level) => level == self.level,
                     Command::Custom => self.level == Level::Custom,
                     Command::Marks => self.marks,
+                    Command::Style(style) => style == self.style,
+                    Command::Theme(theme) => theme == self.theme,
                     Command::Color => self.color,
                     Command::Sound => self.sound,
                     _ => false,
@@ -625,7 +685,13 @@ impl kit::Form for MinefieldWindow {
                         && !self.middle
                         && let Some((sx, sy)) = square
                     {
-                        self.game.mark(sx, sy, self.marks);
+                        if self.advanced {
+                            let again = self.unflagged == Some((sx, sy));
+                            self.unflagged =
+                                self.game.mark_vista(sx, sy, self.marks, again).then_some((sx, sy));
+                        } else {
+                            self.game.mark(sx, sy, self.marks);
+                        }
                     }
                 }
                 Button::Middle => self.middle = true,
@@ -838,11 +904,11 @@ mod tests {
         assert_eq!((w.level, w.field().mines, w.size().0), (Level::Custom, 20, 12 * 16 + 30));
         let checked: Vec<usize> = w.menu(0).entries.iter().enumerate().filter_map(|(i, e)| e.mark.map(|_| i)).collect();
         assert_eq!(checked, [5, 7, 8]);
-        assert_eq!(command_at(w.era, 0, 12), Some(Command::Exit));
-        assert_eq!(command_at(w.era, 0, 1), None);
-        assert_eq!(command_at(w.era, 1, 0), Some(Command::HowToPlay));
-        assert_eq!(command_at(Era::Win2000, 0, 9), Some(Command::Sound));
-        assert_eq!(command_at(Era::Win2000, 1, 1), Some(Command::SearchHelp));
+        assert_eq!(command_at(w.era, 0, 12, false), Some(Command::Exit));
+        assert_eq!(command_at(w.era, 0, 1, false), None);
+        assert_eq!(command_at(w.era, 1, 0, false), Some(Command::HowToPlay));
+        assert_eq!(command_at(Era::Win2000, 0, 9, false), Some(Command::Sound));
+        assert_eq!(command_at(Era::Win2000, 1, 1, false), Some(Command::SearchHelp));
     }
 
     #[test]

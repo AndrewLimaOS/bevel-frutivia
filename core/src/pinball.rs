@@ -20,9 +20,10 @@
 //!
 //! Honest limits versus the original: the table is a schematic 2D layout,
 //! not the original 3D-rendered playfield; there is one rail ramp instead of
-//! the full set of ramps/wireforms, missions are a simplified state machine
-//! (not the original mission tree), and there is no ball-save, no multiball
-//! and no stuck-ball watchdog (a nudge is the player's way out).
+//! the full set of ramps/wireforms, missions run in the original's named
+//! order over simplified objectives (not the original mission tree), and
+//! there is no stuck-ball watchdog (a nudge is the player's way out).
+//! Multiball, jackpot and ball-save exist (2026-12-19 lot).
 
 /// Table width in table space.
 pub const TABLE_WIDTH: f32 = 1.0;
@@ -420,6 +421,7 @@ pub enum Rank {
     Ensign,
     Lieutenant,
     Captain,
+    LtCommander,
     Commander,
     Commodore,
     Admiral,
@@ -433,6 +435,7 @@ impl Rank {
             Rank::Ensign => "Ensign",
             Rank::Lieutenant => "Lieutenant",
             Rank::Captain => "Captain",
+            Rank::LtCommander => "Lt Commander",
             Rank::Commander => "Commander",
             Rank::Commodore => "Commodore",
             Rank::Admiral => "Admiral",
@@ -445,7 +448,8 @@ impl Rank {
             Cadet => Some(Ensign),
             Ensign => Some(Lieutenant),
             Lieutenant => Some(Captain),
-            Captain => Some(Commander),
+            Captain => Some(LtCommander),
+            LtCommander => Some(Commander),
             Commander => Some(Commodore),
             Commodore => Some(Admiral),
             Admiral => Some(FleetAdmiral),
@@ -478,15 +482,69 @@ impl Mission {
             Mission::Orbit => "Orbit",
         }
     }
-    fn next(self) -> Mission {
-        match self {
-            Mission::LaunchRamp => Mission::LightBumpers,
-            Mission::LightBumpers => Mission::HitTargets,
-            Mission::HitTargets => Mission::Orbit,
-            Mission::Orbit => Mission::LaunchRamp,
-        }
+}
+
+/// The named missions in the original's order (measured 2026-12-19),
+/// each mapped to the objective this table can test (the mapping is
+/// ours). After Maelstrom the list loops.
+pub const NAMED_MISSIONS: &[(&str, Mission)] = &[
+    ("Target Practice", Mission::HitTargets),
+    ("Launch Training", Mission::LaunchRamp),
+    ("Re-Entry Training", Mission::Orbit),
+    ("Science", Mission::LightBumpers),
+    ("Stray Comet", Mission::Orbit),
+    ("Black Hole", Mission::LaunchRamp),
+    ("Space Radiation", Mission::LightBumpers),
+    ("Bug Hunt", Mission::HitTargets),
+    ("Alien Menace", Mission::HitTargets),
+    ("Rescue", Mission::LaunchRamp),
+    ("Satellite Retrieval", Mission::Orbit),
+    ("Recon", Mission::LightBumpers),
+    ("Doomsday Machine", Mission::LaunchRamp),
+    ("Cosmic Plague", Mission::LightBumpers),
+    ("Secret", Mission::Orbit),
+    ("Time Warp", Mission::LaunchRamp),
+    ("Maelstrom", Mission::HitTargets),
+];
+
+/// Points for accepting the mission at `index` (measured 2026-12-19:
+/// the first four 10,000, the next nine 20,000, the last four 30,000).
+pub fn mission_accept_points(index: usize) -> u64 {
+    match index % NAMED_MISSIONS.len() {
+        0..=3 => 10_000,
+        4..=12 => 20_000,
+        _ => 30_000,
     }
 }
+
+/// Points for completing a named mission, before the field multiplier
+/// (measured 2026-12-19; Time Warp's was not in the measured groups
+/// and stands with Cosmic Plague's until confirmed).
+pub fn mission_complete_points(name: &str) -> u64 {
+    match name {
+        "Target Practice" | "Launch Training" | "Re-Entry Training" => 500_000,
+        "Science" | "Bug Hunt" | "Rescue" | "Alien Menace" => 750_000,
+        "Stray Comet" | "Space Radiation" | "Black Hole" => 1_000_000,
+        "Satellite Retrieval" | "Recon" | "Doomsday Machine" => 1_250_000,
+        "Secret" => 1_500_000,
+        "Cosmic Plague" | "Time Warp" => 1_750_000,
+        "Maelstrom" => 5_000_000,
+        _ => 500_000,
+    }
+}
+
+/// The jackpot starts (and resets) here, grows with every point
+/// marked, and caps at five million (measured 2026-12-19).
+pub const JACKPOT_START: u64 = 20_000;
+pub const JACKPOT_CAP: u64 = 5_000_000;
+/// The end-of-ball bonus pool likewise, from 10,000.
+pub const BONUS_POOL_START: u64 = 10_000;
+/// The score rolls over at a billion, with its extra digit.
+pub const SCORE_ROLLOVER: u64 = 1_000_000_000;
+
+/// The field multiplier by level (measured 2026-12-19):
+/// 1/1/2/3/5/10. Completing missions climbs a level.
+pub const MULTIPLIERS: [u32; 6] = [1, 1, 2, 3, 5, 10];
 
 /// High-level game phase.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -518,6 +576,14 @@ pub enum Event {
     TiltWarning,
     Tilt,
     Drain { balls_left: u32 },
+    /// The ball drained inside the ball-save window and was relaunched.
+    BallSaved,
+    /// A second ball joined the table.
+    Multiball,
+    /// Jackpot collected during multiball (points before multiplier).
+    Jackpot { points: u64 },
+    /// End-of-ball bonus pool collected (points before multiplier).
+    Bonus { points: u64 },
     BallReady { balls_left: u32 },
     GameOver { score: u64 },
 }
@@ -541,11 +607,24 @@ pub struct Game {
     mode: BallMode,
     phase: Phase,
     score: u64,
+    /// Unwrapped total, for extra-ball thresholds past the rollover.
+    total_scored: u64,
     multiplier: u32,
+    multiplier_level: usize,
+    jackpot: u64,
+    bonus_pool: u64,
+    mission_accepted: bool,
     balls_left: u32,
     extra_ball_next: u64,
     rank: Rank,
     mission: Mission,
+    mission_index: usize,
+    /// The second ball during multiball, with its mode.
+    second: Option<(Ball, BallMode)>,
+    stepping_second: bool,
+    second_drained: bool,
+    /// Ball-save expires at this game time (0 = none).
+    ball_save_until: f32,
     mission_progress: u32,
     missions_completed: u32,
     tilted: bool,
@@ -576,11 +655,21 @@ impl Game {
             mode: BallMode::Free,
             phase: Phase::AwaitingLaunch,
             score: 0,
+            total_scored: 0,
             multiplier: 1,
+            multiplier_level: 0,
+            jackpot: JACKPOT_START,
+            bonus_pool: BONUS_POOL_START,
+            mission_accepted: false,
             balls_left: BALLS_PER_GAME,
             extra_ball_next: EXTRA_BALL_STEP,
             rank: Rank::Cadet,
-            mission: Mission::LaunchRamp,
+            mission: Mission::HitTargets,
+            mission_index: 0,
+            second: None,
+            stepping_second: false,
+            second_drained: false,
+            ball_save_until: 0.0,
             mission_progress: 0,
             missions_completed: 0,
             tilted: false,
@@ -606,6 +695,12 @@ impl Game {
     pub fn multiplier(&self) -> u32 {
         self.multiplier
     }
+    pub fn jackpot(&self) -> u64 {
+        self.jackpot
+    }
+    pub fn bonus_pool(&self) -> u64 {
+        self.bonus_pool
+    }
     /// Balls remaining, including the one in play / on the plunger.
     pub fn balls_left(&self) -> u32 {
         self.balls_left
@@ -615,6 +710,22 @@ impl Game {
     }
     pub fn mission(&self) -> Mission {
         self.mission
+    }
+    /// The current named mission ("Launch Training", "Science", ...).
+    pub fn mission_name(&self) -> &'static str {
+        NAMED_MISSIONS[self.mission_index % NAMED_MISSIONS.len()].0
+    }
+    pub fn missions_completed(&self) -> u32 {
+        self.missions_completed
+    }
+    pub fn multiball(&self) -> bool {
+        self.second.is_some()
+    }
+    pub fn second_ball(&self) -> Option<Ball> {
+        self.second.map(|(ball, _)| ball)
+    }
+    pub fn ball_save_active(&self) -> bool {
+        self.phase == Phase::Playing && self.time < self.ball_save_until
     }
     pub fn tilted(&self) -> bool {
         self.tilted
@@ -628,6 +739,7 @@ impl Game {
 
     /// Place the ball directly (debug/host use and tests); enters play.
     pub fn place_ball(&mut self, pos: Vec2, vel: Vec2) {
+        self.ball_save_until = 0.0;
         self.ball.pos = pos;
         self.ball.vel = vel;
         self.mode = BallMode::Free;
@@ -648,7 +760,15 @@ impl Game {
         self.mode = BallMode::Free;
         self.phase = Phase::Playing;
         self.plunger_held = 0.0;
-        vec![Event::Launched { charge }]
+        // Ball-save: a drain in the first seconds relaunches free.
+        self.ball_save_until = self.time + 8.0;
+        let mut events = vec![Event::Launched { charge }];
+        if !self.mission_accepted {
+            self.mission_accepted = true;
+            let accept = mission_accept_points(self.mission_index);
+            self.add_score(accept, &mut events);
+        }
+        events
     }
 
     /// Advance the game by `dt` seconds (clamped to 50 ms) under `input`,
@@ -742,6 +862,25 @@ impl Game {
         self.table.left_flipper.update(h, enabled);
         self.table.right_flipper.update(h, enabled);
 
+        self.step_ball(h, events);
+        if self.phase == Phase::Playing && self.second.is_some() {
+            // The second ball plays by the same physics: swap it in.
+            let (ball, mode) = self.second.take().unwrap();
+            let first = (std::mem::replace(&mut self.ball, ball), std::mem::replace(&mut self.mode, mode));
+            self.stepping_second = true;
+            self.step_ball(h, events);
+            self.stepping_second = false;
+            if self.phase == Phase::Playing {
+                let second = (std::mem::replace(&mut self.ball, first.0), std::mem::replace(&mut self.mode, first.1));
+                if self.second.is_none() && !self.second_drained {
+                    self.second = Some(second);
+                }
+                self.second_drained = false;
+            }
+        }
+    }
+
+    fn step_ball(&mut self, h: f32, events: &mut Vec<Event>) {
         if let BallMode::Rail { distance } = self.mode {
             self.advance_rail(distance + RAIL_SPEED * h, events);
             return;
@@ -768,7 +907,9 @@ impl Game {
             return;
         }
         // Weak launch fell back: re-seat on the plunger.
-        if self.ball.pos.x > 0.885
+        if self.second.is_none()
+            && !self.stepping_second
+            && self.ball.pos.x > 0.885
             && self.ball.pos.y > 1.40
             && self.ball.vel.length() < 0.25
         {
@@ -787,9 +928,36 @@ impl Game {
     }
 
     fn drain(&mut self, events: &mut Vec<Event>) {
+        if self.second.is_some() || self.stepping_second {
+            // One of two balls drained: multiball ends, play goes on.
+            if self.stepping_second {
+                self.second = None;
+                self.second_drained = true;
+            } else if let Some((ball, mode)) = self.second.take() {
+                self.ball = ball;
+                self.mode = mode;
+            }
+            events.push(Event::Drain { balls_left: self.balls_left });
+            return;
+        }
+        if self.time < self.ball_save_until && !self.tilted {
+            // Ball-save: relaunch free, multiplier kept, once per launch.
+            self.ball_save_until = 0.0;
+            self.ball.pos = self.table.plunger_pos;
+            self.ball.vel = Vec2::new(0.0, -3.0);
+            self.mode = BallMode::Free;
+            events.push(Event::BallSaved);
+            return;
+        }
+        // End-of-ball bonus pool, then it resets (measured 2026-12-19).
+        let pool = self.bonus_pool;
+        events.push(Event::Bonus { points: pool });
+        self.add_score(pool, events);
+        self.bonus_pool = BONUS_POOL_START;
         self.tilted = false;
         self.tilt_meter = 0.0;
         self.multiplier = 1;
+        self.multiplier_level = 0;
         self.mode = BallMode::Free;
         if self.balls_left > 1 {
             self.balls_left -= 1;
@@ -811,29 +979,52 @@ impl Game {
             return;
         }
         let points = base * u64::from(self.multiplier);
-        self.score += points;
+        self.total_scored += points;
+        self.score = (self.score + points) % SCORE_ROLLOVER;
+        // Jackpot and bonus pool grow with every point marked.
+        self.jackpot = (self.jackpot + points).min(JACKPOT_CAP);
+        self.bonus_pool = (self.bonus_pool + points).min(JACKPOT_CAP);
         events.push(Event::Score { points, total: self.score });
-        while self.score >= self.extra_ball_next {
+        while self.total_scored >= self.extra_ball_next {
             self.extra_ball_next += EXTRA_BALL_STEP;
             self.balls_left += 1;
             events.push(Event::ExtraBall { balls_left: self.balls_left });
         }
     }
 
+    fn collect_jackpot(&mut self, events: &mut Vec<Event>) {
+        let points = self.jackpot;
+        events.push(Event::Jackpot { points });
+        self.add_score(points, events);
+        self.jackpot = JACKPOT_START;
+    }
+
     fn complete_mission(&mut self, events: &mut Vec<Event>) {
         let mission = self.mission;
-        let bonus = 5_000 * u64::from(self.multiplier);
+        let base = mission_complete_points(self.mission_name());
+        let bonus = base * u64::from(self.multiplier);
         events.push(Event::MissionComplete { mission, bonus });
-        self.add_score(5_000, events);
+        self.add_score(base, events);
         self.missions_completed += 1;
-        self.multiplier = (self.multiplier + 1).min(5);
+        self.multiplier_level = (self.multiplier_level + 1).min(MULTIPLIERS.len() - 1);
+        self.multiplier = MULTIPLIERS[self.multiplier_level];
+        if self.missions_completed % 3 == 0 && self.second.is_none() && self.phase == Phase::Playing {
+            // Every third mission: multiball. The second ball launches
+            // from the plunger; ramp and targets pay the jackpot.
+            self.second = Some((
+                Ball { pos: self.table.plunger_pos, vel: Vec2::new(0.0, -3.2), radius: BALL_RADIUS },
+                BallMode::Free,
+            ));
+            events.push(Event::Multiball);
+        }
         if self.missions_completed % 2 == 0 {
             if let Some(next) = self.rank.next() {
                 self.rank = next;
                 events.push(Event::RankUp { rank: next });
             }
         }
-        self.mission = mission.next();
+        self.mission_index = (self.mission_index + 1) % NAMED_MISSIONS.len();
+        self.mission = NAMED_MISSIONS[self.mission_index].1;
         self.mission_progress = 0;
         match self.mission {
             Mission::LightBumpers => {
@@ -849,6 +1040,9 @@ impl Game {
             _ => {}
         }
         events.push(Event::MissionStarted { mission: self.mission });
+        self.mission_accepted = true;
+        let accept = mission_accept_points(self.mission_index);
+        self.add_score(accept, events);
     }
 
     /// Closest point on segment `a`-`b` to `p`, and the distance to it.
@@ -989,6 +1183,9 @@ impl Game {
                 self.table.targets[i].lit = true;
                 events.push(Event::TargetHit { index: i });
                 self.add_score(500, events);
+                if self.second.is_some() || self.stepping_second {
+                    self.collect_jackpot(events);
+                }
                 if self.mission == Mission::HitTargets
                     && self.table.targets.iter().all(|t| t.lit)
                 {
@@ -1037,6 +1234,9 @@ impl Game {
                         self.ball.pos = self.table.ramp_path[0];
                         events.push(Event::RampEntered);
                         self.add_score(1_000, events);
+                        if self.second.is_some() || self.stepping_second {
+                            self.collect_jackpot(events);
+                        }
                         if self.mission == Mission::LaunchRamp {
                             self.complete_mission(events);
                         }
@@ -1168,6 +1368,10 @@ impl Game {
             0.010,
             SLING,
         );
+        if let Some((second, _)) = self.second {
+            disc(pixels, second.pos, second.radius, BALL_EDGE);
+            disc(pixels, second.pos, second.radius * 0.8, BALL);
+        }
         disc(pixels, self.ball.pos, self.ball.radius, BALL_EDGE);
         disc(pixels, self.ball.pos, self.ball.radius * 0.8, BALL);
     }
@@ -1402,6 +1606,10 @@ mod tests {
         let mut game = Game::new_cadet();
         for expected_left in [2, 1, 0] {
             game.launch(1.0);
+            // Past the ball-save window, and no extra ball from the
+            // mission-accept/bonus points: this test is the plain drain.
+            game.ball_save_until = 0.0;
+            game.extra_ball_next = u64::MAX;
             game.place_ball(Vec2::new(0.46, 1.58), Vec2::new(0.0, 1.0));
             let events = step_n(&mut game, 30, Input::default());
             assert!(
@@ -1441,6 +1649,8 @@ mod tests {
     #[test]
     fn ramp_shot_completes_the_first_mission_and_rides_the_rail() {
         let mut game = Game::new_cadet();
+        game.mission_index = 1;
+        game.mission = Mission::LaunchRamp;
         assert_eq!(game.mission(), Mission::LaunchRamp);
         let entrance = game.table().ramp_path[0];
         game.place_ball(entrance, Vec2::new(0.0, -1.5));
@@ -1450,8 +1660,12 @@ mod tests {
             e,
             Event::MissionComplete { mission: Mission::LaunchRamp, .. }
         )));
-        assert_eq!(game.mission(), Mission::LightBumpers);
-        assert_eq!(game.multiplier(), 2);
+        // Next in the original's order: Re-Entry Training (Orbit), and
+        // the field multiplier levels are 1/1/2/3/5/10, so one
+        // completion still pays x1 (measured 2026-12-19).
+        assert_eq!(game.mission_name(), "Re-Entry Training");
+        assert_eq!(game.mission(), Mission::Orbit);
+        assert_eq!(game.multiplier(), 1);
         // Ride the rail to its exit and drop back into play.
         let mut exited = false;
         for _ in 0..600 {
@@ -1466,9 +1680,63 @@ mod tests {
     }
 
     #[test]
+    fn named_missions_multiplier_ladder_ball_save_and_multiball() {
+        let mut game = Game::new_cadet();
+        assert_eq!(game.mission_name(), "Target Practice");
+        assert_eq!(NAMED_MISSIONS.len(), 17);
+        // Measured accept/complete tables (2026-12-19).
+        assert_eq!([0, 3, 4, 12, 13, 16].map(mission_accept_points), [10_000, 10_000, 20_000, 20_000, 30_000, 30_000]);
+        assert_eq!(mission_complete_points("Target Practice"), 500_000);
+        assert_eq!(mission_complete_points("Science"), 750_000);
+        assert_eq!(mission_complete_points("Black Hole"), 1_000_000);
+        assert_eq!(mission_complete_points("Recon"), 1_250_000);
+        assert_eq!(mission_complete_points("Secret"), 1_500_000);
+        assert_eq!(mission_complete_points("Cosmic Plague"), 1_750_000);
+        assert_eq!(mission_complete_points("Maelstrom"), 5_000_000);
+        assert_eq!(MULTIPLIERS, [1, 1, 2, 3, 5, 10]);
+        assert_eq!(Rank::Captain.next(), Some(Rank::LtCommander));
+        assert_eq!(Rank::LtCommander.name(), "Lt Commander");
+        // Ball-save: drain inside the window relaunches free.
+        game.launch(1.0);
+        assert!(game.ball_save_active());
+        game.ball.pos = Vec2::new(0.46, 1.58);
+        game.ball.vel = Vec2::new(0.0, 1.0);
+        let events = step_n(&mut game, 30, Input::default());
+        assert!(events.iter().any(|e| matches!(e, Event::BallSaved)));
+        assert_eq!(game.balls_left(), BALLS_PER_GAME);
+        // Multiplier ladder 1-2-3-5-10 through mission completions;
+        // the third completion starts multiball.
+        let mut game = Game::new_cadet();
+        game.launch(1.0);
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            let mut events = Vec::new();
+            game.complete_mission(&mut events);
+            seen.push(game.multiplier());
+        }
+        assert_eq!(seen, vec![1, 2, 3, 5], "field multiplier levels 1/1/2/3/5/10");
+        assert!(game.multiball());
+        assert_eq!(game.mission_name(), "Stray Comet");
+        // Jackpot: a target during multiball pays it.
+        let target = game.table().targets[0].pos;
+        game.place_ball(Vec2::new(target.x, target.y - 0.08), Vec2::new(0.0, 0.6));
+        let events = step_n(&mut game, 30, Input::default());
+        assert!(events.iter().any(|e| matches!(e, Event::Jackpot { .. })));
+        // One ball drains: multiball ends, no ball is lost.
+        let left = game.balls_left();
+        game.ball.pos = Vec2::new(0.46, 1.58);
+        game.ball.vel = Vec2::new(0.0, 1.0);
+        step_n(&mut game, 30, Input::default());
+        assert!(!game.multiball());
+        assert_eq!(game.balls_left(), left);
+        assert_eq!(game.phase(), Phase::Playing);
+    }
+
+    #[test]
     fn extra_ball_is_awarded_at_the_score_threshold() {
         let mut game = Game::new_cadet();
         game.score = EXTRA_BALL_STEP - 50;
+        game.total_scored = EXTRA_BALL_STEP - 50;
         let bumper = game.table().bumpers[0].pos;
         game.place_ball(Vec2::new(bumper.x, bumper.y - 0.10), Vec2::new(0.0, 0.5));
         let events = step_n(&mut game, 30, Input::default());
@@ -2077,8 +2345,8 @@ pub mod window {
                     GameEvent::TargetHit { .. } => self.cue(Cue::Target),
                     GameEvent::Orbit => self.say("Orbit!".to_string()),
                     GameEvent::RampEntered => self.say("Ramp!".to_string()),
-                    GameEvent::MissionStarted { mission } => {
-                        self.say(format!("Mission: {}", mission.name()));
+                    GameEvent::MissionStarted { .. } => {
+                        self.say(format!("Mission: {}", self.game.mission_name()));
                     }
                     GameEvent::MissionComplete { bonus, .. } => {
                         self.say(format!("Mission complete! +{bonus}"));
@@ -2101,6 +2369,18 @@ pub mod window {
                         self.cue(Cue::Tilt);
                     }
                     GameEvent::Drain { .. } => self.cue(Cue::Drain),
+                    GameEvent::BallSaved => {
+                        self.say("Ball saved!".to_string());
+                        self.cue(Cue::Mission);
+                    }
+                    GameEvent::Multiball => {
+                        self.say("Multiball!".to_string());
+                        self.cue(Cue::Mission);
+                    }
+                    GameEvent::Jackpot { points } => {
+                        self.say(format!("Jackpot! +{points}"));
+                        self.cue(Cue::Mission);
+                    }
                     GameEvent::BallReady { balls_left } => {
                         self.say(format!("Ball {}", super::BALLS_PER_GAME + 1 - balls_left));
                     }
@@ -2109,6 +2389,10 @@ pub mod window {
                         self.overlay = Some(Overlay::GameOver);
                         self.say(format!("Game over: {score}"));
                         self.cue(Cue::GameOver);
+                    }
+                    GameEvent::Bonus { points } => {
+                        self.say(format!("Bonus {points}!"));
+                        self.cue(Cue::Mission);
                     }
                     GameEvent::Score { .. } | GameEvent::RampExited => {}
                 }
@@ -2329,7 +2613,18 @@ pub mod window {
             } else if self.game.phase() == Phase::AwaitingLaunch {
                 "Hold Space, let go to launch".to_string()
             } else {
-                format!("Mission: {}", self.game.mission().name())
+                format!(
+                    "Mission: {} ({}){}",
+                    self.game.mission_name(),
+                    self.game.mission().name(),
+                    if self.game.multiball() {
+                        "  MULTIBALL"
+                    } else if self.game.ball_save_active() {
+                        "  ball-save"
+                    } else {
+                        ""
+                    }
+                )
             };
             fonts.regular.draw(fb, strip.x + 6, strip.y + 19, &mission, rgb(0x9fd8ff));
             if let Some((text, _)) = &self.message {

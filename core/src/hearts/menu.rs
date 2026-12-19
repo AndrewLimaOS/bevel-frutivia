@@ -4,6 +4,7 @@
 //! (it deals a new game only once one is over); Sound carries a check mark while the sounds are on.
 //! The menu bar itself is Solitaire's (the same two titles, the same Windows 95/98 behaviour).
 
+use crate::card_games::{Background, DeckStyle};
 use crate::fb::Rect;
 use crate::kit::{Key, Mods};
 use crate::paint::{Mark, Menu, MenuEntry};
@@ -15,7 +16,11 @@ pub const MENUS: [&str; 2] = ["&Game", "&Help"];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
     NewGame,
+    Statistics,
     Options,
+    ChangeAppearance,
+    Deck(DeckStyle),
+    Background(Background),
     Sound,
     Score,
     Exit,
@@ -28,7 +33,18 @@ impl Command {
     fn label(self) -> &'static str {
         match self {
             Self::NewGame => "&New Game\tF2",
-            Self::Options => "&Options...\tF7",
+            Self::Statistics => "S&tatistics\tF4",
+            Self::Options => "&Options...\tF5",
+            Self::ChangeAppearance => "Change &Appearance\tF7",
+            Self::Deck(DeckStyle::Classic) => "Deck: &Classic",
+            Self::Deck(DeckStyle::Hearts) => "Deck: &Hearts",
+            Self::Deck(DeckStyle::Seasons) => "Deck: &Seasons",
+            Self::Deck(DeckStyle::LargePrint) => "Deck: &Large Print",
+            Self::Background(Background::ClassicFelt) => "Background: Classic &Felt",
+            Self::Background(Background::RedHearts) => "Background: Red &Hearts",
+            Self::Background(Background::GreenNature) => "Background: Green &Nature",
+            Self::Background(Background::RedFelt) => "Background: &Red Felt",
+            Self::Background(Background::BrownFelt) => "Background: &Brown Felt",
             Self::Sound => "&Sound\tF8",
             Self::Score => "S&core...\tF9",
             Self::Exit => "E&xit",
@@ -41,23 +57,48 @@ impl Command {
 
 use Command::*;
 const GAME: &[Option<Command>] = &[Some(NewGame), None, Some(Options), Some(Sound), Some(Score), None, Some(Exit)];
+/// Vista/7: no Undo/Hint in Hearts; Statistics F4, Options F5,
+/// Change Appearance F7 (measured 2026-12-19).
+const VISTA_GAME: &[Option<Command>] = &[
+    Some(NewGame),
+    None,
+    Some(Statistics),
+    Some(Options),
+    Some(ChangeAppearance),
+    Some(Deck(DeckStyle::Classic)),
+    Some(Deck(DeckStyle::Hearts)),
+    Some(Deck(DeckStyle::Seasons)),
+    Some(Deck(DeckStyle::LargePrint)),
+    Some(Background(Background::ClassicFelt)),
+    Some(Background(Background::RedHearts)),
+    Some(Background(Background::GreenNature)),
+    Some(Background(Background::RedFelt)),
+    Some(Background(Background::BrownFelt)),
+    Some(Sound),
+    None,
+    Some(Exit),
+];
 const HELP: &[Option<Command>] = &[Some(HelpTopics), None, Some(Quote), Some(About)];
 
-fn entries(menu: usize) -> &'static [Option<Command>] {
+fn entries(menu: usize, vista7: bool) -> &'static [Option<Command>] {
     match menu {
+        0 if vista7 => VISTA_GAME,
         0 => GAME,
         1 => HELP,
         _ => &[],
     }
 }
 
-pub fn command_at(menu: usize, row: usize) -> Option<Command> {
-    entries(menu).get(row).copied().flatten()
+pub fn command_at(menu: usize, row: usize, vista7: bool) -> Option<Command> {
+    entries(menu, vista7).get(row).copied().flatten()
 }
 
 /// What the menus show: whether New Game can be chosen, whether Sound can and is on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct States {
+    pub vista7: bool,
+    pub deck: DeckStyle,
+    pub background: Background,
     pub new_game: bool,
     pub sound_available: bool,
     pub sound_on: bool,
@@ -106,12 +147,17 @@ impl MenuBar {
     }
 
     pub fn menu(&self, index: usize, states: States) -> Menu {
-        let entries = entries(index)
+        let entries = entries(index, states.vista7)
             .iter()
             .map(|entry| match entry {
                 Some(cmd) => MenuEntry {
                     disabled: (*cmd == NewGame && !states.new_game) || (*cmd == Sound && !states.sound_available),
-                    mark: (*cmd == Sound && states.sound_on && states.sound_available).then_some(Mark::Check),
+                    mark: match cmd {
+                        Deck(deck) if *deck == states.deck => Some(Mark::Bullet),
+                        Background(bg) if *bg == states.background => Some(Mark::Bullet),
+                        Sound if states.sound_on && states.sound_available => Some(Mark::Check),
+                        _ => None,
+                    },
                     ..MenuEntry::item(cmd.label(), None)
                 },
                 None => MenuEntry::separator(),
@@ -217,21 +263,21 @@ mod tests {
     #[test]
     fn the_menus_are_heartsmenu_and_follow_the_game() {
         let bar = MenuBar::default();
-        let playing = States { new_game: false, sound_available: true, sound_on: true };
+        let playing = States { new_game: false, sound_available: true, sound_on: true, ..States::default() };
         let game = bar.menu(0, playing);
         assert_eq!(game.entries[0].label, "&New Game\tF2");
         assert!(game.entries[0].disabled, "New Game is grayed while a game is played");
         assert!(game.entries[3].mark.is_some(), "Sound is checked while on");
         assert!(!bar.menu(0, States { sound_on: false, ..playing }).entries[3].mark.is_some());
-        assert_eq!(command_at(0, 4), Some(Score));
-        assert_eq!(command_at(1, 3), Some(About));
+        assert_eq!(command_at(0, 4, false), Some(Score));
+        assert_eq!(command_at(1, 3, false), Some(About));
         assert_eq!(bar.menu(1, playing).entries[2].label, "&Quote...");
     }
 
     #[test]
     fn the_function_keys_are_heartsaccel() {
         let mut bar = MenuBar::default();
-        let s = States { new_game: false, sound_available: true, sound_on: true };
+        let s = States { new_game: false, sound_available: true, sound_on: true, ..States::default() };
         let m = Mods::default();
         assert_eq!(bar.key(Key::Other(0x76), m, s), Some(MenuAction::Run(Options)));
         assert_eq!(bar.key(Key::Other(0x77), m, s), Some(MenuAction::Run(Sound)));

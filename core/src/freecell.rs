@@ -1122,6 +1122,7 @@ pub mod window {
     use super::{CASCADES, FOUNDATIONS, FREE_CELLS, Game, MAX_NUMBERED_DEAL, Move, Pile, Statistics};
     use crate::fb::{Framebuffer, Icon, Rect};
     use crate::kit::{self, Button, Effect, Form, Key, Mods, Press};
+    use crate::card_games::{Appearance, Background, DeckStyle};
     use crate::paint::{Mark, Menu, MenuEntry};
     use crate::solitaire::art;
     use crate::solitaire::game::{Card, Suit};
@@ -1145,7 +1146,12 @@ pub mod window {
         SelectGame,
         Restart,
         Undo,
+        Hint,
         Statistics,
+        Options,
+        ChangeAppearance,
+        Deck(DeckStyle),
+        Background(Background),
         AutoMove,
         Sound,
         Exit,
@@ -1160,7 +1166,19 @@ pub mod window {
                 Self::SelectGame => "&Select Game...",
                 Self::Restart => "&Restart This Game",
                 Self::Undo => "&Undo\tCtrl+Z",
-                Self::Statistics => "S&tatistics...",
+                Self::Hint => "&Hint\tH",
+                Self::Statistics => "S&tatistics\tF4",
+                Self::Options => "&Options\tF5",
+                Self::ChangeAppearance => "Change &Appearance\tF7",
+                Self::Deck(DeckStyle::Classic) => "Deck: &Classic",
+                Self::Deck(DeckStyle::Hearts) => "Deck: &Hearts",
+                Self::Deck(DeckStyle::Seasons) => "Deck: &Seasons",
+                Self::Deck(DeckStyle::LargePrint) => "Deck: &Large Print",
+                Self::Background(Background::ClassicFelt) => "Background: Classic &Felt",
+                Self::Background(Background::RedHearts) => "Background: Red &Hearts",
+                Self::Background(Background::GreenNature) => "Background: Green &Nature",
+                Self::Background(Background::RedFelt) => "Background: &Red Felt",
+                Self::Background(Background::BrownFelt) => "Background: &Brown Felt",
                 Self::AutoMove => "A&uto Move",
                 Self::Sound => "&Sound",
                 Self::Exit => "E&xit",
@@ -1183,10 +1201,36 @@ pub mod window {
         None,
         Some(Command::Exit),
     ];
+    const VISTA_MENU: &[Option<Command>] = &[
+        Some(Command::NewGame),
+        Some(Command::SelectGame),
+        Some(Command::Restart),
+        None,
+        Some(Command::Undo),
+        Some(Command::Hint),
+        None,
+        Some(Command::Statistics),
+        Some(Command::Options),
+        Some(Command::ChangeAppearance),
+        Some(Command::Deck(DeckStyle::Classic)),
+        Some(Command::Deck(DeckStyle::Hearts)),
+        Some(Command::Deck(DeckStyle::Seasons)),
+        Some(Command::Deck(DeckStyle::LargePrint)),
+        Some(Command::Background(Background::ClassicFelt)),
+        Some(Command::Background(Background::RedHearts)),
+        Some(Command::Background(Background::GreenNature)),
+        Some(Command::Background(Background::RedFelt)),
+        Some(Command::Background(Background::BrownFelt)),
+        Some(Command::AutoMove),
+        Some(Command::Sound),
+        None,
+        Some(Command::Exit),
+    ];
     const HELP_MENU: &[Option<Command>] = &[Some(Command::HelpTopics), None, Some(Command::About)];
 
-    fn entries(menu: usize) -> &'static [Option<Command>] {
+    fn entries(menu: usize, vista7: bool) -> &'static [Option<Command>] {
         match menu {
+            0 if vista7 => VISTA_MENU,
             0 => GAME_MENU,
             1 => HELP_MENU,
             _ => &[],
@@ -1195,8 +1239,8 @@ pub mod window {
 
     /// The command a menu row runs (`None`: a separator or no such row), as the
     /// host's menu tracker reports the row the person chose.
-    pub fn command_at(menu: usize, row: usize) -> Option<Command> {
-        entries(menu).get(row).copied().flatten()
+    pub fn command_at(menu: usize, row: usize, vista7: bool) -> Option<Command> {
+        entries(menu, vista7).get(row).copied().flatten()
     }
 
     /// The program's own sounds: short, soft synthesized tones (no Microsoft
@@ -1374,6 +1418,8 @@ pub mod window {
         Help,
         About,
         Statistics,
+        Options,
+        Appearance,
         Won,
         SelectGame(String),
     }
@@ -1499,6 +1545,10 @@ pub mod window {
             match (key, mods.ctrl, mods.shift) {
                 (Key::Other(0x70), false, false) => Some(MenuAction::Run(Command::HelpTopics)),
                 (Key::Other(0x71), false, false) => Some(MenuAction::Run(Command::NewGame)),
+                (Key::Other(0x73), false, false) => Some(MenuAction::Run(Command::Statistics)),
+                (Key::Other(0x74), false, false) => Some(MenuAction::Run(Command::Options)),
+                (Key::Other(0x76), false, false) => Some(MenuAction::Run(Command::ChangeAppearance)),
+                (Key::Other(0x48), false, false) => Some(MenuAction::Run(Command::Hint)),
                 _ => None,
             }
         }
@@ -1509,11 +1559,15 @@ pub mod window {
         pub game: Game,
         pub stats: Statistics,
         pub sound: bool,
+        /// Vista/7 look: measured menu, appearance, Classic Felt.
+        pub vista7: bool,
+        pub appearance: Appearance,
         pub auto_move: bool,
         menus: MenuBar,
         active: bool,
         pressed: Option<Part>,
         selected: Option<(Pile, usize)>,
+        hint: Option<super::Move>,
         drag: Option<Drag>,
         peek: Option<(usize, usize)>,
         overlay: Option<Overlay>,
@@ -1558,11 +1612,14 @@ pub mod window {
                 game,
                 stats,
                 sound,
+                vista7: false,
+                appearance: Appearance::default(),
                 auto_move,
                 menus: MenuBar::default(),
                 active: true,
                 pressed: None,
                 selected: None,
+                hint: None,
                 drag: None,
                 peek: None,
                 overlay: None,
@@ -1595,19 +1652,25 @@ pub mod window {
             let mut out = String::new();
             for line in existing.lines() {
                 let key = line.split('=').next().map(str::trim).unwrap_or("");
-                if !line.starts_with('#') && !OURS.contains(&key) && !line.trim().is_empty() {
+                if !line.starts_with('#')
+                    && !OURS.contains(&key)
+                    && !Appearance::owns_key(key)
+                    && !line.trim().is_empty()
+                {
                     out.push_str(line);
                     out.push_str("\r\n");
                 }
             }
             out.push_str(&self.stats.to_text());
             out.push_str(if self.sound { "sound = on\r\n" } else { "sound = off\r\n" });
+            out.push_str(&self.appearance.to_text());
             out.push_str(if self.auto_move { "auto_move = on\r\n" } else { "auto_move = off\r\n" });
             out
         }
 
         /// Reads the settings file: statistics and options, defaults for the rest.
         pub fn apply_settings(&mut self, text: &str) {
+            self.appearance.apply_text(text);
             self.stats = Statistics::parse(text);
             for line in text.lines() {
                 let Some((key, value)) = line.split_once('=') else { continue };
@@ -1748,13 +1811,17 @@ pub mod window {
         }
 
         pub fn menu(&self, index: usize) -> Menu {
-            let entries = entries(index)
+            let entries = entries(index, self.vista7)
                 .iter()
                 .map(|entry| match entry {
                     Some(cmd) => MenuEntry {
                         disabled: *cmd == Command::Undo && !self.game.can_undo(),
                         mark: match cmd {
                             Command::Sound if self.sound => Some(Mark::Check),
+                            Command::Deck(deck) if *deck == self.appearance.deck => Some(Mark::Bullet),
+                            Command::Background(bg) if *bg == self.appearance.background => {
+                                Some(Mark::Bullet)
+                            }
                             Command::AutoMove if self.auto_move => Some(Mark::Check),
                             _ => None,
                         },
@@ -1796,7 +1863,18 @@ pub mod window {
                 Command::Undo => {
                     self.undo();
                 }
+                Command::Hint => self.show_hint(),
                 Command::Statistics => self.overlay = Some(Overlay::Statistics),
+                Command::Options => self.overlay = Some(Overlay::Options),
+                Command::ChangeAppearance => self.overlay = Some(Overlay::Appearance),
+                Command::Deck(deck) => {
+                    self.appearance.deck = deck;
+                    self.events.push(Event::SettingsChanged);
+                }
+                Command::Background(background) => {
+                    self.appearance.background = background;
+                    self.events.push(Event::SettingsChanged);
+                }
                 Command::AutoMove => {
                     self.auto_move = !self.auto_move;
                     self.events.push(Event::SettingsChanged);
@@ -1819,12 +1897,28 @@ pub mod window {
             true
         }
 
+        /// Hint (H): frame the first legal move, preferring a foundation.
+        pub fn show_hint(&mut self) {
+            let moves = self.game.legal_moves();
+            self.hint = moves
+                .iter()
+                .copied()
+                .find(|mv| matches!(mv.to, Pile::Foundation(_)))
+                .or_else(|| moves.first().copied());
+            if let Some(mv) = self.hint {
+                self.selected = Some((mv.from, mv.count));
+            }
+        }
+
         fn status_message(&self) -> String {
             if self.game.won() {
                 return "You win!".to_string();
             }
             if self.game.is_stuck() {
                 return "No moves left. Undo, restart, or deal a new game.".to_string();
+            }
+            if self.hint.is_some() {
+                return "Hint: the selected card has a move.".to_string();
             }
             match self.selected {
                 Some((_, 1)) => "Card selected: click where it goes.".to_string(),
@@ -1876,6 +1970,24 @@ pub mod window {
                         ],
                     )
                 }
+
+                Overlay::Options => (
+                    "Options".to_string(),
+                    vec![
+                        format!("Sound: {}", if self.sound { "on" } else { "off" }),
+                        "F2 new game, Ctrl+Z undo, H hint.".into(),
+                        "Statistics F4, Change Appearance F7.".into(),
+                    ],
+                ),
+                Overlay::Appearance => (
+                    "Change Appearance".to_string(),
+                    vec![
+                        format!("Deck: {} (Game menu)", self.appearance.deck.name()),
+                        format!("Background: {} (Game menu)", self.appearance.background.name()),
+                        "Classic, Hearts, Seasons and Large Print decks;".into(),
+                        "five felt and nature backgrounds.".into(),
+                    ],
+                ),
                 Overlay::Won => (
                     "You win!".to_string(),
                     vec![
@@ -1926,7 +2038,7 @@ pub mod window {
         }
 
         fn paint_board(&self, fb: &mut Framebuffer) {
-            fb.fill(BOARD, FELT);
+            fb.fill(BOARD, if self.vista7 { self.appearance.background.color() } else { FELT });
             let lifted: Option<(Pile, usize)> = self.drag.as_ref().map(|d| (d.from, d.count));
             for pile in Pile::ALL {
                 let cards = self.game.pile_cards(pile);
@@ -2400,9 +2512,9 @@ pub mod window {
             form.paint(&mut fb, theme::theme(Era::Win98), &fonts);
             assert_eq!(fb.get(BOARD.x + 2, BOARD.y + 2), FELT);
             assert_eq!(form.menu(0).entries.len(), GAME_MENU.len());
-            assert_eq!(command_at(0, 0), Some(Command::NewGame));
-            assert_eq!(command_at(0, 3), None);
-            assert_eq!(command_at(1, 2), Some(Command::About));
+            assert_eq!(command_at(0, 0, false), Some(Command::NewGame));
+            assert_eq!(command_at(0, 3, false), None);
+            assert_eq!(command_at(1, 2, false), Some(Command::About));
             for size in [16, 32] {
                 let icon = program_icon(size);
                 assert_eq!((icon.width, icon.height), (size, size));

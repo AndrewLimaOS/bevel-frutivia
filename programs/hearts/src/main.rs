@@ -89,6 +89,10 @@ impl Hosted for Game {
             game.scale = paints.scale;
             let changed = game.form.era != era;
             game.form.set_era(era);
+            game.form.set_vista7(matches!(
+                paints.theme.bar_style,
+                bevel_core::theme::BarStyle::Vista | bevel_core::theme::BarStyle::Seven
+            ));
             changed
         });
         if changed == Some(true) {
@@ -143,7 +147,12 @@ fn run(command: Command, keyboard: bool) {
             g.state.sound = g.form.sound;
             g.save();
         }),
-        Command::Score => dialogs::score(),
+        Command::Score | Command::Statistics => dialogs::score(),
+        Command::ChangeAppearance => {}
+        Command::Deck(deck) => kit::update::<Game>(|g| g.form.appearance.deck = deck),
+        Command::Background(background) => {
+            kit::update::<Game>(|g| g.form.appearance.background = background)
+        }
         Command::Exit => kit::close::<Game>(),
         Command::Quote => dialogs::open(DialogKind::Quote, keyboard),
         Command::About => dialogs::open(DialogKind::About { memory: String::new() }, keyboard),
@@ -244,7 +253,11 @@ fn main() {
         .and_then(|s| s.parse().ok())
         .unwrap_or_else(|| u64::from(unsafe { GetTickCount() }));
     let names = [state.name.clone(), state.names[0].clone(), state.names[1].clone(), state.names[2].clone()];
-    let form = HeartsWindow::new(era, names, state.speed, state.sound, seed);
+    let mut form = HeartsWindow::new(era, names, state.speed, state.sound, seed);
+    form.set_vista7(matches!(
+        paints.theme.bar_style,
+        bevel_core::theme::BarStyle::Vista | bevel_core::theme::BarStyle::Seven
+    ));
     let kind = Kind::Program { small: Some(art::icon(era, 16)), big: Some(art::icon(era, 32)) };
     let scale = paints.scale;
     let game = Game { form, state, help: HelpViewer::default(), minimized: false, scale };

@@ -1062,6 +1062,161 @@ impl Difficulty {
     }
 }
 
+/// Chess Titans' difficulty: a level from 1 (easiest) to 10
+/// (hardest), with Beginner/Intermediate/Advanced presets at 2/5/8
+/// (measured 2026-12-19). The level maps to search depth, evaluation
+/// noise and blunder rate by our own mapping: the REA study found no
+/// depth/time/nodes per level in the original (only a 1-3 s
+/// presentation delay), so this ladder is named ours, not measured.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Level(pub u8);
+
+impl Default for Level {
+    fn default() -> Self {
+        Self::INTERMEDIATE
+    }
+}
+
+impl Level {
+    pub const BEGINNER: Self = Self(2);
+    pub const INTERMEDIATE: Self = Self(5);
+    pub const ADVANCED: Self = Self(8);
+    pub const ALL: [Self; 10] = [
+        Self(1), Self(2), Self(3), Self(4), Self(5), Self(6), Self(7), Self(8), Self(9), Self(10),
+    ];
+
+    pub fn new(level: u8) -> Self {
+        Self(level.clamp(1, 10))
+    }
+    pub fn preset_name(self) -> Option<&'static str> {
+        match self {
+            Self::BEGINNER => Some("Beginner"),
+            Self::INTERMEDIATE => Some("Intermediate"),
+            Self::ADVANCED => Some("Advanced"),
+            _ => None,
+        }
+    }
+    pub fn label(self) -> String {
+        match self.preset_name() {
+            Some(name) => format!("{name} (level {})", self.0),
+            None => format!("Level {}", self.0),
+        }
+    }
+    pub fn depth(self) -> u32 {
+        match self.0 {
+            1 | 2 => 1,
+            3..=5 => 2,
+            6..=8 => 3,
+            _ => 4,
+        }
+    }
+    /// Evaluation noise in centipawns added to every move's score.
+    pub fn noise(self) -> i32 {
+        (10 - i32::from(self.0)) * 30
+    }
+    /// One in this many moves is a blunder at low levels; 0 = never.
+    pub fn blunder_in(self) -> u64 {
+        match self.0 {
+            1 => 2,
+            2 => 3,
+            3 => 5,
+            4 => 9,
+            _ => 0,
+        }
+    }
+}
+
+impl Difficulty {
+    /// The Titans level this classic difficulty stands for.
+    pub fn level(self) -> Level {
+        match self {
+            Self::Easy => Level::BEGINNER,
+            Self::Medium => Level::INTERMEDIATE,
+            Self::Hard => Level::ADVANCED,
+        }
+    }
+}
+
+/// The piece sets Change Appearance offers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PieceSet {
+    #[default]
+    Porcelain,
+    FrostedGlass,
+    Wood,
+    BlackAndGold,
+}
+
+impl PieceSet {
+    pub const ALL: [Self; 4] = [Self::Porcelain, Self::FrostedGlass, Self::Wood, Self::BlackAndGold];
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Porcelain => "Porcelain",
+            Self::FrostedGlass => "Frosted Glass",
+            Self::Wood => "Wood",
+            Self::BlackAndGold => "Black & Gold",
+        }
+    }
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Porcelain => "porcelain",
+            Self::FrostedGlass => "frosted-glass",
+            Self::Wood => "wood",
+            Self::BlackAndGold => "black-and-gold",
+        }
+    }
+    pub fn from_word(word: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|set| set.word() == word)
+    }
+    /// (white fill, black fill, detail) as drawn by code.
+    pub fn colors(self) -> (u32, u32, u32) {
+        match self {
+            Self::Porcelain => (0xFFFA_F8F0, 0xFF23_201C, 0xFFF0_EBDC),
+            Self::FrostedGlass => (0xFFE8_F2F4, 0xFF5A_7A84, 0xFFFFFFFF),
+            Self::Wood => (0xFFE8_C898, 0xFF6B_4226, 0xFFF4_E0B8),
+            Self::BlackAndGold => (0xFFF6_C453, 0xFF18_1818, 0xFFF6_C453),
+        }
+    }
+}
+
+/// The boards Change Appearance offers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BoardStyle {
+    #[default]
+    Porcelain,
+    Marble,
+    Wood,
+}
+
+impl BoardStyle {
+    pub const ALL: [Self; 3] = [Self::Porcelain, Self::Marble, Self::Wood];
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Porcelain => "Porcelain",
+            Self::Marble => "Marble",
+            Self::Wood => "Wood",
+        }
+    }
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Porcelain => "porcelain",
+            Self::Marble => "marble",
+            Self::Wood => "wood",
+        }
+    }
+    pub fn from_word(word: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|style| style.word() == word)
+    }
+    /// (light square, dark square, rim) as drawn by code.
+    pub fn colors(self) -> (u32, u32, u32) {
+        match self {
+            Self::Porcelain => (0xFFF4_F0E6, 0xFF9A_B4C4, 0xFF5A_6E7E),
+            Self::Marble => (0xFFEE_EEF0, 0xFF6E_7A84, 0xFF3E_464E),
+            Self::Wood => (0xFFF0_D9B5, 0xFFB5_8863, 0xFF7A_4A28),
+        }
+    }
+}
+
 /// A small deterministic generator (splitmix64), so Easy's blunders are
 /// reproducible from a seed: the same seed and position, the same move.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1270,6 +1425,12 @@ fn search(position: &Position, depth: u32, ply: i32, mut alpha: i32, beta: i32) 
 /// overlooks recaptures and mates a beginner would also miss. Medium and
 /// Hard never touch the generator: same position, same move, always.
 pub fn best_move(position: &Position, difficulty: Difficulty, rng: &mut Rng) -> Option<Move> {
+    best_move_level(position, difficulty.level(), rng)
+}
+
+/// The engine's move at a Titans level 1-10: depth, noise and blunders
+/// from [`Level`]. Level 10 plays the deepest, cleanest chess here.
+pub fn best_move_level(position: &Position, level: Level, rng: &mut Rng) -> Option<Move> {
     if position.outcome().is_over() {
         return None;
     }
@@ -1278,7 +1439,7 @@ pub fn best_move(position: &Position, difficulty: Difficulty, rng: &mut Rng) -> 
         return None;
     }
     order_moves(position, &mut moves);
-    let depth = difficulty.depth();
+    let depth = level.depth();
     let mut scored: Vec<(i32, Move)> = Vec::with_capacity(moves.len());
     let mut alpha = i32::MIN / 2;
     for mv in moves {
@@ -1288,16 +1449,16 @@ pub fn best_move(position: &Position, difficulty: Difficulty, rng: &mut Rng) -> 
         } else {
             -search(&next, depth - 1, 1, i32::MIN / 2, -alpha)
         };
-        if difficulty == Difficulty::Easy {
-            // Noise of up to a pawn and a half on every move's worth.
-            score += rng.below(301) as i32 - 150;
+        if level.noise() > 0 {
+            let span = (level.noise() * 2 + 1) as u64;
+            score += rng.below(span) as i32 - level.noise();
         }
         if score > alpha {
             alpha = score;
         }
         scored.push((score, mv));
     }
-    if difficulty == Difficulty::Easy && rng.below(3) == 0 {
+    if level.blunder_in() > 0 && rng.below(level.blunder_in()) == 0 {
         // The blunder: any move but one that walks into immediate mate
         // when a saving move exists (even a beginner sees that much).
         let saving: Vec<Move> = scored.iter().filter(|(s, _)| *s > -MATE + 1_000).map(|(_, mv)| *mv).collect();
@@ -1312,7 +1473,11 @@ impl Game {
     /// The engine plays the side to move at `difficulty`; returns the SAN,
     /// or `None` when the game is already over.
     pub fn engine_move(&mut self, difficulty: Difficulty, rng: &mut Rng) -> Option<String> {
-        let mv = best_move(&self.position, difficulty, rng)?;
+        self.engine_move_level(difficulty.level(), rng)
+    }
+
+    pub fn engine_move_level(&mut self, level: Level, rng: &mut Rng) -> Option<String> {
+        let mv = best_move_level(&self.position, level, rng)?;
         self.apply(mv)
     }
 }
@@ -1532,6 +1697,28 @@ mod tests {
     }
 
     #[test]
+    fn titans_levels_presets_and_mapping() {
+        assert_eq!(Level::BEGINNER.0, 2);
+        assert_eq!(Level::INTERMEDIATE.0, 5);
+        assert_eq!(Level::ADVANCED.0, 8);
+        assert_eq!(Level::new(0).0, 1);
+        assert_eq!(Level::new(99).0, 10);
+        assert!(Level(10).depth() > Level(1).depth());
+        assert!(Level(1).noise() > Level(10).noise());
+        assert_eq!(Level(10).noise(), 0);
+        assert_eq!(Difficulty::Easy.level(), Level::BEGINNER);
+        assert_eq!(PieceSet::ALL.len(), 4);
+        assert_eq!(BoardStyle::ALL.len(), 3);
+        // Level 10 finds the mate; level 1 still moves legally.
+        let g = game("r1bqkb1r/pppp1ppp/2n2n2/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR w KQkq - 0 1");
+        let mv = best_move_level(g.position(), Level(10), &mut Rng::new(3)).unwrap();
+        assert_eq!(mv.coordinate(), "h5f7");
+        let start = Position::starting();
+        let mv = best_move_level(&start, Level(1), &mut Rng::new(3)).unwrap();
+        assert!(start.is_legal(mv));
+    }
+
+    #[test]
     fn captured_pieces_and_material_are_counted() {
         let mut g = Game::new();
         play(&mut g, "e2e4");
@@ -1545,7 +1732,8 @@ mod tests {
 
 pub mod window {
     use super::{
-        Color, Difficulty, Game, Move, Outcome, Piece, PieceKind, Rng, Square, best_move, file_of, rank_of,
+        BoardStyle, Color, Difficulty, Game, Level, Move, Outcome, Piece, PieceKind, PieceSet, Rng,
+        Square, best_move_level, file_of, rank_of,
     };
     use crate::fb::{Framebuffer, Icon, Rect};
     use crate::kit::{self, Button, Effect, Form, Key, Mods, Press};
@@ -1568,6 +1756,7 @@ pub mod window {
 
     const LIGHT_SQUARE: u32 = 0xFFF0_D9B5;
     const DARK_SQUARE: u32 = 0xFFB5_8863;
+    #[cfg(test)]
     const RIM: u32 = 0xFF7A_4A28;
     const RIM_EDGE: u32 = 0xFF5C_3719;
     const GOLD: u32 = 0xFFF6_C453;
@@ -1577,8 +1766,18 @@ pub mod window {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Command {
         NewGame,
+        NewGameHuman,
         Difficulty(Difficulty),
+        Level(Level),
+        LevelNext,
+        LevelPrev,
         Undo,
+        Resign,
+        Statistics,
+        Options,
+        ChangeAppearance,
+        PieceSet(PieceSet),
+        BoardStyle(BoardStyle),
         FlipBoard,
         PlayAs(Color),
         Sound,
@@ -1590,11 +1789,30 @@ pub mod window {
     impl Command {
         fn label(self) -> &'static str {
             match self {
-                Self::NewGame => "&New Game\tF2",
-                Self::Difficulty(Difficulty::Easy) => "Difficulty: &Easy",
-                Self::Difficulty(Difficulty::Medium) => "Difficulty: &Medium",
-                Self::Difficulty(Difficulty::Hard) => "Difficulty: &Hard",
+                Self::NewGame => "&New Game Against Computer\tF2",
+                Self::NewGameHuman => "New Game Against &Human\tF3",
+                Self::Difficulty(Difficulty::Easy) => "&Beginner (level 2)",
+                Self::Difficulty(Difficulty::Medium) => "&Intermediate (level 5)",
+                Self::Difficulty(Difficulty::Hard) => "&Advanced (level 8)",
+                Self::Level(level) => match level.0 {
+                    1 => "Level &1 (easiest)",
+                    10 => "Level 1&0 (hardest)",
+                    _ => "Level",
+                },
+                Self::LevelNext => "Level &Up",
+                Self::LevelPrev => "Level &Down",
                 Self::Undo => "&Undo\tCtrl+Z",
+                Self::Resign => "&Resign",
+                Self::Statistics => "S&tatistics\tF4",
+                Self::Options => "&Options\tF5",
+                Self::ChangeAppearance => "Change &Appearance\tF7",
+                Self::PieceSet(PieceSet::Porcelain) => "Pieces: &Porcelain",
+                Self::PieceSet(PieceSet::FrostedGlass) => "Pieces: &Frosted Glass",
+                Self::PieceSet(PieceSet::Wood) => "Pieces: &Wood",
+                Self::PieceSet(PieceSet::BlackAndGold) => "Pieces: Black & &Gold",
+                Self::BoardStyle(BoardStyle::Porcelain) => "Board: P&orcelain",
+                Self::BoardStyle(BoardStyle::Marble) => "Board: &Marble",
+                Self::BoardStyle(BoardStyle::Wood) => "Board: W&ood",
                 Self::FlipBoard => "&Flip Board",
                 Self::PlayAs(Color::White) => "Play as &White",
                 Self::PlayAs(Color::Black) => "Play as &Black",
@@ -1608,16 +1826,30 @@ pub mod window {
 
     const GAME_MENU: &[Option<Command>] = &[
         Some(Command::NewGame),
+        Some(Command::NewGameHuman),
         None,
         Some(Command::Difficulty(Difficulty::Easy)),
         Some(Command::Difficulty(Difficulty::Medium)),
         Some(Command::Difficulty(Difficulty::Hard)),
+        Some(Command::LevelPrev),
+        Some(Command::LevelNext),
         None,
         Some(Command::Undo),
+        Some(Command::Resign),
+        Some(Command::Statistics),
+        Some(Command::Options),
+        Some(Command::ChangeAppearance),
+        Some(Command::PieceSet(PieceSet::Porcelain)),
+        Some(Command::PieceSet(PieceSet::FrostedGlass)),
+        Some(Command::PieceSet(PieceSet::Wood)),
+        Some(Command::PieceSet(PieceSet::BlackAndGold)),
+        Some(Command::BoardStyle(BoardStyle::Porcelain)),
+        Some(Command::BoardStyle(BoardStyle::Marble)),
+        Some(Command::BoardStyle(BoardStyle::Wood)),
+        None,
         Some(Command::FlipBoard),
         Some(Command::PlayAs(Color::White)),
         Some(Command::PlayAs(Color::Black)),
-        None,
         Some(Command::Sound),
         None,
         Some(Command::Exit),
@@ -1742,6 +1974,8 @@ pub mod window {
         pub won: u32,
         pub lost: u32,
         pub drawn: u32,
+        /// (played, won, lost, drawn) per level 1-10.
+        pub per_level: [(u32, u32, u32, u32); 10],
     }
 
     /// The pieces, drawn by code. The kit's stored fonts are code page
@@ -1924,6 +2158,10 @@ pub mod window {
     /// Paints one piece with its mask's top-left at (x, y), each mask
     /// pixel `scale` square.
     fn draw_piece(fb: &mut Framebuffer, piece: Piece, x: i32, y: i32, scale: i32) {
+        draw_piece_set(fb, piece, x, y, scale, PieceSet::Porcelain);
+    }
+
+    fn draw_piece_set(fb: &mut Framebuffer, piece: Piece, x: i32, y: i32, scale: i32, set: PieceSet) {
         let rows = mask(piece.kind);
         let cell = |cx: i32, cy: i32| -> u8 {
             if (0..24).contains(&cx) && (0..24).contains(&cy) {
@@ -1932,9 +2170,10 @@ pub mod window {
                 b'.'
             }
         };
+        let (white, black, light_detail) = set.colors();
         let (fill, outline, detail) = match piece.color {
-            Color::White => (rgb(0xfaf8f0), rgb(0x1e1914), rgb(0x1e1914)),
-            Color::Black => (rgb(0x23201c), rgb(0x0f0c0a), rgb(0xf0ebdc)),
+            Color::White => (white, rgb(0x1e1914), rgb(0x1e1914)),
+            Color::Black => (black, rgb(0x0f0c0a), light_detail),
         };
         for cy in 0..24 {
             for cx in 0..24 {
@@ -2030,6 +2269,9 @@ pub mod window {
     enum Overlay {
         Help,
         About,
+        Statistics,
+        Options,
+        Appearance,
         Finished,
         /// A pawn reached the last rank: which piece it becomes.
         Promotion { from: Square, to: Square },
@@ -2155,6 +2397,10 @@ pub mod window {
             match (key, mods.ctrl, mods.shift) {
                 (Key::Other(0x70), false, false) => Some(MenuAction::Run(Command::HelpTopics)),
                 (Key::Other(0x71), false, false) => Some(MenuAction::Run(Command::NewGame)),
+                (Key::Other(0x72), false, false) => Some(MenuAction::Run(Command::NewGameHuman)),
+                (Key::Other(0x73), false, false) => Some(MenuAction::Run(Command::Statistics)),
+                (Key::Other(0x74), false, false) => Some(MenuAction::Run(Command::Options)),
+                (Key::Other(0x76), false, false) => Some(MenuAction::Run(Command::ChangeAppearance)),
                 _ => None,
             }
         }
@@ -2166,6 +2412,14 @@ pub mod window {
         /// The side the person plays; the engine plays the other.
         pub player: Color,
         pub difficulty: Difficulty,
+        /// The Titans level 1-10 the engine plays at.
+        pub level: Level,
+        /// Two people share the board; the engine sits out.
+        pub versus_human: bool,
+        /// The side that resigned, ending the game.
+        pub resigned: Option<Color>,
+        pub piece_set: PieceSet,
+        pub board_style: BoardStyle,
         /// Black at the bottom. Follows the player's colour until flipped
         /// by hand.
         pub flipped: bool,
@@ -2215,6 +2469,11 @@ pub mod window {
                 game: Game::new(),
                 player: Color::White,
                 difficulty: Difficulty::Medium,
+                level: Level::INTERMEDIATE,
+                versus_human: false,
+                resigned: None,
+                piece_set: PieceSet::Porcelain,
+                board_style: BoardStyle::Wood,
                 flipped: false,
                 stats,
                 sound,
@@ -2252,8 +2511,10 @@ pub mod window {
         /// Lines of the person's own in `existing` are kept; ours are
         /// replaced.
         pub fn settings_merged_into(&self, existing: &str) -> String {
-            const OURS: [&str; 8] =
-                ["played", "won", "lost", "drawn", "difficulty", "color", "flipped", "sound"];
+            const OURS: [&str; 13] = [
+                "played", "won", "lost", "drawn", "difficulty", "color", "flipped", "sound", "level",
+                "versus", "piece_set", "board_style", "per_level",
+            ];
             let mut out = String::new();
             for line in existing.lines() {
                 let key = line.split('=').next().map(str::trim).unwrap_or("");
@@ -2267,6 +2528,17 @@ pub mod window {
                 self.stats.played, self.stats.won, self.stats.lost, self.stats.drawn
             ));
             out.push_str(&format!("difficulty = {}\r\n", self.difficulty.setting()));
+            out.push_str(&format!("level = {}\r\n", self.level.0));
+            out.push_str(if self.versus_human { "versus = human\r\n" } else { "versus = computer\r\n" });
+            out.push_str(&format!("piece_set = {}\r\n", self.piece_set.word()));
+            out.push_str(&format!("board_style = {}\r\n", self.board_style.word()));
+            let per_level: Vec<String> = self
+                .stats
+                .per_level
+                .iter()
+                .map(|(p, w, l, d)| format!("{p}/{w}/{l}/{d}"))
+                .collect();
+            out.push_str(&format!("per_level = {}\r\n", per_level.join(",")));
             out.push_str(if self.player == Color::White { "color = white\r\n" } else { "color = black\r\n" });
             out.push_str(if self.flipped { "flipped = on\r\n" } else { "flipped = off\r\n" });
             out.push_str(if self.sound { "sound = on\r\n" } else { "sound = off\r\n" });
@@ -2290,6 +2562,32 @@ pub mod window {
                     "difficulty" => {
                         if let Some(difficulty) = Difficulty::from_setting(value) {
                             self.difficulty = difficulty;
+                            self.level = difficulty.level();
+                        }
+                    }
+                    "level" => {
+                        if let Ok(level) = value.parse::<u8>() {
+                            self.level = Level::new(level);
+                        }
+                    }
+                    "versus" => self.versus_human = value == "human",
+                    "piece_set" => {
+                        if let Some(set) = PieceSet::from_word(value) {
+                            self.piece_set = set;
+                        }
+                    }
+                    "board_style" => {
+                        if let Some(style) = BoardStyle::from_word(value) {
+                            self.board_style = style;
+                        }
+                    }
+                    "per_level" => {
+                        for (slot, part) in self.stats.per_level.iter_mut().zip(value.split(',')) {
+                            let nums: Vec<u32> =
+                                part.split('/').filter_map(|n| n.parse().ok()).collect();
+                            if nums.len() == 4 {
+                                *slot = (nums[0], nums[1], nums[2], nums[3]);
+                            }
                         }
                     }
                     "color" => match value {
@@ -2313,16 +2611,25 @@ pub mod window {
                 if !saw_flipped {
                     self.flipped = self.player == Color::Black;
                 }
-                self.pending_ai = self.player == Color::Black && !self.game.outcome().is_over();
+                self.pending_ai =
+                    !self.versus_human && self.player == Color::Black && !self.game.outcome().is_over();
             }
         }
 
         /// A game given up counts as a loss, once, when the next one
         /// starts, if it had really begun (a full round played).
         fn abandon(&mut self) {
-            if self.recorded.is_none() && self.game.plies() >= 2 && !self.game.outcome().is_over() {
+            if !self.versus_human
+                && self.resigned.is_none()
+                && self.recorded.is_none()
+                && self.game.plies() >= 2
+                && !self.game.outcome().is_over()
+            {
                 self.stats.played += 1;
                 self.stats.lost += 1;
+                let slot = &mut self.stats.per_level[usize::from(self.level.0 - 1)];
+                slot.0 += 1;
+                slot.2 += 1;
                 self.events.push(Event::SettingsChanged);
             }
         }
@@ -2336,7 +2643,31 @@ pub mod window {
             self.moves.clear();
             self.overlay = None;
             self.recorded = None;
-            self.pending_ai = self.player == Color::Black;
+            self.resigned = None;
+            self.pending_ai = !self.versus_human && self.player == Color::Black;
+        }
+
+        /// Resigns for the side to move (against the computer, the
+        /// player). Recorded as a loss at the current level.
+        pub fn resign(&mut self) -> bool {
+            if self.resigned.is_some() || self.game.outcome().is_over() {
+                return false;
+            }
+            let loser = if self.versus_human { self.game.turn() } else { self.player };
+            self.resigned = Some(loser);
+            self.pending_ai = false;
+            if !self.versus_human && self.recorded.is_none() {
+                self.stats.played += 1;
+                self.stats.lost += 1;
+                let slot = &mut self.stats.per_level[usize::from(self.level.0 - 1)];
+                slot.0 += 1;
+                slot.2 += 1;
+                self.recorded = Some(Recorded::Loss);
+                self.events.push(Event::SettingsChanged);
+            }
+            self.overlay = Some(Overlay::Finished);
+            self.cue(Cue::Lose);
+            true
         }
 
         /// Whether the engine is waiting to move (the host's timer).
@@ -2354,7 +2685,7 @@ pub mod window {
             if self.game.outcome().is_over() || self.game.turn() == self.player {
                 return true;
             }
-            let Some(mv) = best_move(self.game.position(), self.difficulty, &mut self.rng) else {
+            let Some(mv) = best_move_level(self.game.position(), self.level, &mut self.rng) else {
                 return true;
             };
             self.play(mv);
@@ -2389,12 +2720,23 @@ pub mod window {
                 Outcome::Checkmate { .. } => Recorded::Loss,
                 _ => Recorded::Draw,
             };
-            if self.recorded.is_none() {
+            if !self.versus_human && self.recorded.is_none() {
                 self.stats.played += 1;
+                let slot = &mut self.stats.per_level[usize::from(self.level.0 - 1)];
+                slot.0 += 1;
                 match recorded {
-                    Recorded::Win => self.stats.won += 1,
-                    Recorded::Loss => self.stats.lost += 1,
-                    Recorded::Draw => self.stats.drawn += 1,
+                    Recorded::Win => {
+                        self.stats.won += 1;
+                        slot.1 += 1;
+                    }
+                    Recorded::Loss => {
+                        self.stats.lost += 1;
+                        slot.2 += 1;
+                    }
+                    Recorded::Draw => {
+                        self.stats.drawn += 1;
+                        slot.3 += 1;
+                    }
                 }
                 self.recorded = Some(recorded);
                 self.events.push(Event::SettingsChanged);
@@ -2416,17 +2758,36 @@ pub mod window {
             }
             if let Some(recorded) = self.recorded.take() {
                 self.stats.played = self.stats.played.saturating_sub(1);
+                let slot = &mut self.stats.per_level[usize::from(self.level.0 - 1)];
+                slot.0 = slot.0.saturating_sub(1);
                 match recorded {
-                    Recorded::Win => self.stats.won = self.stats.won.saturating_sub(1),
-                    Recorded::Loss => self.stats.lost = self.stats.lost.saturating_sub(1),
-                    Recorded::Draw => self.stats.drawn = self.stats.drawn.saturating_sub(1),
+                    Recorded::Win => {
+                        self.stats.won = self.stats.won.saturating_sub(1);
+                        slot.1 = slot.1.saturating_sub(1);
+                    }
+                    Recorded::Loss => {
+                        self.stats.lost = self.stats.lost.saturating_sub(1);
+                        slot.2 = slot.2.saturating_sub(1);
+                    }
+                    Recorded::Draw => {
+                        self.stats.drawn = self.stats.drawn.saturating_sub(1);
+                        slot.3 = slot.3.saturating_sub(1);
+                    }
                 }
                 self.events.push(Event::SettingsChanged);
             }
             self.pending_ai = false;
             self.overlay = None;
+            self.resigned = None;
             self.selected = None;
             self.targets.clear();
+            if self.versus_human {
+                if self.game.undo() {
+                    self.moves.pop();
+                }
+                self.cue(Cue::Move);
+                return true;
+            }
             for _ in 0..2 {
                 if !self.game.undo() {
                     break;
@@ -2448,9 +2809,15 @@ pub mod window {
                 .iter()
                 .map(|entry| match entry {
                     Some(cmd) => MenuEntry {
-                        disabled: *cmd == Command::Undo && !self.game.can_undo(),
+                        disabled: (*cmd == Command::Undo && !self.game.can_undo())
+                            || (*cmd == Command::Resign
+                                && (self.resigned.is_some() || self.game.outcome().is_over())),
                         mark: match cmd {
-                            Command::Difficulty(d) if *d == self.difficulty => Some(Mark::Bullet),
+                            Command::Difficulty(d) if d.level() == self.level => Some(Mark::Bullet),
+                            Command::PieceSet(set) if *set == self.piece_set => Some(Mark::Bullet),
+                            Command::BoardStyle(style) if *style == self.board_style => {
+                                Some(Mark::Bullet)
+                            }
                             Command::PlayAs(color) if *color == self.player => Some(Mark::Check),
                             Command::Sound if self.sound => Some(Mark::Check),
                             _ => None,
@@ -2487,6 +2854,39 @@ pub mod window {
             match command {
                 Command::Difficulty(difficulty) => {
                     self.difficulty = difficulty;
+                    self.level = difficulty.level();
+                    self.events.push(Event::SettingsChanged);
+                }
+                Command::Level(level) => {
+                    self.level = level;
+                    self.events.push(Event::SettingsChanged);
+                }
+                Command::LevelNext => {
+                    self.level = Level::new(self.level.0 + 1);
+                    self.events.push(Event::SettingsChanged);
+                }
+                Command::LevelPrev => {
+                    self.level = Level::new(self.level.0.saturating_sub(1));
+                    self.events.push(Event::SettingsChanged);
+                }
+                Command::NewGameHuman => {
+                    self.versus_human = true;
+                    self.events.push(Event::SettingsChanged);
+                    let seed = self.rng.next_u64();
+                    self.new_game(seed);
+                }
+                Command::Resign => {
+                    self.resign();
+                }
+                Command::Statistics => self.overlay = Some(Overlay::Statistics),
+                Command::Options => self.overlay = Some(Overlay::Options),
+                Command::ChangeAppearance => self.overlay = Some(Overlay::Appearance),
+                Command::PieceSet(set) => {
+                    self.piece_set = set;
+                    self.events.push(Event::SettingsChanged);
+                }
+                Command::BoardStyle(style) => {
+                    self.board_style = style;
                     self.events.push(Event::SettingsChanged);
                 }
                 Command::Undo => {
@@ -2509,12 +2909,27 @@ pub mod window {
                 }
                 Command::HelpTopics => self.overlay = Some(Overlay::Help),
                 Command::About => self.overlay = Some(Overlay::About),
-                Command::NewGame | Command::Exit => return false,
+                Command::NewGame => {
+                    // Back to playing the computer, then the host seeds it.
+                    if self.versus_human {
+                        self.versus_human = false;
+                        self.events.push(Event::SettingsChanged);
+                    }
+                    return false;
+                }
+                Command::Exit => return false,
             }
             true
         }
 
         fn status_message(&self) -> String {
+            if let Some(loser) = self.resigned {
+                return match (self.versus_human, loser) {
+                    (true, Color::White) => "White resigned: Black wins.".to_string(),
+                    (true, Color::Black) => "Black resigned: White wins.".to_string(),
+                    (false, _) => "You resigned: Chess Titans wins.".to_string(),
+                };
+            }
             let outcome = self.game.outcome();
             if outcome.is_over() {
                 return match outcome {
@@ -2526,7 +2941,13 @@ pub mod window {
                 };
             }
             if self.pending_ai {
-                return "Chess Titans is thinking...".to_string();
+                return format!("Chess Titans ({}) is thinking...", self.level.label());
+            }
+            if self.versus_human && self.selected.is_none() {
+                return match self.game.turn() {
+                    Color::White => "White to move.".to_string(),
+                    Color::Black => "Black to move.".to_string(),
+                };
             }
             if self.game.in_check() {
                 return "Check! Your move.".to_string();
@@ -2564,7 +2985,12 @@ pub mod window {
         /// A click on the board: select, move, promote, or put the piece
         /// back down.
         fn board_click(&mut self, x: i32, y: i32) {
-            if self.pending_ai || self.game.outcome().is_over() || self.game.turn() != self.player {
+            let mover = if self.versus_human { self.game.turn() } else { self.player };
+            if self.pending_ai
+                || self.resigned.is_some()
+                || self.game.outcome().is_over()
+                || self.game.turn() != mover
+            {
                 return;
             }
             let Some(sq) = self.square_at(x, y) else {
@@ -2581,14 +3007,14 @@ pub mod window {
                 }
                 if let Some(mv) = chosen.first().copied() {
                     self.play(mv);
-                    if !self.game.outcome().is_over() {
+                    if !self.versus_human && !self.game.outcome().is_over() {
                         self.pending_ai = true;
                     }
                     return;
                 }
             }
             match self.game.position().piece_at(sq) {
-                Some(piece) if piece.color == self.player && self.selected != Some(sq) => {
+                Some(piece) if piece.color == mover && self.selected != Some(sq) => {
                     self.selected = Some(sq);
                     self.targets = self.game.legal_moves_from(sq);
                     self.cue(Cue::Select);
@@ -2635,18 +3061,66 @@ pub mod window {
                         ),
                     ],
                 ),
+                Overlay::Statistics => {
+                    let s = &self.stats;
+                    let mut lines = vec![
+                        format!("Played {}: won {}, lost {}, drawn {}", s.played, s.won, s.lost, s.drawn),
+                        String::new(),
+                    ];
+                    for (index, (played, won, lost, drawn)) in s.per_level.iter().enumerate() {
+                        if *played > 0 {
+                            lines.push(format!(
+                                "Level {}: played {played}, won {won}, lost {lost}, drawn {drawn}",
+                                index + 1
+                            ));
+                        }
+                    }
+                    if lines.len() == 2 {
+                        lines.push("No games recorded yet.".into());
+                    }
+                    ("Statistics".to_string(), lines)
+                }
+                Overlay::Options => (
+                    "Options".to_string(),
+                    vec![
+                        format!("Difficulty: {} (Game menu)", self.level.label()),
+                        format!(
+                            "Opponent: {}",
+                            if self.versus_human { "human (F3)" } else { "computer (F2)" }
+                        ),
+                        format!("Sound: {}", if self.sound { "on" } else { "off" }),
+                        "Ctrl+Z undo, Resign in the Game menu.".into(),
+                    ],
+                ),
+                Overlay::Appearance => (
+                    "Change Appearance".to_string(),
+                    vec![
+                        format!("Pieces: {} (Game menu)", self.piece_set.name()),
+                        format!("Board: {} (Game menu)", self.board_style.name()),
+                        "Porcelain, Frosted Glass, Wood, Black & Gold pieces;".into(),
+                        "Porcelain, Marble and Wood boards.".into(),
+                    ],
+                ),
                 Overlay::Finished => {
                     let outcome = self.game.outcome();
-                    let title = match outcome {
-                        Outcome::Checkmate { winner } if winner == self.player => "You win!",
-                        Outcome::Checkmate { .. } => "Chess Titans wins",
-                        _ => "Draw",
+                    let title = if self.resigned.is_some() {
+                        "Resigned"
+                    } else {
+                        match outcome {
+                            Outcome::Checkmate { winner } if winner == self.player => "You win!",
+                            Outcome::Checkmate { .. } => "Chess Titans wins",
+                            _ => "Draw",
+                        }
                     };
                     (
                         title.to_string(),
                         vec![
-                            format!("{}.", outcome.describe()),
-                            format!("{} moves at {} difficulty.", (self.game.plies() + 1) / 2, self.difficulty.name()),
+                            if self.resigned.is_some() {
+                                self.status_message()
+                            } else {
+                                format!("{}.", outcome.describe())
+                            },
+                            format!("{} moves at {}.", (self.game.plies() + 1) / 2, self.level.label()),
                             "Press F2 for a new game, Ctrl+Z to take it back.".into(),
                         ],
                     )
@@ -2695,7 +3169,8 @@ pub mod window {
         }
 
         fn paint_board(&self, fb: &mut Framebuffer, fonts: &Fonts) {
-            fb.fill(BOARD, RIM);
+            let (light_square, dark_square, rim) = self.board_style.colors();
+            fb.fill(BOARD, rim);
             fb.frame(BOARD, RIM_EDGE, RIM_EDGE);
             let position = self.game.position();
             let last = self.moves.last().copied();
@@ -2707,7 +3182,7 @@ pub mod window {
             for sq in 0..64u8 {
                 let rect = square_rect(sq, self.flipped);
                 let light = (file_of(sq) + rank_of(sq)) % 2 == 1;
-                let mut color = if light { LIGHT_SQUARE } else { DARK_SQUARE };
+                let mut color = if light { light_square } else { dark_square };
                 if last.is_some_and(|mv| mv.from == sq || mv.to == sq) {
                     color = mix(color, GOLD, 45);
                 }
@@ -2719,7 +3194,7 @@ pub mod window {
                 }
                 fb.fill(rect, color);
                 // Coordinates in the corners, the other square colour.
-                let ink = if light { DARK_SQUARE } else { LIGHT_SQUARE };
+                let ink = if light { dark_square } else { light_square };
                 let (col, row) = ((rect.x - BOARD.x - 8) / SQUARE, (rect.y - BOARD.y - 8) / SQUARE);
                 if col == 0 {
                     let rank = (b'1' + sq / 8) as char;
@@ -2749,7 +3224,7 @@ pub mod window {
             for sq in 0..64u8 {
                 if let Some(piece) = position.piece_at(sq) {
                     let rect = square_rect(sq, self.flipped);
-                    draw_piece(fb, piece, rect.x + 2, rect.y + 2, 2);
+                    draw_piece_set(fb, piece, rect.x + 2, rect.y + 2, 2, self.piece_set);
                 }
             }
         }
@@ -2777,7 +3252,7 @@ pub mod window {
                 for (i, kind) in self.game.captured_by(by).into_iter().enumerate() {
                     let px = x + (i % 8) as i32 * 20;
                     let py = y + 15 + (i / 8) as i32 * 22;
-                    draw_piece(fb, Piece::new(by.opposite(), kind), px, py, 1);
+                    draw_piece_set(fb, Piece::new(by.opposite(), kind), px, py, 1, self.piece_set);
                 }
             };
             tray(fb, opponent, PANEL.y + 8);
@@ -2966,7 +3441,7 @@ pub mod window {
                         if let Some(i) = promotion_rects().iter().position(|r| r.contains(x, y)) {
                             let mv = Move::promoting(from, to, PROMOTIONS[i]);
                             self.play(mv);
-                            if !self.game.outcome().is_over() {
+                            if !self.versus_human && !self.game.outcome().is_over() {
                                 self.pending_ai = true;
                             }
                         }
@@ -3106,7 +3581,7 @@ pub mod window {
             let mut form = window();
             form.difficulty = Difficulty::Hard;
             form.sound = false;
-            form.stats = Statistics { played: 3, won: 1, lost: 1, drawn: 1 };
+            form.stats = Statistics { played: 3, won: 1, lost: 1, drawn: 1, ..Statistics::default() };
             let text = form.settings_merged_into("# mine\r\nnote = keep me\r\nplayed = 99\r\n");
             assert!(text.contains("note = keep me\r\n"), "{text}");
             assert!(text.contains("played = 3\r\n"), "{text}");
@@ -3123,12 +3598,40 @@ pub mod window {
             click(&mut form, "h5");
             click(&mut form, "f7");
             assert_eq!(form.game.outcome(), Outcome::Checkmate { winner: Color::White });
-            assert_eq!(form.stats, Statistics { played: 1, won: 1, lost: 0, drawn: 0 });
+            assert_eq!(form.stats.played, 1);
+            assert_eq!(form.stats.won, 1);
+            assert_eq!(form.stats.per_level[4], (1, 1, 0, 0), "recorded at level 5");
             assert!(matches!(form.overlay, Some(Overlay::Finished)));
             assert!(!form.ai_pending());
             assert!(form.undo());
             assert_eq!(form.stats, Statistics::default());
             assert_eq!(form.game.outcome(), Outcome::Ongoing);
+        }
+
+        #[test]
+        fn versus_human_and_resign() {
+            let mut form = window();
+            assert!(form.command(Command::NewGameHuman));
+            assert!(form.versus_human);
+            click(&mut form, "e2");
+            click(&mut form, "e4");
+            assert!(!form.ai_pending());
+            // Black is a person too now.
+            click(&mut form, "e7");
+            click(&mut form, "e5");
+            assert_eq!(form.game.plies(), 2);
+            assert!(form.undo());
+            assert_eq!(form.game.plies(), 1, "human undo takes one ply");
+            assert!(form.command(Command::Resign));
+            assert_eq!(form.resigned, Some(Color::Black));
+            assert_eq!(form.stats.played, 0, "human games are not recorded");
+            // Against the computer, resigning records a loss at the level.
+            let mut form = window();
+            form.level = Level(8);
+            assert!(form.command(Command::Resign));
+            assert_eq!(form.stats.lost, 1);
+            assert_eq!(form.stats.per_level[7], (1, 0, 1, 0));
+            assert!(!form.resign(), "once only");
         }
 
         #[test]
@@ -3147,8 +3650,8 @@ pub mod window {
             assert_eq!(fb.get(h1.x + 1, h1.y + 1), LIGHT_SQUARE);
             assert_eq!(form.menu(0).entries.len(), GAME_MENU.len());
             assert_eq!(command_at(0, 0), Some(Command::NewGame));
-            assert_eq!(command_at(0, 1), None);
-            assert_eq!(command_at(0, 3), Some(Command::Difficulty(Difficulty::Medium)));
+            assert_eq!(command_at(0, 1), Some(Command::NewGameHuman));
+            assert_eq!(command_at(0, 3), Some(Command::Difficulty(Difficulty::Easy)));
             assert_eq!(command_at(1, 2), Some(Command::About));
             for size in [16, 32] {
                 let icon = program_icon(size);

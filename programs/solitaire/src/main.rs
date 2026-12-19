@@ -139,6 +139,10 @@ impl Hosted for Game {
             game.help.close();
             let changed = game.form.era != era;
             game.form.set_era(era);
+            game.form.vista7 = matches!(
+                paints.theme.bar_style,
+                bevel_core::theme::BarStyle::Vista | bevel_core::theme::BarStyle::Seven
+            );
             game.scale = paints.scale;
             if let Some(rect) = maximized {
                 let scale = game.scale;
@@ -191,6 +195,13 @@ fn run(command: Command, keyboard: bool) {
             game.form.game.undo();
         }),
         Command::Deck | Command::Options | Command::About => dialogs::open(command, keyboard),
+        Command::Hint => kit::update::<Game>(|game| game.form.show_hint()),
+        Command::Statistics => kit::update::<Game>(|game| game.form.show_statistics()),
+        Command::ChangeAppearance => {}
+        Command::DeckStyle(deck) => kit::update::<Game>(|game| game.form.appearance.deck = deck),
+        Command::Background(background) => {
+            kit::update::<Game>(|game| game.form.appearance.background = background)
+        }
         Command::HelpTopics | Command::SearchHelp | Command::UsingHelp => {
             let target = match command {
                 Command::SearchHelp => Target::Index,
@@ -320,6 +331,10 @@ fn main() {
     let settings = settings::load(game::first_rand(fixed_seed.unwrap_or_else(|| deal_clock(era))));
     let cards = Cards::new(fixed_seed.unwrap_or_else(|| deal_clock(era)), settings.rules);
     let mut form = SolitaireWindow::new(era, cards, usize::from(settings.deck), settings.status_bar, settings.outline);
+    form.vista7 = matches!(
+        paints.theme.bar_style,
+        bevel_core::theme::BarStyle::Vista | bevel_core::theme::BarStyle::Seven
+    );
     let scale = paints.scale;
     let work = look::main_screen().0;
     let (w, h) = form::default_size(era);

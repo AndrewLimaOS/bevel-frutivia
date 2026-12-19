@@ -84,6 +84,10 @@ impl Hosted for GameWindow {
         let changed = kit::with::<GameWindow, _>(|game| {
             let changed = game.form.era != era;
             game.form.set_era(era);
+            game.form.vista7 = matches!(
+                paints.theme.bar_style,
+                bevel_core::theme::BarStyle::Vista | bevel_core::theme::BarStyle::Seven
+            );
             changed
         });
         if changed == Some(true) {
@@ -168,8 +172,9 @@ fn menu_bar(first: usize) {
         reached_by_keyboard: FreeCellWindow::reached_by_keyboard,
         selection: None,
     };
+    let vista7 = kit::with::<GameWindow, _>(|game| game.form.vista7).unwrap_or(false);
     if let Some(choice) = menu::track_bar::<GameWindow>(first, bar)
-        && let Some(command) = window::command_at(choice.title, choice.row)
+        && let Some(command) = window::command_at(choice.title, choice.row, vista7)
     {
         run(command);
     }
@@ -242,6 +247,10 @@ fn main() {
     let (era, paints) = look::load();
     let mut form = FreeCellWindow::new(era, Game::random(seed()), Statistics::default(), true, true);
     form.apply_settings(&state_file::load_at_most(&settings_path(), AT_MOST).text().unwrap_or_default());
+    form.vista7 = matches!(
+        paints.theme.bar_style,
+        bevel_core::theme::BarStyle::Vista | bevel_core::theme::BarStyle::Seven
+    );
     let kind = Kind::Program { small: Some(window::program_icon(16)), big: Some(window::program_icon(32)) };
     let work = look::main_screen().0;
     let centered = |w: i32, h: i32| {

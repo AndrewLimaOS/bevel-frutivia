@@ -273,6 +273,53 @@ impl Game {
         self.foundations().iter().all(|pile| pile.len() == 13)
     }
 
+    /// A hint: the first legal move, preferring foundations, then
+    /// uncovering a tableau card, then any tableau move. None when only
+    /// the stock can move.
+    pub fn hint(&self) -> Option<(Source, Pile)> {
+        let mut sources = vec![Source::Waste];
+        for (column, col) in self.tableau().iter().enumerate() {
+            for index in col.hidden..col.cards.len() {
+                sources.push(Source::Tableau { column, index });
+            }
+        }
+        let piles = [
+            Pile::Foundation(0), Pile::Foundation(1), Pile::Foundation(2), Pile::Foundation(3),
+            Pile::Tableau(0), Pile::Tableau(1), Pile::Tableau(2), Pile::Tableau(3),
+            Pile::Tableau(4), Pile::Tableau(5), Pile::Tableau(6),
+        ];
+        let legal = |source: Source, pile: Pile| {
+            !matches!((source, pile), (Source::Tableau { column, .. }, Pile::Tableau(c)) if column == c)
+                && self.can_move(source, pile)
+        };
+        for pile in piles.iter().take(4) {
+            for source in &sources {
+                if legal(*source, *pile) {
+                    return Some((*source, *pile));
+                }
+            }
+        }
+        for source in &sources {
+            if let Source::Tableau { column, index } = source {
+                if *index == self.tableau()[*column].hidden && *index > 0 {
+                    for pile in piles.iter().skip(4) {
+                        if legal(*source, *pile) {
+                            return Some((*source, *pile));
+                        }
+                    }
+                }
+            }
+        }
+        for pile in piles.iter().skip(4) {
+            for source in &sources {
+                if legal(*source, *pile) {
+                    return Some((*source, *pile));
+                }
+            }
+        }
+        None
+    }
+
     pub fn can_undo(&self) -> bool {
         self.undo.is_some() && !self.won()
     }

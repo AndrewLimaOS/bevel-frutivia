@@ -22,11 +22,12 @@ pub(super) fn bar(first: usize) {
         },
         reached_by_keyboard: SolitaireWindow::reached_by_keyboard,
         selection: Some(|form, title, row| {
-            form.menu_status = row.and_then(|i| menu::command_at(form.era, title, i)).map(|cmd| cmd.status(form.era));
+            form.menu_status = row.and_then(|i| menu::command_at(form.era, title, i, form.vista7)).map(|cmd| cmd.status(form.era));
         }),
     };
+    let vista7 = bevel_winkit::kit::with::<Game, _>(|g| g.form.vista7).unwrap_or(false);
     if let Some(choice) = native::track_bar::<Game>(first, menu)
-        && let Some(command) = menu::command_at(choice.era, choice.title, choice.row)
+        && let Some(command) = menu::command_at(choice.era, choice.title, choice.row, vista7)
     {
         run(command, choice.keyboard);
     }

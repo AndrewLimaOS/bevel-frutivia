@@ -105,7 +105,7 @@ pub struct OwnProgram {
 
 /// Bevel95's own programs as the Programs menu lists them (the Help viewer is not one: it is
 /// opened from Help).
-pub const OWN_PROGRAMS: [OwnProgram; 20] = [
+pub const OWN_PROGRAMS: [OwnProgram; 21] = [
     OwnProgram {
         name: crate::minefield::form::TITLE,
         file: "minefield.exe",
@@ -223,6 +223,14 @@ pub const OWN_PROGRAMS: [OwnProgram; 20] = [
         folder: |_| &[ACCESSORIES, "Games"],
         icon: |_| crate::purble::window::program_icon(16),
     },
+    // InkBall shipped only in Vista (measured 2026-12-19); Windows 7
+    // dropped it, so only the Vista style lists it (`later_place`).
+    OwnProgram {
+        name: "InkBall",
+        file: "inkball.exe",
+        folder: |_| &[ACCESSORIES, "Games"],
+        icon: |_| crate::inkball::window::program_icon(16),
+    },
     OwnProgram {
         name: "Sticky Notes",
         file: "sticky-notes.exe",
@@ -304,6 +312,7 @@ pub fn later_place(style: crate::theme::BarStyle, file: &str) -> Option<&'static
         // Lot 7: Spider Solitaire from XP on; Chess Titans and Purble Place are Vista/7's.
         (BarStyle::Xp | BarStyle::Vista | BarStyle::Seven, "spider.exe") => Some(&["Games"]),
         (BarStyle::Vista | BarStyle::Seven, "chess.exe" | "purble.exe" | "games-explorer.exe") => Some(&["Games"]),
+        (BarStyle::Vista, "inkball.exe") => Some(&["Games"]),
         (BarStyle::Xp, "pinball.exe") => Some(&["Games"]),
         (BarStyle::Vista | BarStyle::Seven, "sticky-notes.exe") => Some(&[ACCESSORIES]),
         (BarStyle::Xp | BarStyle::Vista | BarStyle::Seven, "wordpad.exe") => Some(&[ACCESSORIES]),
@@ -334,7 +343,7 @@ pub fn listed(program: &OwnProgram, era: Era) -> bool {
         // Vista/7 programs: no classic era lists them.
         "mahjong.exe" | "sticky-notes.exe" => false,
         // Spider Solitaire arrived with ME; Chess Titans and Purble Place with Vista.
-        "spider.exe" | "chess.exe" | "purble.exe" | "games-explorer.exe" => false,
+        "spider.exe" | "chess.exe" | "purble.exe" | "games-explorer.exe" | "inkball.exe" => false,
         // 3D Pinball arrived with Plus!/98's demo and shipped whole
         // from ME to XP; no classic look here lists it (2026-12-19,
         // measured on Athrio's ISOs).

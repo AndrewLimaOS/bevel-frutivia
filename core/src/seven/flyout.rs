@@ -154,7 +154,9 @@ pub fn paint_around(fb: &mut Framebuffer, dpi: Dpi, x: i32, y: i32, w: i32, h: i
                 ((v + 0.5) as u32).min(255)
             };
             let colour = if inside {
-                let g = glass.get(u, v);
+                // The glass may be one colour not read yet (1x1, as a sheet starts
+                // before its first read): that colour stands everywhere.
+                let g = glass.get(u.clamp(0, (glass.width - 1).max(0)), v.clamp(0, (glass.height - 1).max(0)));
                 let (grey, alpha) = if flag & 128 != 0 || caption { reflection(at.0 + u, at.1 + v) } else { (0.0, 0.0) };
                 let lit = |shift: u32| f32::from(((g >> shift) & 255) as u8) * (1.0 - alpha) + grey;
                 let side = if 2 * u < w { glow_at(u, v) } else { glow_at(w - 1 - u, v) };

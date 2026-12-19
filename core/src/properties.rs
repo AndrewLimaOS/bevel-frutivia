@@ -4709,6 +4709,64 @@ mod tests {
         assert_eq!(settings.props.current_page(), Page::Bevel95);
     }
 
+    /// Bevel95 Settings (and Taskbar Properties) paints in every look the bar can open it
+    /// under: each era, each bar style, the classic picture and Windows 7's frame over a
+    /// glass picture not read yet (1x1, as the host starts it) and over one at size, with
+    /// the era theme and with Windows 7's dialogs theme and letters. The bar's right-click
+    /// menu opens Settings into whichever of these the look is (2026-12-19: it crashed the
+    /// program on Athrio's PC).
+    #[test]
+    fn settings_paints_in_every_look() {
+        use crate::kit::Form;
+        let classic_font = one_glyph_font();
+        let tahoma = crate::text::tahoma_cleartype(false).clone();
+        let tahoma_bold = crate::text::tahoma_cleartype(true).clone();
+        let font_sets = [
+            Fonts { regular: &classic_font, bold: &classic_font },
+            Fonts { regular: &tahoma, bold: &tahoma_bold },
+        ];
+        for sheet in [Sheet::Bevel95, Sheet::Taskbar] {
+            for era in [Era::Win95, Era::Win98, Era::Win2000] {
+                for style in [BarStyle::Classic, BarStyle::Xp, BarStyle::Vista, BarStyle::Seven] {
+                    for fonts in &font_sets {
+                        let mut v = values();
+                        v.era = era;
+                        v.bar_style = style;
+                        let mut w = PropertiesWindow::new(Properties::new(sheet, era, v), fonts);
+                        for page in 0..sheet.pages().len() {
+                            w.props.show_page(page);
+                            w.layout(fonts);
+                            for seven in [
+                                None,
+                                Some(crate::aero_controls::Glass {
+                                    glass: Framebuffer::new(1, 1, 0xFF00_0000),
+                                    at: (0, 0),
+                                    screen: (1920, 1080),
+                                    basic: false,
+                                    active: true,
+                                }),
+                                Some(crate::aero_controls::Glass {
+                                    glass: Framebuffer::new(800, 600, 0xFF20_4060),
+                                    at: (10, 10),
+                                    screen: (1920, 1080),
+                                    basic: true,
+                                    active: false,
+                                }),
+                            ] {
+                                w.seven = seven;
+                                let (width, height) = w.size();
+                                for theme in [crate::theme::theme(era), &crate::theme::WIN7_DIALOGS] {
+                                    let mut fb = Framebuffer::new(width, height, 0);
+                                    w.paint(&mut fb, theme, fonts);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn pictures_have_the_right_sizes() {
         let mut all: Vec<&Picture> =

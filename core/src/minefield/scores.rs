@@ -3,7 +3,7 @@
 //! the player's name and the best time of each level. Reading never fails: what cannot be
 //! understood is left at its default.
 
-use crate::minefield::game::{Field, Level};
+use crate::minefield::game::{BoardTheme, Field, Level, Style};
 use crate::theme::Era;
 
 /// A level's best time.
@@ -18,6 +18,8 @@ pub struct Settings {
     pub level: Level,
     pub custom: Field,
     pub marks: bool,
+    pub style: Style,
+    pub theme: BoardTheme,
     pub color: bool,
     /// The Sound command is available in Windows 2000.
     pub sound: bool,
@@ -35,6 +37,8 @@ impl Default for Settings {
             level: Level::Beginner,
             custom: Field { width: 8, height: 8, mines: 10 },
             marks: true,
+            style: Style::Minesweeper,
+            theme: BoardTheme::SilverAndBlue,
             color: true,
             sound: false,
             window: None,
@@ -98,6 +102,16 @@ impl Settings {
                     }
                 }
                 "question_marks" => s.marks = value != "off",
+                "style" => {
+                    if let Some(style) = Style::from_word(value) {
+                        s.style = style;
+                    }
+                }
+                "board_theme" => {
+                    if let Some(theme) = BoardTheme::from_word(value) {
+                        s.theme = theme;
+                    }
+                }
                 "color" => s.color = value != "off",
                 "sound" => s.sound = value == "on",
                 "window" => {
@@ -128,6 +142,8 @@ impl Settings {
         line("level", level_word(self.level).to_string());
         line("custom", format!("{} {} {}", self.custom.width, self.custom.height, self.custom.mines));
         line("question_marks", if self.marks { "on" } else { "off" }.to_string());
+        line("style", self.style.word().to_string());
+        line("board_theme", self.theme.word().to_string());
         line("color", if self.color { "on" } else { "off" }.to_string());
         line("sound", if self.sound { "on" } else { "off" }.to_string());
         if let Some((x, y)) = self.window {

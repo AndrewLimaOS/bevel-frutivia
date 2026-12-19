@@ -78,6 +78,24 @@ impl Difficulty {
         SEQUENCES_TO_WIN / self.suits().len()
     }
 
+    /// XP words: Easy/Medium/Difficult.
+    pub fn label_xp(self) -> &'static str {
+        match self {
+            Self::OneSuit => "Easy",
+            Self::TwoSuits => "Medium",
+            Self::FourSuits => "Difficult",
+        }
+    }
+
+    /// Vista/7 words: Beginner/Intermediate/Advanced.
+    pub fn label_vista7(self) -> &'static str {
+        match self {
+            Self::OneSuit => "Beginner",
+            Self::TwoSuits => "Intermediate",
+            Self::FourSuits => "Advanced",
+        }
+    }
+
     /// The menu's words for it.
     pub fn label(self) -> &'static str {
         match self {
@@ -497,7 +515,7 @@ impl Game {
         position.flip_exposed(mv.from);
         position.columns[mv.to].extend(lifted);
         position.moves = position.moves.saturating_add(1);
-        position.score = position.score.saturating_sub(1);
+        position.score = position.score.saturating_sub(1).max(0);
         position.collect_completed(mv.to);
         self.started = true;
         true
@@ -518,7 +536,7 @@ impl Game {
             position.columns[column].push(PlacedCard::up(card));
         }
         position.moves = position.moves.saturating_add(1);
-        position.score = position.score.saturating_sub(1);
+        position.score = position.score.saturating_sub(1).max(0);
         // A dealt card can complete a column; in a constructed position the
         // removal can expose another whole run under it, so go round again.
         while (0..COLUMNS).any(|column| position.collect_completed(column)) {}
@@ -1125,6 +1143,7 @@ pub mod window {
     use super::{COLUMNS, Difficulty, Game, Move, SEQUENCES_TO_WIN, Statistics};
     use crate::fb::{Framebuffer, Icon, Rect};
     use crate::kit::{self, Button, Effect, Form, Key, Mods, Press};
+    use crate::card_games::{Appearance, Background, DeckStyle};
     use crate::paint::{Mark, Menu, MenuEntry};
     use crate::solitaire::art;
     use crate::solitaire::game::Card;
@@ -1164,6 +1183,10 @@ pub mod window {
         Undo,
         Hint,
         Statistics,
+        Options,
+        ChangeAppearance,
+        Deck(DeckStyle),
+        Background(Background),
         Sound,
         Exit,
         HelpTopics,
@@ -1179,7 +1202,18 @@ pub mod window {
                 Self::Difficulty(Difficulty::FourSuits) => "Difficulty: &4 Suits (Hard)",
                 Self::Undo => "&Undo\tCtrl+Z",
                 Self::Hint => "&Hint\tH",
-                Self::Statistics => "S&tatistics...",
+                Self::Statistics => "S&tatistics\tF4",
+                Self::Options => "&Options\tF5",
+                Self::ChangeAppearance => "Change &Appearance\tF7",
+                Self::Deck(DeckStyle::Classic) => "Deck: &Classic",
+                Self::Deck(DeckStyle::Hearts) => "Deck: &Hearts",
+                Self::Deck(DeckStyle::Seasons) => "Deck: &Seasons",
+                Self::Deck(DeckStyle::LargePrint) => "Deck: &Large Print",
+                Self::Background(Background::ClassicFelt) => "Background: Classic &Felt",
+                Self::Background(Background::RedHearts) => "Background: Red &Hearts",
+                Self::Background(Background::GreenNature) => "Background: Green &Nature",
+                Self::Background(Background::RedFelt) => "Background: &Red Felt",
+                Self::Background(Background::BrownFelt) => "Background: &Brown Felt",
                 Self::Sound => "S&ound",
                 Self::Exit => "E&xit",
                 Self::HelpTopics => "&Help Topics\tF1",
@@ -1203,10 +1237,37 @@ pub mod window {
         None,
         Some(Command::Exit),
     ];
+    const VISTA_MENU: &[Option<Command>] = &[
+        Some(Command::NewGame),
+        None,
+        Some(Command::Undo),
+        Some(Command::Hint),
+        None,
+        Some(Command::Statistics),
+        Some(Command::Options),
+        Some(Command::ChangeAppearance),
+        Some(Command::Deck(DeckStyle::Classic)),
+        Some(Command::Deck(DeckStyle::Hearts)),
+        Some(Command::Deck(DeckStyle::Seasons)),
+        Some(Command::Deck(DeckStyle::LargePrint)),
+        Some(Command::Background(Background::ClassicFelt)),
+        Some(Command::Background(Background::RedHearts)),
+        Some(Command::Background(Background::GreenNature)),
+        Some(Command::Background(Background::RedFelt)),
+        Some(Command::Background(Background::BrownFelt)),
+        None,
+        Some(Command::Difficulty(Difficulty::OneSuit)),
+        Some(Command::Difficulty(Difficulty::TwoSuits)),
+        Some(Command::Difficulty(Difficulty::FourSuits)),
+        Some(Command::Sound),
+        None,
+        Some(Command::Exit),
+    ];
     const HELP_MENU: &[Option<Command>] = &[Some(Command::HelpTopics), None, Some(Command::About)];
 
-    fn entries(menu: usize) -> &'static [Option<Command>] {
+    fn entries(menu: usize, vista7: bool) -> &'static [Option<Command>] {
         match menu {
+            0 if vista7 => VISTA_MENU,
             0 => GAME_MENU,
             1 => HELP_MENU,
             _ => &[],
@@ -1215,8 +1276,8 @@ pub mod window {
 
     /// The command a menu row runs (`None`: a separator or no such row), as
     /// the host's menu tracker reports the row the person chose.
-    pub fn command_at(menu: usize, row: usize) -> Option<Command> {
-        entries(menu).get(row).copied().flatten()
+    pub fn command_at(menu: usize, row: usize, vista7: bool) -> Option<Command> {
+        entries(menu, vista7).get(row).copied().flatten()
     }
 
     /// The program's own sounds: short, soft synthesized tones (no Microsoft
@@ -1373,6 +1434,8 @@ pub mod window {
         Help,
         About,
         Statistics,
+        Options,
+        Appearance,
         Won,
     }
 
@@ -1497,6 +1560,9 @@ pub mod window {
             match (key, mods.ctrl, mods.shift) {
                 (Key::Other(0x70), false, false) => Some(MenuAction::Run(Command::HelpTopics)),
                 (Key::Other(0x71), false, false) => Some(MenuAction::Run(Command::NewGame)),
+                (Key::Other(0x73), false, false) => Some(MenuAction::Run(Command::Statistics)),
+                (Key::Other(0x74), false, false) => Some(MenuAction::Run(Command::Options)),
+                (Key::Other(0x76), false, false) => Some(MenuAction::Run(Command::ChangeAppearance)),
                 _ => None,
             }
         }
@@ -1507,6 +1573,9 @@ pub mod window {
         pub game: Game,
         pub stats: Statistics,
         pub sound: bool,
+        /// Vista/7 look: measured menu, appearance, Classic Felt.
+        pub vista7: bool,
+        pub appearance: Appearance,
         /// The difficulty the next new game is dealt at; the game on the
         /// board keeps its own until then.
         pub difficulty: Difficulty,
@@ -1594,6 +1663,8 @@ pub mod window {
                 game,
                 stats,
                 sound,
+                vista7: false,
+                appearance: Appearance::default(),
                 difficulty,
                 menus: MenuBar::default(),
                 active: true,
@@ -1647,7 +1718,11 @@ pub mod window {
             let mut out = String::new();
             for line in existing.lines() {
                 let key = line.split('=').next().map(str::trim).unwrap_or("");
-                if !line.starts_with('#') && !OURS.contains(&key) && !line.trim().is_empty() {
+                if !line.starts_with('#')
+                    && !OURS.contains(&key)
+                    && !Appearance::owns_key(key)
+                    && !line.trim().is_empty()
+                {
                     out.push_str(line);
                     out.push_str("\r\n");
                 }
@@ -1655,6 +1730,7 @@ pub mod window {
             out.push_str(&self.stats.to_text());
             out.push_str(&format!("difficulty = {}\r\n", self.difficulty.suit_count()));
             out.push_str(if self.sound { "sound = on\r\n" } else { "sound = off\r\n" });
+            out.push_str(&self.appearance.to_text());
             out
         }
 
@@ -1662,6 +1738,7 @@ pub mod window {
         /// rest. The difficulty remembered is for the next new game; the
         /// game on the board is left as it is.
         pub fn apply_settings(&mut self, text: &str) {
+            self.appearance.apply_text(text);
             self.stats = Statistics::parse(text);
             if let Some(difficulty) = parse_difficulty(text) {
                 self.difficulty = difficulty;
@@ -1822,17 +1899,33 @@ pub mod window {
         }
 
         pub fn menu(&self, index: usize) -> Menu {
-            let entries = entries(index)
+            let entries = entries(index, self.vista7)
                 .iter()
                 .map(|entry| match entry {
                     Some(cmd) => MenuEntry {
                         disabled: *cmd == Command::Undo && !self.game.can_undo(),
                         mark: match cmd {
                             Command::Sound if self.sound => Some(Mark::Check),
+                            Command::Deck(deck) if *deck == self.appearance.deck => Some(Mark::Bullet),
+                            Command::Background(bg) if *bg == self.appearance.background => {
+                                Some(Mark::Bullet)
+                            }
                             Command::Difficulty(difficulty) if *difficulty == self.difficulty => Some(Mark::Check),
                             _ => None,
                         },
-                        ..MenuEntry::item(cmd.label(), None)
+                        ..MenuEntry::item(
+                            if self.vista7 {
+                                match cmd {
+                                    Command::Difficulty(Difficulty::OneSuit) => "&Beginner (1 suit)",
+                                    Command::Difficulty(Difficulty::TwoSuits) => "&Intermediate (2 suits)",
+                                    Command::Difficulty(Difficulty::FourSuits) => "&Advanced (4 suits)",
+                                    _ => cmd.label(),
+                                }
+                            } else {
+                                cmd.label()
+                            },
+                            None,
+                        )
                     },
                     None => MenuEntry::separator(),
                 })
@@ -1868,6 +1961,16 @@ pub mod window {
                 }
                 Command::Hint => self.show_hint(),
                 Command::Statistics => self.overlay = Some(Overlay::Statistics),
+                Command::Options => self.overlay = Some(Overlay::Options),
+                Command::ChangeAppearance => self.overlay = Some(Overlay::Appearance),
+                Command::Deck(deck) => {
+                    self.appearance.deck = deck;
+                    self.events.push(Event::SettingsChanged);
+                }
+                Command::Background(background) => {
+                    self.appearance.background = background;
+                    self.events.push(Event::SettingsChanged);
+                }
                 Command::Sound => {
                     self.sound = !self.sound;
                     self.events.push(Event::SettingsChanged);
@@ -1948,6 +2051,24 @@ pub mod window {
                     lines.push(format!("All difficulties: {} played, {} won", self.stats.played(), self.stats.won()));
                     ("Statistics".to_string(), lines)
                 }
+
+                Overlay::Options => (
+                    "Options".to_string(),
+                    vec![
+                        format!("Sound: {}", if self.sound { "on" } else { "off" }),
+                        "F2 new game, Ctrl+Z undo, H hint.".into(),
+                        "Statistics F4, Change Appearance F7.".into(),
+                    ],
+                ),
+                Overlay::Appearance => (
+                    "Change Appearance".to_string(),
+                    vec![
+                        format!("Deck: {} (Game menu)", self.appearance.deck.name()),
+                        format!("Background: {} (Game menu)", self.appearance.background.name()),
+                        "Classic, Hearts, Seasons and Large Print decks;".into(),
+                        "five felt and nature backgrounds.".into(),
+                    ],
+                ),
                 Overlay::Won => (
                     "You win!".to_string(),
                     vec![
@@ -1989,7 +2110,7 @@ pub mod window {
         }
 
         fn paint_board(&self, fb: &mut Framebuffer) {
-            fb.fill(BOARD, FELT);
+            fb.fill(BOARD, if self.vista7 { self.appearance.background.color() } else { FELT });
             // The stock, fanned by the deals still waiting; an empty slot
             // when it is spent.
             let stock = stock_rect(&self.game);
@@ -2507,10 +2628,10 @@ pub mod window {
             form.paint(&mut fb, theme::theme(Era::Win98), &fonts);
             assert_eq!(fb.get(BOARD.x + 2, BOARD.y + 2), FELT);
             assert_eq!(form.menu(0).entries.len(), GAME_MENU.len());
-            assert_eq!(command_at(0, 0), Some(Command::NewGame));
-            assert_eq!(command_at(0, 1), None);
-            assert_eq!(command_at(0, 2), Some(Command::Difficulty(Difficulty::OneSuit)));
-            assert_eq!(command_at(1, 2), Some(Command::About));
+            assert_eq!(command_at(0, 0, false), Some(Command::NewGame));
+            assert_eq!(command_at(0, 1, false), None);
+            assert_eq!(command_at(0, 2, false), Some(Command::Difficulty(Difficulty::OneSuit)));
+            assert_eq!(command_at(1, 2, false), Some(Command::About));
             assert!(!form.command(Command::NewGame), "the host deals it");
             assert!(!form.command(Command::Difficulty(Difficulty::TwoSuits)), "the host deals it");
             assert!(form.command(Command::Statistics));

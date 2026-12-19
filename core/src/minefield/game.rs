@@ -48,6 +48,15 @@ impl Level {
             Level::Custom => "Custom",
         }
     }
+
+    /// Vista/7 call the hardest level Advanced, not Expert.
+    pub fn name_for(self, advanced: bool) -> &'static str {
+        if advanced && self == Level::Expert {
+            "Advanced"
+        } else {
+            self.name()
+        }
+    }
 }
 
 impl Field {
@@ -66,8 +75,76 @@ impl Field {
         Field { width, height, mines: mines.clamp(10, (width - 1) * (height - 1)) }
     }
 
+    /// Vista/7 custom limits (measured 2026-12-19): Height 9-24,
+    /// Width 9-30, Mines 10-668 and never over 94% of the squares.
+    pub fn custom_vista(width: usize, height: usize, mines: usize) -> Field {
+        let width = width.clamp(9, 30);
+        let height = height.clamp(9, 24);
+        let most = ((width * height * 94) / 100).min(668);
+        Field { width, height, mines: mines.clamp(10, most.max(10)) }
+    }
+
     pub fn squares(&self) -> usize {
         self.width * self.height
+    }
+}
+
+/// Vista/7 game style: mines and flags, or flowers to find.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Style {
+    #[default]
+    Minesweeper,
+    FlowerGarden,
+}
+
+impl Style {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Minesweeper => "Minesweeper",
+            Self::FlowerGarden => "Flower Garden",
+        }
+    }
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Minesweeper => "minesweeper",
+            Self::FlowerGarden => "flower-garden",
+        }
+    }
+    pub fn from_word(word: &str) -> Option<Self> {
+        [Self::Minesweeper, Self::FlowerGarden].into_iter().find(|s| s.word() == word)
+    }
+}
+
+/// Vista/7 board theme, drawn by code as a checker of two tones.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BoardTheme {
+    #[default]
+    SilverAndBlue,
+    Green,
+}
+
+impl BoardTheme {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::SilverAndBlue => "Silver and Blue",
+            Self::Green => "Green",
+        }
+    }
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::SilverAndBlue => "silver-and-blue",
+            Self::Green => "green",
+        }
+    }
+    pub fn from_word(word: &str) -> Option<Self> {
+        [Self::SilverAndBlue, Self::Green].into_iter().find(|t| t.word() == word)
+    }
+    /// (covered light, covered dark, open light, open dark)
+    pub fn colors(self) -> (u32, u32, u32, u32) {
+        match self {
+            Self::SilverAndBlue => (0xFFB8_C8DC, 0xFF8FA8_C8, 0xFFE8_EDF4, 0xFFD4_DEEC),
+            Self::Green => (0xFF9ED07A, 0xFF7CB85C, 0xFFE4D8B8, 0xFFD8C8A4),
+        }
     }
 }
 
@@ -344,6 +421,31 @@ impl Game {
         true
     }
 
+    /// Vista/7 right button: one click flags, the next unflags, and a
+    /// quick repeat on the same square (the double right-click, told
+    /// here by `again`) leaves a question mark when marks are allowed.
+    /// Returns whether the square now wants the repeat remembered.
+    pub fn mark_vista(&mut self, x: usize, y: usize, marks: bool, again: bool) -> bool {
+        if self.over() || x >= self.field.width || y >= self.field.height {
+            return false;
+        }
+        let i = self.index(x, y);
+        let (next, remember) = match self.squares[i].cover {
+            Cover::Covered if again && marks => (Cover::Marked, false),
+            Cover::Covered => (Cover::Flagged, false),
+            Cover::Flagged => (Cover::Covered, marks),
+            Cover::Marked => (Cover::Covered, false),
+            Cover::Open => return false,
+        };
+        match (self.squares[i].cover, next) {
+            (_, Cover::Flagged) => self.flags += 1,
+            (Cover::Flagged, _) => self.flags -= 1,
+            _ => {}
+        }
+        self.squares[i].cover = next;
+        remember
+    }
+
     /// Update the displayed clock while the game is running.
     pub fn set_seconds(&mut self, seconds: u32) -> bool {
         let seconds = seconds.clamp(1, 999);
@@ -365,6 +467,24 @@ impl Game {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vista_custom_limits_and_double_right_click_marks() {
+        assert_eq!(Field::custom_vista(30, 24, 9999), Field { width: 30, height: 24, mines: 668 });
+        assert_eq!(Field::custom_vista(9, 9, 9999).mines, 76, "94% of 81");
+        assert_eq!(Field::custom_vista(1, 1, 1), Field { width: 9, height: 9, mines: 10 });
+        assert_eq!(Level::Expert.name_for(true), "Advanced");
+        assert_eq!(Level::Expert.name_for(false), "Expert");
+        let mut game = Game::with_mines(4, 3, &[(0, 0)]);
+        assert!(!game.mark_vista(1, 1, true, false));
+        assert_eq!(game.square(1, 1).cover, Cover::Flagged);
+        assert!(game.mark_vista(1, 1, true, false), "unflag remembers for the double click");
+        assert_eq!(game.square(1, 1).cover, Cover::Covered);
+        assert!(!game.mark_vista(1, 1, true, true));
+        assert_eq!(game.square(1, 1).cover, Cover::Marked);
+        assert_eq!(Style::FlowerGarden.name(), "Flower Garden");
+        assert_eq!(BoardTheme::SilverAndBlue.name(), "Silver and Blue");
+    }
 
     /// A 4×3 field:  . . 1 *      (mines at (3,0) and (0,2))
     ///               1 1 1 1

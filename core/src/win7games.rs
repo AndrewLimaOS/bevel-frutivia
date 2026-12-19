@@ -30,6 +30,9 @@ pub enum GameId {
     ChessTitans,
     MahjongTitans,
     PurblePlace,
+    /// Vista alone; not in the Windows 7 package, listed here so
+    /// Games Explorer (Vista look) can offer the recreation.
+    InkBall,
     InternetSpades,
     InternetCheckers,
     InternetBackgammon,
@@ -216,6 +219,19 @@ pub const CATALOG: &[CatalogEntry] = &[
         native_module: "crate::purble (Comfy Cakes, Purble Shop, Purble Pairs; window and host)",
         recreation_rank: None,
         note: "Recreated in lot 7, all three mini-games, art drawn by code.",
+    },
+    CatalogEntry {
+        id: GameId::InkBall,
+        name: "InkBall",
+        folder: "inkball",
+        folder_alternatives: &["InkBall"],
+        exe_candidates: &["inkball.exe"],
+        certainty: Certainty::Known,
+        exe_is_distinctive: true,
+        native: NativeState::Recreated,
+        native_module: "crate::inkball (Vista only; five difficulties, window and host)",
+        recreation_rank: None,
+        note: "Vista alone: Windows 7 dropped InkBall (measured 2026-12-19), so only the Vista look lists it.",
     },
     CatalogEntry {
         id: GameId::InternetSpades,
@@ -429,7 +445,8 @@ mod tests {
 
     #[test]
     fn catalog_covers_eleven_games_plus_paint() {
-        assert_eq!(CATALOG.len(), 12);
+        // Eleven Windows 7 games, Classic Paint, and Vista-only InkBall.
+        assert_eq!(CATALOG.len(), 13);
         for e in CATALOG {
             assert!(!e.exe_candidates.is_empty(), "{}", e.name);
             assert_eq!(entry(e.id).name, e.name);

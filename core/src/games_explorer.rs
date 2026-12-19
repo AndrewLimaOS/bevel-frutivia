@@ -72,9 +72,23 @@ pub struct GameRow {
 /// The games as Games Explorer listed them, recreated first in catalog
 /// order, detected originals marked.
 pub fn default_rows(detected: impl Fn(&CatalogEntry) -> bool) -> Vec<GameRow> {
+    default_rows_for(GamesLook::Seven, detected)
+}
+
+/// The rows one look lists: InkBall is Vista's alone (7 dropped it),
+/// the Internet games are 7's (Vista's media had none, measured
+/// 2026-12-19).
+pub fn default_rows_for(look: GamesLook, detected: impl Fn(&CatalogEntry) -> bool) -> Vec<GameRow> {
     CATALOG
         .iter()
         .filter(|e| e.id != GameId::ClassicPaint)
+        .filter(|e| match e.id {
+            GameId::InkBall => look == GamesLook::Vista,
+            GameId::InternetSpades | GameId::InternetCheckers | GameId::InternetBackgammon => {
+                look == GamesLook::Seven
+            }
+            _ => true,
+        })
         .map(|e| GameRow { id: e.id, detected: detected(e) })
         .collect()
 }
@@ -90,6 +104,7 @@ pub fn sibling_exe(id: GameId) -> Option<&'static str> {
         GameId::ChessTitans => "chess.exe",
         GameId::MahjongTitans => "mahjong.exe",
         GameId::PurblePlace => "purble.exe",
+        GameId::InkBall => "inkball.exe",
         GameId::ClassicPaint => "paint.exe",
         GameId::InternetSpades | GameId::InternetCheckers | GameId::InternetBackgammon => return None,
     })
@@ -115,6 +130,7 @@ pub fn game_slug(id: GameId) -> &'static str {
         GameId::ChessTitans => "chess-titans",
         GameId::MahjongTitans => "mahjong-titans",
         GameId::PurblePlace => "purble-place",
+        GameId::InkBall => "inkball",
         GameId::InternetSpades => "internet-spades",
         GameId::InternetCheckers => "internet-checkers",
         GameId::InternetBackgammon => "internet-backgammon",
@@ -126,7 +142,7 @@ pub fn game_slug(id: GameId) -> &'static str {
 pub fn game_category(id: GameId) -> &'static str {
     match id {
         GameId::Solitaire | GameId::SpiderSolitaire | GameId::FreeCell | GameId::Hearts => "Card Games",
-        GameId::ChessTitans | GameId::MahjongTitans | GameId::PurblePlace | GameId::Minesweeper => "Puzzle and Board",
+        GameId::ChessTitans | GameId::MahjongTitans | GameId::PurblePlace | GameId::Minesweeper | GameId::InkBall => "Puzzle and Board",
         GameId::InternetSpades | GameId::InternetCheckers | GameId::InternetBackgammon => "Internet Games",
         GameId::ClassicPaint => "Accessories",
     }

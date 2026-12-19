@@ -15,8 +15,9 @@ pub(super) fn bar(first: usize) {
         reached_by_keyboard: HeartsWindow::reached_by_keyboard,
         selection: None,
     };
+    let vista7 = bevel_winkit::kit::with::<Game, _>(|g| g.form.vista7).unwrap_or(false);
     if let Some(choice) = native::track_bar::<Game>(first, menu)
-        && let Some(command) = menu::command_at(choice.title, choice.row)
+        && let Some(command) = menu::command_at(choice.title, choice.row, vista7)
     {
         run(command, choice.keyboard);
     }

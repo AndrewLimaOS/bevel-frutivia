@@ -13,6 +13,7 @@
 // Seats are numbers that index several tables at once.
 #![allow(clippy::needless_range_loop)]
 
+use crate::card_games::Appearance;
 use crate::colors16;
 use crate::fb::{Framebuffer, Icon, Rect};
 use crate::kit::{Effect, Form, Key, Mods, Press};
@@ -155,6 +156,9 @@ pub struct HeartsWindow {
     pub names: [String; PLAYERS],
     pub speed: Speed,
     pub sound: bool,
+    /// Vista/7: West/North/East, appearance backgrounds.
+    pub vista7: bool,
+    pub appearance: Appearance,
     pub phase: Phase,
     /// Each seat's thirteen card places; a played card leaves its place empty.
     pub slots: [[Option<Card>; HAND]; PLAYERS],
@@ -196,6 +200,8 @@ impl HeartsWindow {
             names,
             speed,
             sound,
+            vista7: false,
+            appearance: Appearance::default(),
             phase: Phase::Passing,
             slots: [[None; HAND]; PLAYERS],
             raised: [false; HAND],
@@ -223,6 +229,16 @@ impl HeartsWindow {
         };
         w.deal();
         w
+    }
+
+    /// Vista/7 look: the computer seats are West, North and East.
+    pub fn set_vista7(&mut self, vista7: bool) {
+        self.vista7 = vista7;
+        if vista7 {
+            self.names[1] = "West".to_string();
+            self.names[2] = "North".to_string();
+            self.names[3] = "East".to_string();
+        }
     }
 
     pub fn set_era(&mut self, era: Era) {
@@ -538,7 +554,14 @@ impl HeartsWindow {
     }
 
     pub fn menu_states(&self) -> States {
-        States { new_game: self.game_over(), sound_available: true, sound_on: self.sound }
+        States {
+            vista7: self.vista7,
+            deck: self.appearance.deck,
+            background: self.appearance.background,
+            new_game: self.game_over(),
+            sound_available: true,
+            sound_on: self.sound,
+        }
     }
 
     pub fn menu(&self, index: usize) -> Menu {
@@ -685,7 +708,11 @@ fn shade(theme: &Theme, era: Era, rgb: u32) -> u32 {
 
 impl HeartsWindow {
     fn paint_table(&self, fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts) {
-        let felt = shade(theme, self.era, FELT);
+        let felt = if self.vista7 {
+            self.appearance.background.color()
+        } else {
+            shade(theme, self.era, FELT)
+        };
         fb.fill(TABLE, felt);
         let black = shade(theme, self.era, 0x000000);
         let white = shade(theme, self.era, 0xFFFFFF);

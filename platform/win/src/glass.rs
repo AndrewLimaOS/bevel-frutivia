@@ -306,6 +306,34 @@ fn start() -> mpsc::Sender<Job> {
     tx
 }
 
+/// The screen behind one of the bar's own Aero windows at `r`, the window itself (and
+/// the bar) left out: window glass for the kit (`bevel_winkit::backdrop::set_reader`).
+/// Read on the glass's thread — the one thread Windows' magnifier serves in this
+/// process; a second magnifier thread is what opening Bevel95 Settings under Vista
+/// ran into on Athrio's PC (2026-12-19, the program crashed). The caller (a window
+/// painting) waits a short while; None keeps the opaque frame.
+pub fn window_behind(window: usize, r: Rect) -> Option<Framebuffer> {
+    if r.w <= 0 || r.h <= 0 || window == 0 {
+        return None;
+    }
+    let read = move || {
+        let bar = crate::bar::BAR_HWND.load(Ordering::SeqCst) as HWND;
+        if window == bar as usize {
+            read_behind(bar, r)
+        } else {
+            read_without(bar, r, &[window])
+        }
+    };
+    if ON_GLASS.get() {
+        return read();
+    }
+    let (tx, rx) = mpsc::channel();
+    send(Box::new(move || {
+        let _ = tx.send(read());
+    }))?;
+    rx.recv_timeout(Duration::from_millis(250)).ok().flatten()
+}
+
 /// Has `job` run on the glass's thread, without waiting for it.
 pub fn later(job: impl FnOnce() + Send + 'static) {
     let _ = send(Box::new(job));

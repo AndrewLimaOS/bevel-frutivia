@@ -64,11 +64,12 @@ pub enum Level {
 impl Level {
     pub const ALL: [Self; 3] = [Self::Easy, Self::Medium, Self::Hard];
 
+    /// The Vista/7 words (measured 2026-12-19).
     pub fn label(self) -> &'static str {
         match self {
-            Self::Easy => "Easy",
-            Self::Medium => "Medium",
-            Self::Hard => "Hard",
+            Self::Easy => "Beginner",
+            Self::Medium => "Intermediate",
+            Self::Hard => "Advanced",
         }
     }
 
@@ -94,7 +95,12 @@ impl Level {
     }
 
     pub fn from_word(word: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|level| level.word() == word)
+        match word {
+            "beginner" => Some(Self::Easy),
+            "intermediate" => Some(Self::Medium),
+            "advanced" => Some(Self::Hard),
+            _ => Self::ALL.into_iter().find(|level| level.word() == word),
+        }
     }
 }
 
@@ -183,17 +189,16 @@ pub enum CakesPhase {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Delivery {
     pub correct: [bool; CAKE_ATTRS],
-    pub points: u32,
+    pub points: i32,
     /// Every attribute in play matched the order.
     pub perfect: bool,
     /// The clock ran out, so the cake was never handed over and earned nothing.
     pub timed_out: bool,
 }
 
-/// One round of Comfy Cakes: a run of orders against the clock. A perfect cake earns
-/// 100 points plus 2 per second to spare; a cake that differs earns 10 points per
-/// attribute that did match, so a near miss still counts for something. An order the
-/// clock beats earns nothing.
+/// One round of Comfy Cakes: a run of orders against the clock. Measured
+/// 2026-12-19: a right cake earns +10/+50/+100 by level, a wrong one the
+/// same taken away; 5/5/6 cakes a round, and losing 3/3/2 of them ends it.
 #[derive(Clone, Debug)]
 pub struct ComfyCakes {
     level: Level,
@@ -201,7 +206,8 @@ pub struct ComfyCakes {
     order: Cake,
     build: Cake,
     phase: CakesPhase,
-    score: u32,
+    score: i32,
+    lost: u32,
     served: u32,
     total: u32,
     streak: u32,
@@ -219,11 +225,11 @@ impl ComfyCakes {
             build: Cake::default(),
             phase: CakesPhase::Building,
             score: 0,
+            lost: 0,
             served: 0,
             total: match level {
-                Level::Easy => 5,
-                Level::Medium => 8,
-                Level::Hard => 10,
+                Level::Easy | Level::Medium => 5,
+                Level::Hard => 6,
             },
             streak: 0,
             perfects: 0,
@@ -249,8 +255,26 @@ impl ComfyCakes {
     pub fn build(&self) -> Cake {
         self.build
     }
-    pub fn score(&self) -> u32 {
+    pub fn score(&self) -> i32 {
         self.score
+    }
+    /// Cakes lost (wrong or beaten by the clock); 3/3/2 ends the round.
+    pub fn lost(&self) -> u32 {
+        self.lost
+    }
+    pub fn lost_limit(&self) -> u32 {
+        match self.level {
+            Level::Easy | Level::Medium => 3,
+            Level::Hard => 2,
+        }
+    }
+    /// Points a right cake earns (a wrong one loses the same).
+    pub fn cake_points(&self) -> i32 {
+        match self.level {
+            Level::Easy => 10,
+            Level::Medium => 50,
+            Level::Hard => 100,
+        }
     }
     /// Orders already delivered (or lost to the clock) in this round.
     pub fn served(&self) -> u32 {
@@ -323,15 +347,12 @@ impl ComfyCakes {
             }
         }
         let perfect = !timed_out && matched as usize == cake_active_count(self.level);
-        let points = if timed_out {
-            0
-        } else if perfect {
-            100 + 2 * self.seconds_left
-        } else {
-            10 * matched
-        };
+        let points = if perfect { self.cake_points() } else { -self.cake_points() };
         self.score = self.score.saturating_add(points);
         self.served += 1;
+        if !perfect {
+            self.lost += 1;
+        }
         if perfect {
             self.streak += 1;
             self.perfects += 1;
@@ -351,7 +372,7 @@ impl ComfyCakes {
             return false;
         }
         self.last = None;
-        if self.served >= self.total {
+        if self.served >= self.total || self.lost >= self.lost_limit() {
             self.phase = CakesPhase::RoundOver;
         } else {
             self.order = self.deal_order();
@@ -385,20 +406,37 @@ impl ComfyCakes {
 pub const SHOP_ATTRS: usize = 5;
 pub const SHOP_ATTR_NAMES: [&str; SHOP_ATTRS] = ["Colour", "Eyes", "Nose", "Mouth", "Hat"];
 pub const SHOP_OPTIONS: [&[&str]; SHOP_ATTRS] = [
-    &["Purple", "Pink", "Blue", "Green"],
+    &["Purple", "Pink", "Blue", "Green", "Orange"],
     &["Round", "Happy", "Sleepy"],
     &["Button", "Pointy", "Round"],
     &["Smile", "Grin", "Ooh"],
     &["None", "Cap", "Bow", "Party"],
 ];
 
-/// Whether a feature is in play at a level: easy hides a Purble with no hat to
-/// guess, medium and hard play with all five features.
+/// Whether a feature is in play at a level: Beginner hides a Purble with
+/// three features, Intermediate four, Advanced all five (measured
+/// 2026-12-19: 3/4/5 features and 3/4/5 colours).
 pub fn shop_attr_active(level: Level, attr: usize) -> bool {
-    match level {
-        Level::Easy => attr < 4,
-        Level::Medium | Level::Hard => attr < SHOP_ATTRS,
+    attr < match level {
+        Level::Easy => 3,
+        Level::Medium => 4,
+        Level::Hard => 5,
     }
+}
+
+/// How many colours the hidden Purble may wear at a level: 3, 4 or 5.
+pub fn shop_color_count(level: Level) -> usize {
+    match level {
+        Level::Easy => 3,
+        Level::Medium => 4,
+        Level::Hard => 5,
+    }
+}
+
+/// How many options of feature `attr` are in play at `level` (the colour
+/// row is the one that grows).
+pub fn shop_option_count(level: Level, attr: usize) -> usize {
+    if attr == 0 { shop_color_count(level) } else { SHOP_OPTIONS[attr].len() }
 }
 
 /// How many features are in play at a level.
@@ -445,8 +483,8 @@ pub enum ShopPhase {
 }
 
 /// What one guess earned. `correct` counts the features in play that match the
-/// hidden Purble, without saying which; `points` is only nonzero on the winning
-/// guess (50, plus 25 per guess still in hand after it).
+/// hidden Purble, without saying which; `points` is what the guess added
+/// (colour 10, each other feature 5), on top of the 100 the game starts with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GuessOutcome {
     pub correct: usize,
@@ -473,10 +511,10 @@ impl PurbleShop {
         let mut parts = [0u8; SHOP_ATTRS];
         for (attr, part) in parts.iter_mut().enumerate() {
             if shop_attr_active(level, attr) {
-                *part = rng.below(SHOP_OPTIONS[attr].len()) as u8;
+                *part = rng.below(shop_option_count(level, attr)) as u8;
             }
         }
-        Self { level, secret: Look { parts }, history: Vec::new(), phase: ShopPhase::Playing, score: 0 }
+        Self { level, secret: Look { parts }, history: Vec::new(), phase: ShopPhase::Playing, score: 100 }
     }
 
     pub fn level(&self) -> Level {
@@ -492,12 +530,13 @@ impl PurbleShop {
     pub fn history(&self) -> &[(Look, usize)] {
         &self.history
     }
-    /// Guesses the level allows in all.
+    /// Guesses the level allows in all (measured 2026-12-19:
+    /// Intermediate 7, Advanced 13, Beginner no limit in the data).
     pub fn guesses_allowed(&self) -> usize {
         match self.level {
-            Level::Easy => 10,
-            Level::Medium => 8,
-            Level::Hard => 7,
+            Level::Easy => usize::MAX,
+            Level::Medium => 7,
+            Level::Hard => 13,
         }
     }
     pub fn guesses_left(&self) -> usize {
@@ -517,7 +556,7 @@ impl PurbleShop {
         }
         let mut look = look;
         for attr in 0..SHOP_ATTRS {
-            if !shop_attr_active(self.level, attr) || look.parts[attr] as usize >= SHOP_OPTIONS[attr].len() {
+            if !shop_attr_active(self.level, attr) || look.parts[attr] as usize >= shop_option_count(self.level, attr) {
                 look.parts[attr] = 0;
             }
         }
@@ -525,10 +564,16 @@ impl PurbleShop {
         self.history.push((look, correct));
         let won = correct == shop_active_count(self.level);
         let lost = !won && self.guesses_left() == 0;
-        let points = if won { 50 + 25 * self.guesses_left() as u32 } else { 0 };
+        // Points per guess (measured 2026-12-19: 10 and 5 for colour and
+        // feature; the data's own names for which is which diverge, so
+        // colour 10 / feature 5 is our reading, to confirm by playing).
+        let points = (0..SHOP_ATTRS)
+            .filter(|&attr| shop_attr_active(self.level, attr) && look.parts[attr] == self.secret.parts[attr])
+            .map(|attr| if attr == 0 { 10 } else { 5 })
+            .sum::<u32>();
+        self.score = self.score.saturating_add(points);
         if won {
             self.phase = ShopPhase::Won;
-            self.score = points;
         } else if lost {
             self.phase = ShopPhase::Lost;
         }
@@ -543,7 +588,9 @@ impl PurbleShop {
 /// The card faces there are to draw: nine little Purble looks and nine little cakes,
 /// numbered 0 to this. The window turns a number into a picture; two cards match
 /// exactly when their numbers agree.
-pub const PAIRS_MOTIFS: u8 = 18;
+pub const PAIRS_MOTIFS: u8 = 32;
+/// The free centre card of the Beginner 5x5 board.
+pub const PAIRS_FREE: u8 = u8::MAX;
 
 /// What turning a card did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -559,9 +606,8 @@ pub enum FlipOutcome {
     Miss,
 }
 
-/// One game of Purble Pairs: a grid of face-down cards in pairs. The score is 100
-/// per pair kept, less 5 per try and 1 per second, never below zero; it is read
-/// live, so it counts down while the clock runs.
+/// One game of Purble Pairs: a grid of face-down cards in pairs. A match
+/// earns 10 points (measured 2026-12-19, every card type alike).
 #[derive(Clone, Debug)]
 pub struct PurblePairs {
     level: Level,
@@ -577,14 +623,19 @@ pub struct PurblePairs {
     pairs_found: usize,
     seconds: u32,
     started: bool,
+    /// Seconds of Sneak Peek left (every card showing).
+    peek_seconds: u32,
+    peeks_used: u32,
 }
 
 impl PurblePairs {
     pub fn new(level: Level, seed: u64) -> Self {
+        // Measured 2026-12-19: Beginner 5x5, Intermediate 6x6,
+        // Advanced 8x8. The odd 5x5 board's centre card is free.
         let (cols, rows) = match level {
-            Level::Easy => (4, 3),
-            Level::Medium => (5, 4),
-            Level::Hard => (6, 5),
+            Level::Easy => (5, 5),
+            Level::Medium => (6, 6),
+            Level::Hard => (8, 8),
         };
         let pairs = cols * rows / 2;
         let mut rng = Rng::new(seed);
@@ -592,11 +643,18 @@ impl PurblePairs {
         rng.shuffle(&mut motifs);
         let mut cards: Vec<u8> = motifs[..pairs].iter().flat_map(|&motif| [motif, motif]).collect();
         rng.shuffle(&mut cards);
+        if cols * rows % 2 == 1 {
+            cards.insert(cards.len() / 2, PAIRS_FREE);
+        }
+        let mut matched = vec![false; cards.len()];
+        if let Some(centre) = cards.iter().position(|&card| card == PAIRS_FREE) {
+            matched[centre] = true;
+        }
         Self {
             level,
             cols,
             rows,
-            matched: vec![false; cards.len()],
+            matched,
             cards,
             open: None,
             pending: None,
@@ -604,6 +662,8 @@ impl PurblePairs {
             pairs_found: 0,
             seconds: 0,
             started: false,
+            peek_seconds: 0,
+            peeks_used: 0,
         }
     }
 
@@ -627,7 +687,8 @@ impl PurblePairs {
     /// Whether a card shows its face: kept in a pair, the open card of a try, or
     /// one of a missed pair still showing.
     pub fn is_face_up(&self, index: usize) -> bool {
-        self.is_matched(index)
+        self.peeking()
+            || self.is_matched(index)
             || self.open == Some(index)
             || self.pending.is_some_and(|(a, b)| a == index || b == index)
     }
@@ -639,7 +700,24 @@ impl PurblePairs {
         self.pairs_found
     }
     pub fn pairs_total(&self) -> usize {
-        self.cards.len() / 2
+        self.cards.iter().filter(|&&card| card != PAIRS_FREE).count() / 2
+    }
+    /// Sneak Peek: every card shows for three seconds, once a game.
+    /// False when already used or won.
+    pub fn sneak_peek(&mut self) -> bool {
+        if self.peeks_used > 0 || self.won() {
+            return false;
+        }
+        self.peeks_used += 1;
+        self.peek_seconds = 3;
+        self.started = true;
+        true
+    }
+    pub fn peeking(&self) -> bool {
+        self.peek_seconds > 0
+    }
+    pub fn peeks_used(&self) -> u32 {
+        self.peeks_used
     }
     pub fn seconds(&self) -> u32 {
         self.seconds
@@ -652,7 +730,7 @@ impl PurblePairs {
         self.pairs_found == self.pairs_total()
     }
     pub fn score(&self) -> u32 {
-        (self.pairs_found as u32 * 100).saturating_sub(self.tries * 5 + self.seconds)
+        self.pairs_found as u32 * 10
     }
 
     /// Turns a card over. See [`FlipOutcome`] for what each answer means.
@@ -686,11 +764,61 @@ impl PurblePairs {
 
     /// One second of the game clock; true when it changed.
     pub fn tick_second(&mut self) -> bool {
+        if self.peek_seconds > 0 {
+            self.peek_seconds -= 1;
+            if self.started && !self.won() {
+                self.seconds = self.seconds.saturating_add(1);
+            }
+            return true;
+        }
         if !self.started || self.won() {
             return false;
         }
         self.seconds = self.seconds.saturating_add(1);
         true
+    }
+}
+
+/// The Comfy Cakes ranks, by best score (names measured 2026-12-19).
+pub fn cakes_rank(best_score: u32) -> &'static str {
+    match best_score {
+        0..=99 => "Kitchen Trainee",
+        100..=249 => "Apprentice Baker",
+        250..=449 => "Baker",
+        450..=699 => "Baker Supreme",
+        _ => "Master Chef",
+    }
+}
+
+/// The Purble Shop ranks, by best score (names measured 2026-12-19).
+pub fn shop_rank(best_score: u32) -> &'static str {
+    match best_score {
+        0..=49 => "Junior Detective",
+        50..=99 => "Detective",
+        100..=149 => "Senior Detective",
+        150..=199 => "Champion of Logic",
+        _ => "Purble Master",
+    }
+}
+
+/// The Purble Pairs rank, by best score (our ladder in the same spirit;
+/// the notes name ranks only for Shop and Cakes).
+pub fn pairs_rank(best_score: u32) -> &'static str {
+    match best_score {
+        0..=199 => "Card Turner",
+        200..=499 => "Pair Finder",
+        500..=999 => "Memory Maker",
+        1000..=1999 => "Pair Master",
+        _ => "Purble Pairs Champion",
+    }
+}
+
+/// A game's rank from its best score at any level.
+pub fn rank_for(game: MiniGame, best_score: u32) -> &'static str {
+    match game {
+        MiniGame::Cakes => cakes_rank(best_score),
+        MiniGame::Shop => shop_rank(best_score),
+        MiniGame::Pairs => pairs_rank(best_score),
     }
 }
 
@@ -823,7 +951,7 @@ mod tests {
     }
 
     #[test]
-    fn a_perfect_cake_scores_the_base_plus_time_to_spare() {
+    fn a_perfect_cake_scores_the_measured_points() {
         let mut game = ComfyCakes::new(Level::Easy, 42);
         assert_eq!(game.total_orders(), 5);
         assert_eq!(game.seconds_left(), 60);
@@ -838,8 +966,8 @@ mod tests {
         let delivery = game.deliver().unwrap();
         assert!(delivery.perfect && !delivery.timed_out);
         assert_eq!(delivery.correct, [true; CAKE_ATTRS]);
-        assert_eq!(delivery.points, 100 + 2 * 50);
-        assert_eq!(game.score(), 200);
+        assert_eq!(delivery.points, 10, "Beginner right cake +10");
+        assert_eq!(game.score(), 10);
         assert_eq!(game.streak(), 1);
         assert_eq!(game.phase(), CakesPhase::Feedback);
         // No second delivery, and the clock stands still during feedback.
@@ -852,7 +980,7 @@ mod tests {
     }
 
     #[test]
-    fn a_cake_that_differs_shows_which_layers_and_scores_the_matches() {
+    fn a_cake_that_differs_shows_which_layers_and_loses_the_points() {
         let mut game = ComfyCakes::new(Level::Hard, 7);
         let order = game.order();
         // Match everything except the shape and the topping.
@@ -868,7 +996,8 @@ mod tests {
         let delivery = game.deliver().unwrap();
         assert!(!delivery.perfect);
         assert_eq!(delivery.correct, [false, true, true, true, false]);
-        assert_eq!(delivery.points, 30);
+        assert_eq!(delivery.points, -100, "Advanced wrong cake -100");
+        assert_eq!(game.lost(), 1);
         assert_eq!(game.streak(), 0);
         assert_eq!(game.perfects(), 0);
     }
@@ -883,8 +1012,9 @@ mod tests {
         assert_eq!(game.phase(), CakesPhase::Feedback);
         let delivery = game.last_delivery().unwrap();
         assert!(delivery.timed_out && !delivery.perfect);
-        assert_eq!(delivery.points, 0);
-        assert_eq!(game.score(), 0);
+        assert_eq!(delivery.points, -10, "a lost cake loses the points too");
+        assert_eq!(game.score(), -10);
+        assert_eq!(game.lost(), 1);
         // Serve the rest of the round perfectly; it ends after the fifth order.
         while game.phase() != CakesPhase::RoundOver {
             assert!(game.next_order());
@@ -895,7 +1025,7 @@ mod tests {
         }
         assert_eq!(game.served(), 5);
         assert_eq!(game.perfects(), 4);
-        assert_eq!(game.score(), 4 * 220);
+        assert_eq!(game.score(), -10 + 4 * 10);
         assert!(!game.next_order());
     }
 
@@ -903,7 +1033,7 @@ mod tests {
     fn the_same_seed_deals_the_same_orders() {
         let mut a = ComfyCakes::new(Level::Medium, 99);
         let mut b = ComfyCakes::new(Level::Medium, 99);
-        for _ in 0..8 {
+        for _ in 0..5 {
             assert_eq!(a.order(), b.order());
             // Medium plays the topping but not the filling.
             assert_eq!(a.order().parts[3], 0);
@@ -918,7 +1048,8 @@ mod tests {
     #[test]
     fn shop_counts_the_matching_features_without_naming_them() {
         let mut game = PurbleShop::new(Level::Hard, 1234);
-        assert_eq!(game.guesses_allowed(), 7);
+        assert_eq!(game.guesses_allowed(), 13, "Advanced guesses measured");
+        assert_eq!(game.score(), 100, "Shop starts at 100");
         assert!(game.revealed().is_none());
         // Guess the secret with exactly two features changed.
         let secret = game.secret;
@@ -927,15 +1058,16 @@ mod tests {
         guess.parts[4] = (guess.parts[4] + 1) % SHOP_OPTIONS[4].len() as u8;
         let outcome = game.guess(guess).unwrap();
         assert_eq!(outcome.correct, 3);
-        assert!(!outcome.won && !outcome.lost && outcome.points == 0);
-        assert_eq!(game.guesses_left(), 6);
+        assert!(!outcome.won && !outcome.lost);
+        assert_eq!(outcome.points, 15, "three features at 5, colour wrong");
+        assert_eq!(game.guesses_left(), 12);
         assert_eq!(game.history(), &[(guess, 3)]);
-        // The exact look wins, with points for the guesses still in hand.
+        // The exact look wins: colour 10 plus four features at 5.
         let outcome = game.guess(secret).unwrap();
         assert_eq!(outcome.correct, 5);
         assert!(outcome.won);
-        assert_eq!(outcome.points, 50 + 25 * 5);
-        assert_eq!(game.score(), outcome.points);
+        assert_eq!(outcome.points, 30);
+        assert_eq!(game.score(), 100 + 15 + 30);
         assert_eq!(game.phase(), ShopPhase::Won);
         assert_eq!(game.revealed(), Some(secret));
         assert!(game.guess(secret).is_none());
@@ -944,15 +1076,17 @@ mod tests {
     #[test]
     fn shop_easy_ignores_the_hat_and_running_out_of_guesses_loses() {
         let mut game = PurbleShop::new(Level::Easy, 5);
-        assert_eq!(game.guesses_allowed(), 10);
+        assert_eq!(game.guesses_allowed(), usize::MAX, "Beginner has no limit in the data");
+        assert_eq!(PurbleShop::new(Level::Medium, 5).guesses_allowed(), 7);
         assert_eq!(game.secret.parts[4], 0);
-        // A guess that is right in the four features in play wins whatever hat
-        // it wears, because the hat is not being guessed on easy.
+        // A guess that is right in the three features in play wins whatever
+        // mouth and hat it wears: Beginner guesses 3 features, 3 colours.
         let mut guess = game.secret;
+        guess.parts[3] = 2;
         guess.parts[4] = 3;
         let outcome = game.guess(guess).unwrap();
         assert!(outcome.won);
-        assert_eq!(outcome.correct, 4);
+        assert_eq!(outcome.correct, 3);
         assert_eq!(game.history()[0].0.parts[4], 0);
 
         // Guessing the same wrong look until the guesses run out loses, and the
@@ -960,14 +1094,14 @@ mod tests {
         let mut game = PurbleShop::new(Level::Hard, 5);
         let mut wrong = game.secret;
         wrong.parts[1] = (wrong.parts[1] + 1) % SHOP_OPTIONS[1].len() as u8;
-        for turn in 0..7 {
+        for turn in 0..13 {
             let outcome = game.guess(wrong).unwrap();
             assert_eq!(outcome.correct, 4);
-            assert_eq!(outcome.lost, turn == 6);
+            assert_eq!(outcome.lost, turn == 12);
         }
         assert_eq!(game.phase(), ShopPhase::Lost);
         assert_eq!(game.guesses_left(), 0);
-        assert_eq!(game.score(), 0);
+        assert_eq!(game.score(), 100 + 13 * 25, "colour and three features each guess");
         assert!(game.revealed().is_some());
         assert!(game.guess(wrong).is_none());
     }
@@ -975,14 +1109,18 @@ mod tests {
     #[test]
     fn pairs_deals_each_face_twice_and_keeps_matched_pairs() {
         let mut game = PurblePairs::new(Level::Easy, 2024);
-        assert_eq!((game.cols(), game.rows()), (4, 3));
-        assert_eq!(game.pairs_total(), 6);
+        assert_eq!((game.cols(), game.rows()), (5, 5), "Beginner Pairs is 5x5");
+        assert_eq!(game.pairs_total(), 12);
+        assert_eq!(game.cards()[12], PAIRS_FREE, "the centre card is free");
+        assert!(game.is_matched(12) && game.is_face_up(12));
         let mut counts = [0usize; PAIRS_MOTIFS as usize];
         for &motif in game.cards() {
-            counts[motif as usize] += 1;
+            if motif != PAIRS_FREE {
+                counts[motif as usize] += 1;
+            }
         }
         assert!(counts.iter().all(|&count| count == 0 || count == 2));
-        assert_eq!(counts.iter().filter(|&&count| count == 2).count(), 6);
+        assert_eq!(counts.iter().filter(|&&count| count == 2).count(), 12);
 
         // Turn a card, turn it again (ignored), then find its partner.
         let first = 0;
@@ -997,13 +1135,13 @@ mod tests {
         assert_eq!(game.pairs_found(), 1);
         assert!(game.is_matched(first) && game.is_face_up(partner));
         assert_eq!(game.flip(first), FlipOutcome::Ignored);
-        assert_eq!(game.score(), 100 - 5);
+        assert_eq!(game.score(), 10, "a match is 10 points");
     }
 
     #[test]
     fn pairs_a_miss_stays_showing_until_the_next_turn_and_the_game_can_be_won() {
         let mut game = PurblePairs::new(Level::Medium, 77);
-        assert_eq!((game.cols(), game.rows()), (5, 4));
+        assert_eq!((game.cols(), game.rows()), (6, 6), "Intermediate Pairs is 6x6");
         let a = 0;
         let b = (1..game.cards().len()).find(|&i| game.cards()[i] != game.cards()[a]).unwrap();
         assert_eq!(game.flip(a), FlipOutcome::First);
@@ -1026,14 +1164,41 @@ mod tests {
             }
         }
         assert!(game.won());
-        assert_eq!(game.pairs_found(), 10);
-        assert_eq!(game.tries(), 11);
+        assert_eq!(game.pairs_found(), 18);
+        assert_eq!(game.tries(), 19);
         // The clock ran from the first turn; it stops at the win.
         assert!(game.started());
         let seconds = game.seconds();
         assert!(!game.tick_second());
         assert_eq!(game.seconds(), seconds);
-        assert_eq!(game.score(), 1000 - 55 - seconds);
+        assert_eq!(game.score(), 180, "18 matches at 10");
+    }
+
+    #[test]
+    fn measured_levels_shop_sizes_ranks_and_sneak_peek() {
+        assert_eq!(Level::Easy.label(), "Beginner");
+        assert_eq!(Level::Medium.label(), "Intermediate");
+        assert_eq!(Level::Hard.label(), "Advanced");
+        for (level, features, colors) in [(Level::Easy, 3, 3), (Level::Medium, 4, 4), (Level::Hard, 5, 5)] {
+            assert_eq!(shop_active_count(level), features);
+            assert_eq!(shop_color_count(level), colors);
+            let game = PurbleShop::new(level, 9);
+            assert!((game.secret.parts[0] as usize) < colors);
+        }
+        let advanced = PurblePairs::new(Level::Hard, 3);
+        assert_eq!((advanced.cols(), advanced.rows(), advanced.pairs_total()), (8, 8, 32));
+        assert_eq!(cakes_rank(0), "Kitchen Trainee");
+        assert_eq!(cakes_rank(10_000), "Master Chef");
+        assert_eq!(shop_rank(0), "Junior Detective");
+        assert_eq!(shop_rank(10_000), "Purble Master");
+        let mut pairs = PurblePairs::new(Level::Easy, 11);
+        assert!(pairs.sneak_peek());
+        assert!(pairs.is_face_up(0) && pairs.peeking());
+        assert!(!pairs.sneak_peek(), "once a game");
+        for _ in 0..3 {
+            assert!(pairs.tick_second());
+        }
+        assert!(!pairs.peeking());
     }
 
     #[test]
@@ -1063,8 +1228,8 @@ mod tests {
 pub mod window {
     use super::{
         CAKE_ATTRS, CAKE_ATTR_NAMES, CAKE_OPTIONS, CakesPhase, ComfyCakes, FlipOutcome, Level, Look, MiniGame,
-        PurblePairs, PurbleShop, Rng, SHOP_ATTRS, SHOP_ATTR_NAMES, SHOP_OPTIONS, ShopPhase, Statistics,
-        cake_attr_active, shop_attr_active,
+        PAIRS_FREE, PurblePairs, PurbleShop, Rng, SHOP_ATTRS, SHOP_ATTR_NAMES, SHOP_OPTIONS, ShopPhase,
+        Statistics, cake_attr_active, rank_for, shop_attr_active, shop_option_count,
     };
     use crate::fb::{Framebuffer, Icon, Rect};
     use crate::kit::{self, Button, Effect, Form, Key, Mods, Press};
@@ -1111,6 +1276,9 @@ pub mod window {
     pub enum Command {
         NewGame,
         MainMenu,
+        Hint,
+        Statistics,
+        Options,
         LevelEasy,
         LevelMedium,
         LevelHard,
@@ -1124,10 +1292,13 @@ pub mod window {
         fn label(self) -> &'static str {
             match self {
                 Self::NewGame => "&New Game\tF2",
-                Self::MainMenu => "&Main Menu",
-                Self::LevelEasy => "&Easy",
-                Self::LevelMedium => "Me&dium",
-                Self::LevelHard => "&Hard",
+                Self::MainMenu => "&Main Menu\tF3",
+                Self::Hint => "&Hint\tH",
+                Self::Statistics => "S&tatistics\tF4",
+                Self::Options => "&Options\tF5",
+                Self::LevelEasy => "&Beginner",
+                Self::LevelMedium => "&Intermediate",
+                Self::LevelHard => "&Advanced",
                 Self::Sound => "&Sound",
                 Self::Exit => "E&xit",
                 Self::HelpTopics => "&Help Topics\tF1",
@@ -1148,6 +1319,9 @@ pub mod window {
     const GAME_MENU: &[Option<Command>] = &[
         Some(Command::NewGame),
         Some(Command::MainMenu),
+        Some(Command::Hint),
+        Some(Command::Statistics),
+        Some(Command::Options),
         None,
         Some(Command::LevelEasy),
         Some(Command::LevelMedium),
@@ -1522,15 +1696,20 @@ pub mod window {
     }
 
     /// A Pairs card face: motifs 0..9 are little Purble looks, 9..18 little
-    /// cakes, each combination distinct so pairs can be told apart.
+    /// cakes, 18..32 more looks and cakes in other combinations (the
+    /// Advanced 8x8 board needs 32), each distinct so pairs can be told
+    /// apart. The free centre wears a gold star.
     fn draw_motif(fb: &mut Framebuffer, rect: Rect, motif: u8) {
         let cx = rect.x + rect.w / 2;
-        if motif < 9 {
+        if motif == PAIRS_FREE {
+            star(fb, cx, rect.y + rect.h / 2, (rect.w.min(rect.h) / 3).max(6), GOLD);
+        } else if motif < 9 || (18..26).contains(&motif) {
+            let motif = if motif >= 18 { motif - 18 } else { motif };
             let look = Look::new(motif % 6, (motif / 3) % 3, motif % 3, (motif + 1) % 3, motif / 6);
             let r = (rect.w.min(rect.h) / 3).max(6);
             draw_purble(fb, cx, rect.y + rect.h / 2, r, look);
         } else {
-            let m = motif - 9;
+            let m = if motif >= 26 { motif - 17 } else { motif - 9 };
             let cake = super::Cake { parts: [m / 3 % 3, m % 4, m % 6 % 4, 0, if m % 3 == 0 { 1 } else { 0 }] };
             draw_cake(fb, cx, rect.bottom() - rect.h / 5, rect.w * 4 / 5, cake);
         }
@@ -1586,6 +1765,8 @@ pub mod window {
     enum Overlay {
         Help,
         About,
+        Statistics,
+        Options,
     }
 
     /// Which screen is showing: the home screen's three choices, or one game.
@@ -1607,6 +1788,7 @@ pub mod window {
         CakeChip(u8, u8),
         ShopChip(u8, u8),
         Card(u8),
+        SneakPeek,
     }
 
     /// The menu bar's state, the games' shared way (`solitaire::menu`).
@@ -1720,6 +1902,12 @@ pub mod window {
             match (key, mods.ctrl, mods.shift) {
                 (Key::Other(0x70), false, false) => Some(MenuAction::Run(Command::HelpTopics)),
                 (Key::Other(0x71), false, false) => Some(MenuAction::Run(Command::NewGame)),
+                (Key::Other(0x72), false, false) => Some(MenuAction::Run(Command::MainMenu)),
+                (Key::Other(0x73), false, false) => Some(MenuAction::Run(Command::Statistics)),
+                (Key::Other(0x74), false, false) => Some(MenuAction::Run(Command::Options)),
+                (Key::Other(vk), false, false) if vk == u16::from(b'H') => {
+                    Some(MenuAction::Run(Command::Hint))
+                }
                 _ => None,
             }
         }
@@ -1747,6 +1935,10 @@ pub mod window {
         Rect::new(BOARD.x + 12, BOARD.bottom() - 36, 120, 26)
     }
 
+    fn peek_button() -> Rect {
+        Rect::new(BOARD.x + 508, BOARD.y + 352, 108, 26)
+    }
+
     fn primary_button() -> Rect {
         Rect::new(BOARD.right() - 172, BOARD.bottom() - 36, 160, 26)
     }
@@ -1755,7 +1947,7 @@ pub mod window {
     /// from the top, `option` the choices from the left.
     fn chip_rect(row: usize, option: usize) -> Rect {
         let panel = right_panel();
-        Rect::new(panel.x + 80 + option as i32 * 66, panel.y + 152 + row as i32 * 38, 60, 30)
+        Rect::new(panel.x + 76 + option as i32 * 56, panel.y + 152 + row as i32 * 38, 50, 30)
     }
 
     /// The attributes in play, in order: row `i` of the chips is attribute
@@ -1921,6 +2113,18 @@ pub mod window {
             self.overlay = None;
         }
 
+        /// Hint H: in Pairs it is the Sneak Peek; elsewhere the help.
+        pub fn hint(&mut self) {
+            match self.screen {
+                Screen::Game(MiniGame::Pairs) => {
+                    if self.pairs.as_mut().is_some_and(PurblePairs::sneak_peek) {
+                        self.cue(Cue::Flip);
+                    }
+                }
+                _ => self.overlay = Some(Overlay::Help),
+            }
+        }
+
         /// New Game from the host, with a fresh seed: the game on screen starts
         /// over, or the home screen simply stays.
         pub fn new_game(&mut self, seed: u64) {
@@ -1958,7 +2162,7 @@ pub mod window {
                     self.cakes.as_ref().is_some_and(|game| game.phase() == CakesPhase::Building)
                 }
                 Screen::Game(MiniGame::Pairs) => {
-                    self.pairs.as_ref().is_some_and(|game| game.started() && !game.won())
+                    self.pairs.as_ref().is_some_and(|game| (game.started() && !game.won()) || game.peeking())
                 }
                 _ => false,
             }
@@ -2010,6 +2214,9 @@ pub mod window {
                     self.sound = !self.sound;
                     self.events.push(Event::SettingsChanged);
                 }
+                Command::Hint => self.hint(),
+                Command::Statistics => self.overlay = Some(Overlay::Statistics),
+                Command::Options => self.overlay = Some(Overlay::Options),
                 Command::HelpTopics => self.overlay = Some(Overlay::Help),
                 Command::About => self.overlay = Some(Overlay::About),
                 Command::NewGame | Command::Exit => return false,
@@ -2037,7 +2244,7 @@ pub mod window {
                     if game.phase() != CakesPhase::RoundOver {
                         return;
                     }
-                    self.stats.record_cakes(game.level(), game.score());
+                    self.stats.record_cakes(game.level(), game.score().max(0) as u32);
                 }
                 Screen::Game(MiniGame::Shop) => {
                     let Some(game) = &self.shop else { return };
@@ -2099,6 +2306,7 @@ pub mod window {
                         _ => {}
                     }
                 }
+                Action::SneakPeek => self.hint(),
                 Action::Primary => self.primary(),
             }
         }
@@ -2190,7 +2398,7 @@ pub mod window {
                                 && shop.phase() == ShopPhase::Playing
                             {
                                 for (row, attr) in shop_rows(shop.level()).into_iter().enumerate() {
-                                    for option in 0..SHOP_OPTIONS[attr].len() {
+                                    for option in 0..shop_option_count(shop.level(), attr) {
                                         spots.push((
                                             chip_rect(row, option),
                                             Action::ShopChip(attr as u8, option as u8),
@@ -2203,6 +2411,9 @@ pub mod window {
                             if let Some(pairs) = &self.pairs {
                                 for index in 0..pairs.cards().len() {
                                     spots.push((card_rect(pairs, index), Action::Card(index as u8)));
+                                }
+                                if pairs.peeks_used() == 0 && !pairs.won() {
+                                    spots.push((peek_button(), Action::SneakPeek));
                                 }
                             }
                         }
@@ -2268,7 +2479,7 @@ pub mod window {
                             Some((_, correct)) => format!(
                                 "{correct} of {} features right. {} guesses left.",
                                 super::shop_active_count(game.level()),
-                                game.guesses_left()
+                                if game.guesses_allowed() == usize::MAX { "no limit".to_string() } else { game.guesses_left().to_string() }
                             ),
                             None => "Who is hiding behind the screen? Make a guess!".to_string(),
                         },
@@ -2294,6 +2505,28 @@ pub mod window {
 
         fn overlay_lines(&self, overlay: Overlay) -> (String, Vec<String>) {
             match overlay {
+                Overlay::Statistics => {
+                    let best = |game: MiniGame| {
+                        Level::ALL.iter().map(|level| self.stats.best(game, *level)).max().unwrap_or(0)
+                    };
+                    (
+                        "Statistics".to_string(),
+                        vec![
+                            format!("Comfy Cakes: played {}, best {}, rank {}", self.stats.cakes_played, best(MiniGame::Cakes), rank_for(MiniGame::Cakes, best(MiniGame::Cakes))),
+                            format!("Purble Shop: played {}, won {}, best {}, rank {}", self.stats.shop_played, self.stats.shop_won, best(MiniGame::Shop), rank_for(MiniGame::Shop, best(MiniGame::Shop))),
+                            format!("Purble Pairs: played {}, won {}, best {}, rank {}", self.stats.pairs_played, self.stats.pairs_won, best(MiniGame::Pairs), rank_for(MiniGame::Pairs, best(MiniGame::Pairs))),
+                        ],
+                    )
+                }
+                Overlay::Options => (
+                    "Options".to_string(),
+                    vec![
+                        format!("Level: {} (Game menu)", self.level.label()),
+                        format!("Sound: {} (Game menu)", if self.sound { "on" } else { "off" }),
+                        "Beginner, Intermediate and Advanced set how much".into(),
+                        "each game asks of you.".into(),
+                    ],
+                ),
                 Overlay::About => (
                     "About Purble Place".to_string(),
                     vec![
@@ -2314,7 +2547,8 @@ pub mod window {
                             "Purble Shop: guess who is hiding behind the screen.".into(),
                             "Purble Pairs: turn the cards and find the pairs.".into(),
                             "".into(),
-                            "The Game menu sets the level: Easy, Medium or Hard.".into(),
+                            "The Game menu sets the level: Beginner, Intermediate".into(),
+                            "or Advanced. F3 returns to this main menu.".into(),
                             "F2 starts the game over. Esc comes back here.".into(),
                         ],
                     ),
@@ -2325,8 +2559,8 @@ pub mod window {
                             "same cake on the right by clicking each layer's".into(),
                             "choice, then press Deliver Cake before time runs out.".into(),
                             "".into(),
-                            "A perfect cake earns 100 points plus 2 per second".into(),
-                            "to spare. A cake that differs still earns 10 points".into(),
+                            "A right cake earns points by level; a wrong one".into(),
+                            "loses the same. Losing too many ends the round.".into(),
                             "for each layer that matched, and the order list".into(),
                             "shows which layers differed.".into(),
                             "".into(),
@@ -2542,7 +2776,7 @@ pub mod window {
             let right = format!(
                 "{}   Guesses left: {}   Best: {}",
                 game.level().label(),
-                game.guesses_left(),
+                if game.guesses_allowed() == usize::MAX { "no limit".to_string() } else { game.guesses_left().to_string() },
                 self.stats.best(MiniGame::Shop, game.level())
             );
             self.paint_header(fb, fonts, "Purble Shop", &right);
@@ -2592,7 +2826,7 @@ pub mod window {
             for (row, attr) in shop_rows(game.level()).into_iter().enumerate() {
                 let chip = chip_rect(row, 0);
                 fonts.regular.draw(fb, right_panel.x + 12, chip.y + 9, SHOP_ATTR_NAMES[attr], INK);
-                for (option, name) in SHOP_OPTIONS[attr].iter().enumerate() {
+                for (option, name) in SHOP_OPTIONS[attr].iter().take(shop_option_count(game.level(), attr)).enumerate() {
                     let (bg, text) = if attr == 0 {
                         (PURBLE_COLORS[option].0, rgb(0xffffff))
                     } else {
@@ -2636,8 +2870,15 @@ pub mod window {
                 fonts.regular.draw(fb, card.x + 14, y, label, INK_SOFT);
                 fonts.bold.draw(fb, card.x + 14, y + 16, &value, INK);
             }
+            if game.peeks_used() == 0 && !game.won() {
+                let button = peek_button();
+                panel(fb, button, GOLD);
+                centered(fonts.bold, fb, button.x + button.w / 2, button.y + 6, "Sneak Peek", INK);
+            }
+            let rank = rank_for(MiniGame::Pairs, self.stats.best(MiniGame::Pairs, game.level()));
+            centered(fonts.regular, fb, card.x + card.w / 2, card.bottom() - 34, rank, INK_SOFT);
             if game.won() {
-                star(fb, card.x + card.w / 2, card.bottom() - 44, 20, GOLD);
+                star(fb, card.x + card.w / 2, card.bottom() - 64, 20, GOLD);
                 centered(fonts.bold, fb, card.x + card.w / 2, card.bottom() - 18, "You win!", GOOD);
             }
         }
@@ -2953,7 +3194,7 @@ pub mod window {
         fn the_shop_guess_is_built_by_clicking_and_counted() {
             let mut form = window();
             form.start_game(MiniGame::Shop);
-            // Easy: four rows of chips. Pick the second colour and happy eyes.
+            // Beginner: three rows of chips. Pick the second colour and happy eyes.
             click(&mut form, chip_rect(0, 1));
             click(&mut form, chip_rect(1, 1));
             assert_eq!(form.shop_guess.parts[0], 1);
@@ -2961,8 +3202,8 @@ pub mod window {
             click(&mut form, primary_button());
             let game = form.shop.as_ref().unwrap();
             assert_eq!(game.history().len(), 1);
-            assert_eq!(game.guesses_left(), 9);
-            assert!(game.history()[0].1 <= 4);
+            assert_eq!(game.guesses_allowed(), usize::MAX);
+            assert!(game.history()[0].1 <= 3);
             assert!(!form.status_message().is_empty());
         }
 
@@ -3012,13 +3253,14 @@ pub mod window {
             assert!(!other.sound);
             // Choosing Hard in the menu starts the game on screen over, harder.
             other.start_game(MiniGame::Pairs);
-            assert_eq!(other.pairs.as_ref().unwrap().cols(), 5);
+            assert_eq!(other.pairs.as_ref().unwrap().cols(), 6, "Intermediate 6x6");
             assert!(other.command(Command::LevelHard));
             assert_eq!(other.level, Level::Hard);
-            assert_eq!(other.pairs.as_ref().unwrap().cols(), 6);
+            assert_eq!(other.pairs.as_ref().unwrap().cols(), 8, "Advanced 8x8");
             assert_eq!(other.menu(0).entries.len(), GAME_MENU.len());
             assert_eq!(command_at(0, 0), Some(Command::NewGame));
-            assert_eq!(command_at(0, 2), None);
+            assert_eq!(command_at(0, 1), Some(Command::MainMenu));
+            assert_eq!(command_at(0, 2), Some(Command::Hint));
             assert_eq!(command_at(1, 2), Some(Command::About));
             assert!(!other.command(Command::NewGame));
             assert!(!other.command(Command::Exit));

@@ -1,7 +1,9 @@
 //! Solitaire's Game and Help menus. Labels, shortcuts and status text come from each
 //! edition of SOL.EXE's MENU, ACCELERATOR and STRINGTABLE resources.
 
+use crate::card_games::{Appearance, Background, DeckStyle};
 use crate::fb::Rect;
+use crate::paint::Mark;
 use crate::kit::{Key, Mods};
 use crate::paint::{Menu, MenuEntry};
 use crate::text::Fonts;
@@ -14,8 +16,13 @@ pub const MENUS: [&str; 2] = ["&Game", "&Help"];
 pub enum Command {
     Deal,
     Undo,
+    Hint,
+    Statistics,
     Deck,
     Options,
+    ChangeAppearance,
+    DeckStyle(DeckStyle),
+    Background(Background),
     Exit,
     HelpTopics,
     SearchHelp,
@@ -29,6 +36,11 @@ impl Command {
         match self {
             Self::Deal => "Deal a new game",
             Self::Undo => "Undo last action",
+            Self::Hint => "Show a hint",
+            Self::Statistics => "Show statistics",
+            Self::ChangeAppearance => "Change deck and background",
+            Self::DeckStyle(_) => "Choose a deck",
+            Self::Background(_) => "Choose a background",
             Self::Deck => "Choose new deck back",
             Self::Options => "Change Solitaire options",
             Self::Exit => "Exit Solitaire",
@@ -43,7 +55,19 @@ impl Command {
         match self {
             Self::Deal if era == Era::Win2000 => "&Deal\t F2",
             Self::Deal => "&Deal",
-            Self::Undo => "&Undo",
+            Self::Undo => "&Undo\tCtrl+Z",
+            Self::Hint => "&Hint\tH",
+            Self::Statistics => "S&tatistics\tF4",
+            Self::ChangeAppearance => "Change &Appearance\tF7",
+            Self::DeckStyle(DeckStyle::Classic) => "Deck: &Classic",
+            Self::DeckStyle(DeckStyle::Hearts) => "Deck: &Hearts",
+            Self::DeckStyle(DeckStyle::Seasons) => "Deck: &Seasons",
+            Self::DeckStyle(DeckStyle::LargePrint) => "Deck: &Large Print",
+            Self::Background(Background::ClassicFelt) => "Background: Classic &Felt",
+            Self::Background(Background::RedHearts) => "Background: Red &Hearts",
+            Self::Background(Background::GreenNature) => "Background: Green &Nature",
+            Self::Background(Background::RedFelt) => "Background: &Red Felt",
+            Self::Background(Background::BrownFelt) => "Background: &Brown Felt",
             Self::Deck => "De&ck...",
             Self::Options => "&Options...",
             Self::Exit => "E&xit",
@@ -58,11 +82,35 @@ impl Command {
 
 use Command::*;
 const GAME: &[Option<Command>] = &[Some(Deal), None, Some(Undo), Some(Deck), Some(Options), None, Some(Exit)];
+/// Vista/7 (measured 2026-12-19): New F2, Undo, Hint H, Statistics F4,
+/// Options F5, Change Appearance F7 with decks and backgrounds.
+const VISTA_GAME: &[Option<Command>] = &[
+    Some(Deal),
+    None,
+    Some(Undo),
+    Some(Hint),
+    None,
+    Some(Statistics),
+    Some(Options),
+    Some(ChangeAppearance),
+    Some(DeckStyle(DeckStyle::Classic)),
+    Some(DeckStyle(DeckStyle::Hearts)),
+    Some(DeckStyle(DeckStyle::Seasons)),
+    Some(DeckStyle(DeckStyle::LargePrint)),
+    Some(Background(Background::ClassicFelt)),
+    Some(Background(Background::RedHearts)),
+    Some(Background(Background::GreenNature)),
+    Some(Background(Background::RedFelt)),
+    Some(Background(Background::BrownFelt)),
+    None,
+    Some(Exit),
+];
 const HELP_9X: &[Option<Command>] = &[Some(HelpTopics), None, Some(About)];
 const HELP_2000: &[Option<Command>] = &[Some(HelpTopics), Some(SearchHelp), Some(UsingHelp), None, Some(About)];
 
-fn entries(era: Era, menu: usize) -> &'static [Option<Command>] {
+fn entries(era: Era, menu: usize, vista7: bool) -> &'static [Option<Command>] {
     match menu {
+        0 if vista7 => VISTA_GAME,
         0 => GAME,
         1 if era == Era::Win2000 => HELP_2000,
         1 => HELP_9X,
@@ -70,8 +118,8 @@ fn entries(era: Era, menu: usize) -> &'static [Option<Command>] {
     }
 }
 
-pub fn command_at(era: Era, menu: usize, row: usize) -> Option<Command> {
-    entries(era, menu).get(row).copied().flatten()
+pub fn command_at(era: Era, menu: usize, row: usize, vista7: bool) -> Option<Command> {
+    entries(era, menu, vista7).get(row).copied().flatten()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,11 +173,28 @@ impl MenuBar {
         era != Era::Win2000 || self.keys
     }
 
-    pub fn menu(&self, era: Era, index: usize, can_undo: bool) -> Menu {
-        let entries = entries(era, index)
+    pub fn menu(&self, era: Era, index: usize, can_undo: bool, vista7: bool, appearance: Appearance) -> Menu {
+        let entries = entries(era, index, vista7)
             .iter()
             .map(|entry| match entry {
-                Some(cmd) => MenuEntry { disabled: *cmd == Undo && !can_undo, ..MenuEntry::item(cmd.label(era), None) },
+                Some(cmd) => MenuEntry {
+                    disabled: *cmd == Undo && !can_undo,
+                    mark: match cmd {
+                        DeckStyle(deck) if *deck == appearance.deck => Some(Mark::Bullet),
+                        Background(bg) if *bg == appearance.background => Some(Mark::Bullet),
+                        _ => None,
+                    },
+                    ..MenuEntry::item(
+                        if vista7 && *cmd == Deal {
+                            "&New Game\tF2"
+                        } else if vista7 && *cmd == Options {
+                            "&Options\tF5"
+                        } else {
+                            cmd.label(era)
+                        },
+                        None,
+                    )
+                },
                 None => MenuEntry::separator(),
             })
             .collect();
@@ -238,6 +303,10 @@ impl MenuBar {
         match (key, mods.ctrl, mods.shift) {
             (Key::Other(0x70), false, false) if era == Era::Win2000 => Some(MenuAction::Run(HelpTopics)),
             (Key::Other(0x71), false, false) if era == Era::Win2000 => Some(MenuAction::Run(Deal)),
+            (Key::Other(0x73), false, false) => Some(MenuAction::Run(Statistics)),
+            (Key::Other(0x74), false, false) => Some(MenuAction::Run(Options)),
+            (Key::Other(0x76), false, false) => Some(MenuAction::Run(ChangeAppearance)),
+            (Key::Other(0x48), false, false) => Some(MenuAction::Run(Hint)),
             _ => None,
         }
     }
@@ -251,15 +320,15 @@ mod tests {
     fn era_specific_commands_match_the_painted_rows() {
         let bar = MenuBar::default();
         for era in [Era::Win95, Era::Win98, Era::Win2000] {
-            let menu = bar.menu(era, 0, false);
+            let menu = bar.menu(era, 0, false, false, Appearance::default());
             assert_eq!(menu.entries[0].label, if era == Era::Win2000 { "&Deal\t F2" } else { "&Deal" });
             assert!(menu.entries[2].disabled);
-            assert!(!bar.menu(era, 0, true).entries[2].disabled);
-            assert_eq!(command_at(era, 0, 1), None);
-            assert_eq!(command_at(era, 0, 2), Some(Undo));
-            assert_eq!(command_at(era, 1, 0), Some(HelpTopics));
-            assert_eq!(command_at(era, 1, 1), (era == Era::Win2000).then_some(SearchHelp));
-            assert_eq!(command_at(era, 1, bar.menu(era, 1, true).entries.len() - 1), Some(About));
+            assert!(!bar.menu(era, 0, true, false, Appearance::default()).entries[2].disabled);
+            assert_eq!(command_at(era, 0, 1, false), None);
+            assert_eq!(command_at(era, 0, 2, false), Some(Undo));
+            assert_eq!(command_at(era, 1, 0, false), Some(HelpTopics));
+            assert_eq!(command_at(era, 1, 1, false), (era == Era::Win2000).then_some(SearchHelp));
+            assert_eq!(command_at(era, 1, bar.menu(era, 1, true, false, Appearance::default()).entries.len() - 1, false), Some(About));
         }
     }
 
@@ -273,13 +342,13 @@ mod tests {
         assert_eq!(bar.key(era, Key::Right, Mods::default()), Some(MenuAction::Handled));
         assert_eq!(bar.key(era, Key::Down, Mods::default()), Some(MenuAction::Open(1)));
         bar.show_menu(Some(1));
-        assert_eq!(bar.menu(era, 1, false).hover, Some(0));
+        assert_eq!(bar.menu(era, 1, false, false, Appearance::default()).hover, Some(0));
         bar.back_to_bar(1);
         assert_eq!(bar.typed('g'), Some(MenuAction::Open(0)));
         bar.show_menu(None);
         assert!(!bar.show_keys(era));
         assert_eq!(bar.press(0), Some(MenuAction::Open(0)));
-        assert_eq!(bar.menu(era, 0, false).hover, None);
+        assert_eq!(bar.menu(era, 0, false, false, Appearance::default()).hover, None);
     }
 
     #[test]

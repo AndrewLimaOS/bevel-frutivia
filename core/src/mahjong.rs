@@ -29,6 +29,9 @@ pub enum TileKind {
     Dragon(u8),
     Flower(u8),
     Season(u8),
+    /// The four animals (penguin, rabbit, koala bear, panda): any
+    /// animal matches any animal, as flowers and seasons do.
+    Animal(u8),
 }
 
 impl TileKind {
@@ -37,6 +40,7 @@ impl TileKind {
         match (self, other) {
             (TileKind::Flower(_), TileKind::Flower(_)) => true,
             (TileKind::Season(_), TileKind::Season(_)) => true,
+            (TileKind::Animal(_), TileKind::Animal(_)) => true,
             _ => self == other,
         }
     }
@@ -104,6 +108,203 @@ pub fn pyramid_layout() -> Vec<Pos> {
     layout
 }
 
+/// The six Mahjong Titans layouts (measured 2026-12-19: Turtle with
+/// five layers, Cat, Crab, Dragon, Fortress and Spider with four; 144
+/// tiles each). The shapes are drawn by code from row spans in that
+/// spirit — approximate silhouettes, not data copied from the ISO.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Layout {
+    #[default]
+    Turtle,
+    Cat,
+    Crab,
+    Dragon,
+    Fortress,
+    Spider,
+}
+
+impl Layout {
+    pub const ALL: [Self; 6] =
+        [Self::Turtle, Self::Cat, Self::Crab, Self::Dragon, Self::Fortress, Self::Spider];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Turtle => "Turtle",
+            Self::Cat => "Cat",
+            Self::Crab => "Crab",
+            Self::Dragon => "Dragon",
+            Self::Fortress => "Fortress",
+            Self::Spider => "Spider",
+        }
+    }
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Turtle => "turtle",
+            Self::Cat => "cat",
+            Self::Crab => "crab",
+            Self::Dragon => "dragon",
+            Self::Fortress => "fortress",
+            Self::Spider => "spider",
+        }
+    }
+    pub fn from_word(word: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|layout| layout.word() == word)
+    }
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|layout| *layout == self).unwrap_or(0)
+    }
+    pub fn layers(self) -> usize {
+        if self == Self::Turtle { 5 } else { 4 }
+    }
+
+    /// Row spans per layer (tiles per row, centred on a 15-wide, 8-tall
+    /// field); every layout sums to 144.
+    fn spans(self) -> &'static [&'static [usize]] {
+        // Tiles per layer measured 2026-12-19 (Cat 87/40/14/3, Crab
+        // 77/50/15/2, Dragon 62/49/19/14, Fortress 48/48/40/8, Spider
+        // 65/53/25/1, Turtle 87/36/16/4/1); the row shapes are ours,
+        // centred on the field, not the originals' coordinates.
+        match self {
+            Self::Turtle => &[
+                &[9, 12, 12, 12, 12, 12, 12, 6],
+                &[6, 8, 8, 8, 6],
+                &[4, 4, 4, 4],
+                &[2, 2],
+                &[1],
+            ],
+            Self::Cat => &[
+                &[9, 12, 12, 12, 12, 12, 12, 6],
+                &[6, 8, 8, 8, 6, 4],
+                &[4, 6, 4],
+                &[3],
+            ],
+            Self::Crab => &[
+                &[9, 10, 10, 10, 10, 10, 10, 8],
+                &[8, 9, 9, 9, 9, 6],
+                &[5, 5, 5],
+                &[2],
+            ],
+            Self::Dragon => &[
+                &[8, 9, 9, 9, 9, 9, 9],
+                &[7, 8, 8, 8, 8, 6, 4],
+                &[5, 5, 5, 4],
+                &[4, 4, 3, 3],
+            ],
+            Self::Fortress => &[
+                &[8, 8, 8, 8, 8, 8],
+                &[8, 8, 8, 8, 8, 8],
+                &[8, 8, 8, 8, 8],
+                &[4, 4],
+            ],
+            Self::Spider => &[
+                &[7, 9, 9, 9, 9, 9, 7, 6],
+                &[7, 8, 8, 8, 8, 8, 6],
+                &[5, 5, 5, 5, 5],
+                &[1],
+            ],
+        }
+    }
+
+    /// Tiles on each layer, bottom first (measured 2026-12-19).
+    pub fn layer_counts(self) -> Vec<usize> {
+        self.spans().iter().map(|rows| rows.iter().sum()).collect()
+    }
+
+    pub fn positions(self) -> Vec<Pos> {
+        let mut layout = Vec::with_capacity(144);
+        for (z, rows) in self.spans().iter().enumerate() {
+            let y0 = (8 - rows.len()) as i32;
+            for (row, &count) in rows.iter().enumerate() {
+                // Centre the row on the 15-tile (30 half-tile) field;
+                // odd counts sit half a tile off, as the classic
+                // layouts do.
+                let x0 = (30 - count as i32 * 2) / 2;
+                for col in 0..count {
+                    layout.push(Pos { x: x0 + col as i32 * 2, y: y0 + row as i32 * 2, z: z as i32 });
+                }
+            }
+        }
+        layout
+    }
+}
+
+/// The three tile sets Change Appearance offers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TileSet {
+    #[default]
+    PrimaryColor,
+    Pastel,
+    LargePrint,
+}
+
+impl TileSet {
+    pub const ALL: [Self; 3] = [Self::PrimaryColor, Self::Pastel, Self::LargePrint];
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::PrimaryColor => "Primary Color",
+            Self::Pastel => "Pastel",
+            Self::LargePrint => "Large Print",
+        }
+    }
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::PrimaryColor => "primary",
+            Self::Pastel => "pastel",
+            Self::LargePrint => "large-print",
+        }
+    }
+    pub fn from_word(word: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|set| set.word() == word)
+    }
+}
+
+/// The five backgrounds (Green Felt #0c8035 and Cherry Blossom
+/// #d5ced5 measured; the rest drawn by code in their spirit).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Background {
+    #[default]
+    GreenFelt,
+    RedFelt,
+    BrownFelt,
+    SeagrassMat,
+    CherryBlossom,
+}
+
+impl Background {
+    pub const ALL: [Self; 5] =
+        [Self::GreenFelt, Self::RedFelt, Self::BrownFelt, Self::SeagrassMat, Self::CherryBlossom];
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::GreenFelt => "Green Felt",
+            Self::RedFelt => "Red Felt",
+            Self::BrownFelt => "Brown Felt",
+            Self::SeagrassMat => "Seagrass Mat",
+            Self::CherryBlossom => "Cherry Blossom",
+        }
+    }
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::GreenFelt => "green-felt",
+            Self::RedFelt => "red-felt",
+            Self::BrownFelt => "brown-felt",
+            Self::SeagrassMat => "seagrass",
+            Self::CherryBlossom => "cherry-blossom",
+        }
+    }
+    pub fn from_word(word: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|bg| bg.word() == word)
+    }
+    pub fn color(self) -> u32 {
+        match self {
+            Self::GreenFelt => 0xFF0C_8035,
+            Self::RedFelt => 0xFF7A_1F24,
+            Self::BrownFelt => 0xFF71_471D,
+            Self::SeagrassMat => 0xFF9A_A86B,
+            Self::CherryBlossom => 0xFFD5_CED5,
+        }
+    }
+}
+
 /// Small deterministic PRNG (xorshift64*): deals must be reproducible from
 /// a seed for tests and for a future "game number" feature, like FreeCell's.
 struct Rng(u64);
@@ -144,14 +345,19 @@ fn pair_faces() -> Vec<TileKind> {
         faces.push(TileKind::Wind(wind));
         faces.push(TileKind::Wind(wind));
     }
-    for dragon in 0..3 {
-        faces.push(TileKind::Dragon(dragon));
-        faces.push(TileKind::Dragon(dragon));
-    }
+    // Dragons: red twice over, green and white once, so that flowers,
+    // seasons and the four animals all fit the 144-tile set (the exact
+    // multiset was not measured; every one of the 46 faces appears).
+    faces.push(TileKind::Dragon(0));
+    faces.push(TileKind::Dragon(0));
+    faces.push(TileKind::Dragon(1));
+    faces.push(TileKind::Dragon(2));
     faces.push(TileKind::Flower(0));
     faces.push(TileKind::Flower(0));
     faces.push(TileKind::Season(0));
     faces.push(TileKind::Season(0));
+    faces.push(TileKind::Animal(0));
+    faces.push(TileKind::Animal(0));
     faces
 }
 
@@ -189,6 +395,13 @@ fn is_free_in(present: &[Option<Pos>], index: usize) -> bool {
 impl Board {
     /// Deal the pyramid layout from `seed`. Always solvable; see the
     /// module docs for how. Same seed, same deal.
+    /// Deal one of the six named layouts; always solvable, falling
+    /// back to the Turtle shape if a shape ever refused.
+    pub fn deal_named(layout: Layout, seed: u64) -> Board {
+        Board::deal_layout(&layout.positions(), seed)
+            .unwrap_or_else(|| Board::deal_layout(&Layout::Turtle.positions(), seed).expect("turtle deals"))
+    }
+
     pub fn deal(seed: u64) -> Board {
         Board::deal_layout(&pyramid_layout(), seed)
             .expect("the pyramid layout always deals")
@@ -223,6 +436,7 @@ impl Board {
         let mut removal_order = Vec::with_capacity(layout.len() / 2);
         let mut next_flower = 0u8;
         let mut next_season = 0u8;
+        let mut next_animal = 0u8;
 
         for face in faces {
             let free: Vec<usize> = (0..layout.len())
@@ -252,6 +466,14 @@ impl Board {
                         TileKind::Season(next_season + 1),
                     );
                     next_season += 2;
+                    pair
+                }
+                TileKind::Animal(_) => {
+                    let pair = (
+                        TileKind::Animal(next_animal),
+                        TileKind::Animal(next_animal + 1),
+                    );
+                    next_animal += 2;
                     pair
                 }
                 other => (other, other),
@@ -342,6 +564,43 @@ impl Board {
         Ok(())
     }
 
+    /// Tiles blocking tile `index`: neighbours on its long sides and
+    /// tiles overlapping it from the layer above.
+    pub fn blocking_count(&self, index: usize) -> usize {
+        let Some(tile) = self.tiles.get(index).copied().flatten() else { return 0 };
+        self.tiles
+            .iter()
+            .enumerate()
+            .filter(|(i, other)| {
+                *i != index
+                    && other.is_some_and(|other| {
+                        (other.pos.z == tile.pos.z
+                            && (tile.pos.y - other.pos.y).abs() < 2
+                            && (other.pos.x - tile.pos.x).abs() == 2)
+                            || (other.pos.z == tile.pos.z + 1 && overlaps(tile.pos, other.pos))
+                    })
+            })
+            .count()
+    }
+
+    /// Base points for removing the pair (a, b) before the combo
+    /// multiplier: 2 plus the tiles blocking each of the pair
+    /// (measured 2026-12-19; the pair itself does not block).
+    pub fn pair_base_points(&self, a: usize, b: usize) -> u32 {
+        let blocking = |index: usize, partner: usize| {
+            let n = self.blocking_count(index);
+            // The partner may sit beside this tile; it is leaving too.
+            let partner_blocks = self.tiles.get(partner).copied().flatten().is_some_and(|other| {
+                let tile = self.tiles[index].unwrap();
+                other.pos.z == tile.pos.z
+                    && (tile.pos.y - other.pos.y).abs() < 2
+                    && (other.pos.x - tile.pos.x).abs() == 2
+            });
+            n - usize::from(partner_blocks)
+        };
+        2 + (blocking(a, b) + blocking(b, a)) as u32
+    }
+
     /// Puts a removed tile back in its slot (the window's undo). False when
     /// the slot is out of range or already holds a tile.
     pub fn put_back(&mut self, index: usize, tile: Tile) -> bool {
@@ -377,6 +636,7 @@ impl Board {
             TileKind::Dragon(n) => (4, *n),
             TileKind::Flower(_) => (5, 0),
             TileKind::Season(_) => (6, 0),
+            TileKind::Animal(_) => (7, 0),
         });
         let mut pairs: Vec<(TileKind, TileKind)> = Vec::with_capacity(kinds.len() / 2);
         for pair in kinds.chunks_exact(2) {
@@ -453,11 +713,13 @@ mod tests {
         for tile in board.tiles().iter().flatten() {
             *counts.entry(tile.kind).or_default() += 1;
         }
-        // 34 kinds × 4 copies + 4 flowers + 4 seasons, each once.
-        assert_eq!(counts.len(), 34 + 4 + 4);
+        // All 46 faces appear: suits/winds four each, dragons trimmed
+        // so flowers, seasons and animals (each once) fit the 144.
+        assert_eq!(counts.len(), 46);
         for (kind, count) in counts {
             let expected = match kind {
-                TileKind::Flower(_) | TileKind::Season(_) => 1,
+                TileKind::Flower(_) | TileKind::Season(_) | TileKind::Animal(_) => 1,
+                TileKind::Dragon(1) | TileKind::Dragon(2) => 2,
                 _ => 4,
             };
             assert_eq!(count, expected, "{kind:?}");
@@ -554,6 +816,37 @@ mod tests {
     }
 
     #[test]
+    fn the_six_named_layouts_have_144_tiles_and_deal_solvable() {
+        let names: Vec<_> = Layout::ALL.iter().map(|layout| layout.name()).collect();
+        assert_eq!(names, ["Turtle", "Cat", "Crab", "Dragon", "Fortress", "Spider"]);
+        let measured = [
+            [87, 36, 16, 4, 1].as_slice(),
+            [87, 40, 14, 3].as_slice(),
+            [77, 50, 15, 2].as_slice(),
+            [62, 49, 19, 14].as_slice(),
+            [48, 48, 40, 8].as_slice(),
+            [65, 53, 25, 1].as_slice(),
+        ];
+        for (layout, counts) in Layout::ALL.into_iter().zip(measured) {
+            assert_eq!(layout.layer_counts(), counts, "{} layer counts", layout.name());
+            let positions = layout.positions();
+            assert_eq!(positions.len(), 144, "{}", layout.name());
+            let layers = positions.iter().map(|pos| pos.z).max().unwrap() + 1;
+            assert_eq!(layers as usize, layout.layers(), "{}", layout.name());
+            let mut board = Board::deal_named(layout, 42);
+            assert_eq!(board.remaining(), 144);
+            for &(a, b) in &board.solution().to_vec() {
+                board.remove_pair(a, b).unwrap_or_else(|e| panic!("{}: {e:?}", layout.name()));
+            }
+            assert!(board.is_cleared(), "{}", layout.name());
+        }
+        assert!(TileKind::Animal(0).matches(TileKind::Animal(3)), "animals match each other");
+        assert_eq!(TileSet::ALL.len(), 3);
+        assert_eq!(Background::ALL.len(), 5);
+        assert_eq!(Background::GreenFelt.color(), 0xFF0C_8035);
+    }
+
+    #[test]
     fn flowers_and_seasons_match_across_faces() {
         assert!(TileKind::Flower(0).matches(TileKind::Flower(3)));
         assert!(TileKind::Season(1).matches(TileKind::Season(2)));
@@ -627,7 +920,7 @@ mod tests {
 // ---------------------------------------------------------------------------
 
 pub mod window {
-    use super::{Board, Tile, TileKind};
+    use super::{Background, Board, Layout, Tile, TileKind, TileSet};
     use crate::fb::{Framebuffer, Icon, Rect};
     use crate::kit::{self, Button, Effect, Form, Key, Mods, Press};
     use crate::paint::{Mark, Menu, MenuEntry};
@@ -638,23 +931,30 @@ pub mod window {
     pub const TITLE: &str = "Mahjong Titans";
     pub const MENUS: [&str; 2] = ["&Game", "&Help"];
 
-    const TILE_W: i32 = 42;
-    const TILE_H: i32 = 54;
+    /// The measured tile size, 45x60.
+    pub const TILE_W: i32 = 45;
+    pub const TILE_H: i32 = 60;
     /// Each layer sits this far up and left of the one under it, so the
     /// edges of the tiles below show.
     const LAYER: i32 = 3;
-    const BOARD: Rect = Rect::new(window::FRAME, window::CLIENT_Y_WITH_MENU, 444, 448);
+    const BOARD: Rect = Rect::new(window::FRAME, window::CLIENT_Y_WITH_MENU, 712, 508);
     const STATUS_H: i32 = 18;
     pub const SIZE: (i32, i32) = (BOARD.w + 2 * window::FRAME, BOARD.bottom() + STATUS_H + window::FRAME);
-    const TABLE: u32 = 0xFF14_5C46;
+    const TABLE: u32 = 0xFF0C_8035;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Command {
         NewGame,
+        ChooseLayout,
+        Layout(Layout),
         Undo,
         Hint,
         Shuffle,
         Statistics,
+        Options,
+        ChangeAppearance,
+        TileSet(TileSet),
+        Background(Background),
         Sound,
         Exit,
         HelpTopics,
@@ -668,7 +968,24 @@ pub mod window {
                 Self::Undo => "&Undo\tCtrl+Z",
                 Self::Hint => "&Hint\tH",
                 Self::Shuffle => "S&huffle\tS",
-                Self::Statistics => "S&tatistics...",
+                Self::ChooseLayout => "&Choose Layout...",
+                Self::Layout(Layout::Turtle) => "Layout: &Turtle",
+                Self::Layout(Layout::Cat) => "Layout: &Cat",
+                Self::Layout(Layout::Crab) => "Layout: &Crab",
+                Self::Layout(Layout::Dragon) => "Layout: &Dragon",
+                Self::Layout(Layout::Fortress) => "Layout: &Fortress",
+                Self::Layout(Layout::Spider) => "Layout: &Spider",
+                Self::Statistics => "S&tatistics\tF4",
+                Self::Options => "&Options\tF5",
+                Self::ChangeAppearance => "Change &Appearance\tF7",
+                Self::TileSet(TileSet::PrimaryColor) => "Tiles: &Primary Color",
+                Self::TileSet(TileSet::Pastel) => "Tiles: Pa&stel",
+                Self::TileSet(TileSet::LargePrint) => "Tiles: &Large Print",
+                Self::Background(Background::GreenFelt) => "Background: &Green Felt",
+                Self::Background(Background::RedFelt) => "Background: &Red Felt",
+                Self::Background(Background::BrownFelt) => "Background: &Brown Felt",
+                Self::Background(Background::SeagrassMat) => "Background: Seagrass &Mat",
+                Self::Background(Background::CherryBlossom) => "Background: Cherry &Blossom",
                 Self::Sound => "S&ound",
                 Self::Exit => "E&xit",
                 Self::HelpTopics => "&Help Topics\tF1",
@@ -679,12 +996,29 @@ pub mod window {
 
     const GAME_MENU: &[Option<Command>] = &[
         Some(Command::NewGame),
+        Some(Command::ChooseLayout),
+        Some(Command::Layout(Layout::Turtle)),
+        Some(Command::Layout(Layout::Cat)),
+        Some(Command::Layout(Layout::Crab)),
+        Some(Command::Layout(Layout::Dragon)),
+        Some(Command::Layout(Layout::Fortress)),
+        Some(Command::Layout(Layout::Spider)),
         None,
         Some(Command::Undo),
         Some(Command::Hint),
         Some(Command::Shuffle),
         None,
         Some(Command::Statistics),
+        Some(Command::Options),
+        Some(Command::ChangeAppearance),
+        Some(Command::TileSet(TileSet::PrimaryColor)),
+        Some(Command::TileSet(TileSet::Pastel)),
+        Some(Command::TileSet(TileSet::LargePrint)),
+        Some(Command::Background(Background::GreenFelt)),
+        Some(Command::Background(Background::RedFelt)),
+        Some(Command::Background(Background::BrownFelt)),
+        Some(Command::Background(Background::SeagrassMat)),
+        Some(Command::Background(Background::CherryBlossom)),
         Some(Command::Sound),
         None,
         Some(Command::Exit),
@@ -794,6 +1128,8 @@ pub mod window {
         pub best_seconds: Option<u32>,
         pub current_streak: i32,
         pub best_streak: u32,
+        /// (played, won) per layout, in `Layout::ALL` order.
+        pub per_layout: [(u32, u32); 6],
     }
 
     impl Statistics {
@@ -805,6 +1141,16 @@ pub mod window {
             }
             self.current_streak = if self.current_streak > 0 { self.current_streak.saturating_add(1) } else { 1 };
             self.best_streak = self.best_streak.max(self.current_streak as u32);
+        }
+        pub fn record_win_layout(&mut self, layout: Layout, seconds: u32) {
+            self.record_win(seconds);
+            let slot = &mut self.per_layout[layout.index()];
+            slot.0 = slot.0.saturating_add(1);
+            slot.1 = slot.1.saturating_add(1);
+        }
+        pub fn record_loss_layout(&mut self, layout: Layout) {
+            self.record_loss();
+            self.per_layout[layout.index()].0 = self.per_layout[layout.index()].0.saturating_add(1);
         }
         pub fn record_loss(&mut self) {
             self.played = self.played.saturating_add(1);
@@ -822,6 +1168,10 @@ pub mod window {
             }
             out.push_str(&format!("current_streak = {}\r\n", self.current_streak));
             out.push_str(&format!("best_streak = {}\r\n", self.best_streak));
+            for (layout, (played, won)) in Layout::ALL.into_iter().zip(self.per_layout) {
+                out.push_str(&format!("{}_played = {played}\r\n", layout.word()));
+                out.push_str(&format!("{}_won = {won}\r\n", layout.word()));
+            }
             out
         }
         pub fn parse(text: &str) -> Self {
@@ -835,7 +1185,17 @@ pub mod window {
                     "best_seconds" => stats.best_seconds = value.parse().ok().or(stats.best_seconds),
                     "current_streak" => stats.current_streak = value.parse().unwrap_or(stats.current_streak),
                     "best_streak" => stats.best_streak = value.parse().unwrap_or(stats.best_streak),
-                    _ => {}
+                    _ => {
+                        for layout in Layout::ALL {
+                            if key == format!("{}_played", layout.word()) {
+                                stats.per_layout[layout.index()].0 =
+                                    value.parse().unwrap_or(stats.per_layout[layout.index()].0);
+                            } else if key == format!("{}_won", layout.word()) {
+                                stats.per_layout[layout.index()].1 =
+                                    value.parse().unwrap_or(stats.per_layout[layout.index()].1);
+                            }
+                        }
+                    }
                 }
             }
             stats.won = stats.won.min(stats.played);
@@ -910,6 +1270,8 @@ pub mod window {
         Help,
         About,
         Statistics,
+        Options,
+        Appearance,
         Won,
     }
 
@@ -1023,6 +1385,9 @@ pub mod window {
             match (key, mods.ctrl, mods.shift) {
                 (Key::Other(0x70), false, false) => Some(MenuAction::Run(Command::HelpTopics)),
                 (Key::Other(0x71), false, false) => Some(MenuAction::Run(Command::NewGame)),
+                (Key::Other(0x73), false, false) => Some(MenuAction::Run(Command::Statistics)),
+                (Key::Other(0x74), false, false) => Some(MenuAction::Run(Command::Options)),
+                (Key::Other(0x76), false, false) => Some(MenuAction::Run(Command::ChangeAppearance)),
                 _ => None,
             }
         }
@@ -1033,12 +1398,21 @@ pub mod window {
         pub board: Board,
         pub stats: Statistics,
         pub sound: bool,
+        pub layout: Layout,
+        pub tile_set: TileSet,
+        pub background: Background,
+        /// The Choose Layout screen is showing (it opens the program).
+        pub choosing_layout: bool,
         menus: MenuBar,
         active: bool,
         pressed: Option<Part>,
         selected: Option<usize>,
         hint: Option<(usize, usize)>,
-        undo: Vec<(usize, Tile, usize, Tile)>,
+        undo: Vec<(usize, Tile, usize, Tile, u32, Option<TileKind>, u32)>,
+        /// Match score (base 2 + blocking tiles, combo multiplier).
+        pub score: u32,
+        last_match: Option<TileKind>,
+        special_streak: u32,
         seconds: u32,
         started: bool,
         recorded: bool,
@@ -1048,11 +1422,17 @@ pub mod window {
         icon: Icon,
     }
 
+    /// One layout choice on the Choose Layout screen (3 by 2).
+    fn layout_button(index: usize) -> Rect {
+        let (col, row) = (index as i32 % 3, index as i32 / 3);
+        Rect::new(BOARD.x + 36 + col * 220, BOARD.y + 56 + row * 220, 200, 200)
+    }
+
     /// Where a tile's face sits in the window.
     fn tile_rect(tile: Tile) -> Rect {
         Rect::new(
-            BOARD.x + 12 + tile.pos.x * (TILE_W / 2) - tile.pos.z * LAYER,
-            BOARD.y + 10 + tile.pos.y * (TILE_H / 2) - tile.pos.z * LAYER,
+            BOARD.x + 12 + tile.pos.x * 20 - tile.pos.z * LAYER,
+            BOARD.y + 10 + tile.pos.y * 28 - tile.pos.z * LAYER,
             TILE_W,
             TILE_H,
         )
@@ -1062,15 +1442,22 @@ pub mod window {
         pub fn new(era: Era, seed: u64, stats: Statistics, sound: bool) -> Self {
             Self {
                 era,
-                board: Board::deal(seed),
+                board: Board::deal_named(Layout::Turtle, seed),
                 stats,
                 sound,
+                layout: Layout::Turtle,
+                tile_set: TileSet::PrimaryColor,
+                background: Background::GreenFelt,
+                choosing_layout: true,
                 menus: MenuBar::default(),
                 active: true,
                 pressed: None,
                 selected: None,
                 hint: None,
                 undo: Vec::new(),
+                score: 0,
+                last_match: None,
+                special_streak: 0,
                 seconds: 0,
                 started: false,
                 recorded: false,
@@ -1097,16 +1484,25 @@ pub mod window {
         }
 
         pub fn settings_merged_into(&self, existing: &str) -> String {
-            const OURS: [&str; 6] = ["played", "won", "best_seconds", "current_streak", "best_streak", "sound"];
+            const OURS: [&str; 9] = [
+                "played", "won", "best_seconds", "current_streak", "best_streak", "sound", "layout",
+                "tile_set", "background",
+            ];
             let mut out = String::new();
             for line in existing.lines() {
                 let key = line.split('=').next().map(str::trim).unwrap_or("");
-                if !line.starts_with('#') && !OURS.contains(&key) && !line.trim().is_empty() {
+                let per_layout = Layout::ALL.iter().any(|layout| {
+                    key == format!("{}_played", layout.word()) || key == format!("{}_won", layout.word())
+                });
+                if !line.starts_with('#') && !OURS.contains(&key) && !per_layout && !line.trim().is_empty() {
                     out.push_str(line);
                     out.push_str("\r\n");
                 }
             }
             out.push_str(&self.stats.to_text());
+            out.push_str(&format!("layout = {}\r\n", self.layout.word()));
+            out.push_str(&format!("tile_set = {}\r\n", self.tile_set.word()));
+            out.push_str(&format!("background = {}\r\n", self.background.word()));
             out.push_str(if self.sound { "sound = on\r\n" } else { "sound = off\r\n" });
             out
         }
@@ -1118,6 +1514,24 @@ pub mod window {
                 match (key.trim(), value.trim()) {
                     ("sound", "off") => self.sound = false,
                     ("sound", "on") => self.sound = true,
+                    ("layout", value) => {
+                        if let Some(layout) = Layout::from_word(value) {
+                            self.layout = layout;
+                            if !self.started {
+                                self.board = Board::deal_named(layout, 1);
+                            }
+                        }
+                    }
+                    ("tile_set", value) => {
+                        if let Some(set) = TileSet::from_word(value) {
+                            self.tile_set = set;
+                        }
+                    }
+                    ("background", value) => {
+                        if let Some(background) = Background::from_word(value) {
+                            self.background = background;
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -1125,17 +1539,31 @@ pub mod window {
 
         pub fn new_game(&mut self, seed: u64) {
             if self.started && !self.board.is_cleared() && !self.recorded {
-                self.stats.record_loss();
+                self.stats.record_loss_layout(self.layout);
                 self.events.push(Event::SettingsChanged);
             }
-            self.board = Board::deal(seed);
+            self.board = Board::deal_named(self.layout, seed);
+            self.choosing_layout = false;
             self.selected = None;
             self.hint = None;
             self.undo.clear();
+            self.score = 0;
+            self.last_match = None;
+            self.special_streak = 0;
             self.seconds = 0;
             self.started = false;
             self.recorded = false;
             self.overlay = None;
+        }
+
+        /// Picks a layout from the Choose Layout screen (or menu) and
+        /// deals it fresh.
+        pub fn choose_layout(&mut self, layout: Layout, seed: u64) {
+            self.layout = layout;
+            self.choosing_layout = false;
+            self.events.push(Event::SettingsChanged);
+            self.new_game(seed);
+            self.choosing_layout = false;
         }
 
         pub fn tick_second(&mut self) -> bool {
@@ -1151,7 +1579,12 @@ pub mod window {
         }
 
         pub fn undo(&mut self) -> bool {
-            let Some((a, ta, b, tb)) = self.undo.pop() else { return false };
+            let Some((a, ta, b, tb, score, last_match, special_streak)) = self.undo.pop() else {
+                return false;
+            };
+            self.score = score;
+            self.last_match = last_match;
+            self.special_streak = special_streak;
             self.board.put_back(a, ta);
             self.board.put_back(b, tb);
             self.selected = None;
@@ -1199,13 +1632,28 @@ pub mod window {
                 return;
             };
             let (ta, tb) = (self.board.tiles()[first].unwrap(), self.board.tiles()[index].unwrap());
+            let base = self.board.pair_base_points(first, index);
             if self.board.remove_pair(first, index).is_ok() {
-                self.undo.push((first, ta, index, tb));
+                self.undo.push((first, ta, index, tb, self.score, self.last_match, self.special_streak));
+                // Combo (measured 2026-12-19): x2 when the previous match
+                // was the same kind; flowers/seasons in a row climb
+                // x4/x8/x16. Exact combo semantics to confirm by playing.
+                let special = matches!(ta.kind, TileKind::Flower(_) | TileKind::Season(_));
+                let multiplier = if special && self.special_streak > 0 {
+                    [4, 8, 16][(self.special_streak.min(3) - 1) as usize]
+                } else if self.last_match.is_some_and(|last| last.matches(ta.kind)) {
+                    2
+                } else {
+                    1
+                };
+                self.score = self.score.saturating_add(base * multiplier);
+                self.special_streak = if special { self.special_streak + 1 } else { 0 };
+                self.last_match = Some(ta.kind);
                 self.selected = None;
                 self.started = true;
                 if self.board.is_cleared() {
                     if !self.recorded {
-                        self.stats.record_win(self.seconds);
+                        self.stats.record_win_layout(self.layout, self.seconds);
                         self.recorded = true;
                         self.events.push(Event::SettingsChanged);
                     }
@@ -1242,7 +1690,13 @@ pub mod window {
                             Command::Hint | Command::Shuffle => self.board.is_cleared(),
                             _ => false,
                         },
-                        mark: (*cmd == Command::Sound && self.sound).then_some(Mark::Check),
+                        mark: match cmd {
+                            Command::Sound if self.sound => Some(Mark::Check),
+                            Command::Layout(layout) if *layout == self.layout => Some(Mark::Bullet),
+                            Command::TileSet(set) if *set == self.tile_set => Some(Mark::Bullet),
+                            Command::Background(bg) if *bg == self.background => Some(Mark::Bullet),
+                            _ => None,
+                        },
                         ..MenuEntry::item(cmd.label(), None)
                     },
                     None => MenuEntry::separator(),
@@ -1285,7 +1739,22 @@ pub mod window {
                         self.cue(Cue::Refused);
                     }
                 }
+                Command::ChooseLayout => self.choosing_layout = true,
+                Command::Layout(layout) => {
+                    let seed = self.shuffles.wrapping_add(0x51ab);
+                    self.choose_layout(layout, seed);
+                }
                 Command::Statistics => self.overlay = Some(Overlay::Statistics),
+                Command::Options => self.overlay = Some(Overlay::Options),
+                Command::ChangeAppearance => self.overlay = Some(Overlay::Appearance),
+                Command::TileSet(set) => {
+                    self.tile_set = set;
+                    self.events.push(Event::SettingsChanged);
+                }
+                Command::Background(background) => {
+                    self.background = background;
+                    self.events.push(Event::SettingsChanged);
+                }
                 Command::Sound => {
                     self.sound = !self.sound;
                     self.events.push(Event::SettingsChanged);
@@ -1298,8 +1767,11 @@ pub mod window {
         }
 
         fn status_message(&self) -> String {
+            if self.choosing_layout {
+                return "Choose a layout to play.".to_string();
+            }
             if self.board.is_cleared() {
-                return "Board cleared!".to_string();
+                return format!("Board cleared! Score: {}", self.score);
             }
             if self.board.is_stuck() {
                 return "No pairs left: Shuffle or Undo.".to_string();
@@ -1310,7 +1782,7 @@ pub mod window {
             if self.selected.is_some() {
                 return "Now click its matching free tile.".to_string();
             }
-            "Click two matching free tiles.".to_string()
+            format!("{}: click two matching free tiles. Score: {}", self.layout.name(), self.score)
         }
 
         fn overlay_lines(&self, overlay: Overlay) -> (String, Vec<String>) {
@@ -1321,7 +1793,7 @@ pub mod window {
                         "Remove pairs of matching tiles until the board is clear.".into(),
                         "A tile is free when nothing covers it and at least one".into(),
                         "long side (left or right) is open. Free tiles are brighter.".into(),
-                        "Any flower matches any flower; any season any season.".into(),
+                        "Flowers, seasons and animals each match among themselves.".into(),
                         "".into(),
                         "Every deal can be cleared. If no pair can move, Shuffle".into(),
                         "rearranges the tiles left and keeps the board clearable.".into(),
@@ -1341,18 +1813,37 @@ pub mod window {
                     let s = &self.stats;
                     let pct = s.win_percentage().map_or("-".to_string(), |p| format!("{p}%"));
                     let best = s.best_seconds.map_or("-".to_string(), |t| format!("{t} seconds"));
-                    (
-                        "Statistics".to_string(),
-                        vec![
-                            format!("Games played: {}", s.played),
-                            format!("Games won: {}", s.won),
-                            format!("Win rate: {pct}"),
-                            format!("Best winning time: {best}"),
-                            format!("Current streak: {}", s.current_streak),
-                            format!("Best winning streak: {}", s.best_streak),
-                        ],
-                    )
+                    let mut lines = vec![
+                        format!("Games played: {}", s.played),
+                        format!("Games won: {}", s.won),
+                        format!("Win rate: {pct}"),
+                        format!("Best winning time: {best}"),
+                        format!("Current streak: {}", s.current_streak),
+                        format!("Best winning streak: {}", s.best_streak),
+                        String::new(),
+                    ];
+                    for (layout, (played, won)) in Layout::ALL.into_iter().zip(s.per_layout) {
+                        lines.push(format!("{}: played {played}, won {won}", layout.name()));
+                    }
+                    ("Statistics".to_string(), lines)
                 }
+                Overlay::Options => (
+                    "Options".to_string(),
+                    vec![
+                        format!("Layout: {} (Game menu)", self.layout.name()),
+                        format!("Sound: {} (Game menu)", if self.sound { "on" } else { "off" }),
+                        "H hint, S shuffle, Ctrl+Z undo, F2 new game.".into(),
+                    ],
+                ),
+                Overlay::Appearance => (
+                    "Change Appearance".to_string(),
+                    vec![
+                        format!("Tile set: {} (Game menu)", self.tile_set.name()),
+                        format!("Background: {} (Game menu)", self.background.name()),
+                        "Primary Color, Pastel and Large Print tiles;".into(),
+                        "five felt and mat backgrounds.".into(),
+                    ],
+                ),
                 Overlay::Won => (
                     "Board cleared!".to_string(),
                     vec![
@@ -1391,7 +1882,14 @@ pub mod window {
             let r = tile_rect(tile);
             // The tile's side, showing at the right and bottom.
             fb.fill(Rect::new(r.x + 3, r.y + 3, r.w, r.h), rgb(0x8a7a5a));
-            let paper = if free { rgb(0xfff6dd) } else { rgb(0xe6dcbc) };
+            let paper = match (self.tile_set, free) {
+                (TileSet::Pastel, true) => rgb(0xfdf0f4),
+                (TileSet::Pastel, false) => rgb(0xe8d8de),
+                (TileSet::LargePrint, true) => rgb(0xffffff),
+                (TileSet::LargePrint, false) => rgb(0xe8e8e8),
+                (_, true) => rgb(0xfff6dd),
+                (_, false) => rgb(0xe6dcbc),
+            };
             fb.fill(r, paper);
             let selected = self.selected == Some(index);
             let hinted = self.hint.is_some_and(|(a, b)| a == index || b == index);
@@ -1406,11 +1904,55 @@ pub mod window {
             if selected || hinted {
                 fb.frame(r.inset(1, 1, 1, 1), edge, edge);
             }
-            paint_face(fb, fonts, r, tile.kind, paper);
+            paint_face(fb, fonts, r, tile.kind, paper, self.tile_set);
+        }
+
+        fn paint_chooser(&self, fb: &mut Framebuffer, fonts: &Fonts) {
+            let title = "Choose Layout";
+            fonts.bold.draw(fb, BOARD.x + 24, BOARD.y + 18, title, rgb(0xffffff));
+            for (index, layout) in Layout::ALL.into_iter().enumerate() {
+                let rect = layout_button(index);
+                let chosen = layout == self.layout;
+                fb.fill(rect, if chosen { rgb(0xfff6dd) } else { rgb(0xe6dcbc) });
+                fb.frame(rect, rgb(0x555555), rgb(0x555555));
+                if chosen {
+                    fb.frame(rect.inset(2, 2, 2, 2), rgb(0x2050c0), rgb(0x2050c0));
+                }
+                // A miniature of the layout's top layer, drawn by code.
+                for pos in layout.positions().iter().filter(|pos| pos.z == layout.layers() as i32 - 1) {
+                    fb.fill(
+                        Rect::new(rect.x + 28 + pos.x * 5, rect.y + 44 + pos.y * 6, 9, 11),
+                        rgb(0x8a7a5a),
+                    );
+                }
+                for pos in layout.positions().iter().filter(|pos| pos.z == 0) {
+                    fb.set(rect.x + 28 + pos.x * 5, rect.y + 44 + pos.y * 6, rgb(0x555555));
+                }
+                let name = layout.name();
+                fonts.bold.draw(
+                    fb,
+                    rect.x + (rect.w - fonts.bold.measure(name)) / 2,
+                    rect.y + 12,
+                    name,
+                    rgb(0x222222),
+                );
+                let detail = format!("144 tiles, {} layers", layout.layers());
+                fonts.regular.draw(
+                    fb,
+                    rect.x + (rect.w - fonts.regular.measure(&detail)) / 2,
+                    rect.bottom() - 22,
+                    &detail,
+                    rgb(0x555555),
+                );
+            }
         }
 
         fn paint_board(&self, fb: &mut Framebuffer, fonts: &Fonts) {
-            fb.fill(BOARD, TABLE);
+            fb.fill(BOARD, self.background.color());
+            if self.choosing_layout {
+                self.paint_chooser(fb, fonts);
+                return;
+            }
             let free = self.board.free_tiles();
             // Bottom layer first, then up; within a layer, top rows first so
             // lower tiles overlap the sides above them as tiles do.
@@ -1443,13 +1985,17 @@ pub mod window {
     }
 
     /// A tile's face, our own drawing: shapes and letters on the ivory.
-    fn paint_face(fb: &mut Framebuffer, fonts: &Fonts, r: Rect, kind: TileKind, paper: u32) {
+    fn paint_face(fb: &mut Framebuffer, fonts: &Fonts, r: Rect, kind: TileKind, paper: u32, set: TileSet) {
         let (cx, cy) = (r.x + r.w / 2, r.y + r.h / 2);
         let blue = rgb(0x1a3a8a);
         let red = rgb(0xc02020);
         let green = rgb(0x1a7a3a);
         let corner = |fb: &mut Framebuffer, text: &str, color: u32| {
-            fonts.regular.draw(fb, r.x + 3, r.y + 2, text, color);
+            if set == TileSet::LargePrint {
+                fonts.bold.draw(fb, r.x + 3, r.y + 2, text, color);
+            } else {
+                fonts.regular.draw(fb, r.x + 3, r.y + 2, text, color);
+            }
         };
         match kind {
             TileKind::Dots(n) => {
@@ -1527,6 +2073,29 @@ pub mod window {
                 }
                 fb.vline(cx - 4, cy - 10, 24, rgb(0x0d4d24));
                 corner(fb, &format!("S{}", n + 1), green);
+            }
+            TileKind::Animal(n) => {
+                // Penguin, rabbit, koala bear, panda: a round head,
+                // ears and a muzzle, in each animal's colours.
+                let (fur, face) = match n.min(3) {
+                    0 => (rgb(0x2a2a3a), rgb(0xffffff)),
+                    1 => (rgb(0xb8b8c0), rgb(0xffffff)),
+                    2 => (rgb(0x8a94a0), rgb(0xd8dee4)),
+                    _ => (rgb(0xffffff), rgb(0xffffff)),
+                };
+                for side in [-1, 1] {
+                    disc(fb, cx + side * 11, cy - 14, 6, fur);
+                    if n == 1 {
+                        fb.fill(Rect::new(cx + side * 11 - 3, cy - 34, 6, 22), fur);
+                    }
+                }
+                disc(fb, cx, cy - 2, 15, fur);
+                disc(fb, cx, cy, 11, face);
+                for side in [-1, 1] {
+                    disc(fb, cx + side * 5, cy - 4, 2, rgb(0x181818));
+                }
+                disc(fb, cx, cy + 3, 3, rgb(0xc06080));
+                corner(fb, ["P", "R", "K", "P"][usize::from(n.min(3))], blue);
             }
         }
     }
@@ -1707,6 +2276,13 @@ pub mod window {
                 return Press::Done;
             }
             match part {
+                Some(Part::Board) if self.choosing_layout => {
+                    if let Some(index) = (0..6).find(|&i| layout_button(i).contains(x, y)) {
+                        let seed = self.shuffles.wrapping_add(0x9e37);
+                        self.choose_layout(Layout::ALL[index], seed);
+                    }
+                    Press::Done
+                }
                 Some(Part::Board) => {
                     if let Some(index) = self.tile_at(x, y) {
                         self.click_tile(index);
@@ -1780,6 +2356,9 @@ pub mod window {
         #[test]
         fn clicking_a_hinted_pair_removes_it_and_undo_puts_it_back() {
             let mut form = MahjongWindow::new(Era::Win2000, 42, Statistics::default(), true);
+            assert!(form.choosing_layout, "the Choose Layout screen opens the program");
+            form.choose_layout(Layout::Turtle, 42);
+            assert!(!form.choosing_layout);
             assert!(form.command(Command::Hint));
             let (a, b) = form.hint.unwrap();
             click(&mut form, a);
@@ -1800,6 +2379,7 @@ pub mod window {
         #[test]
         fn shuffle_and_new_game_and_statistics() {
             let mut form = MahjongWindow::new(Era::Win2000, 7, Statistics::default(), false);
+            form.choose_layout(Layout::Cat, 7);
             let (a, b) = form.board.available_moves()[0];
             form.click_tile(a);
             form.click_tile(b);

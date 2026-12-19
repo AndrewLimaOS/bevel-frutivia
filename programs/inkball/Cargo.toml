@@ -1,0 +1,30 @@
+[package]
+name = "inkball"
+build = "../../tools/build/program_icon.rs"
+description = "InkBall for Bevel Frutivia (Vista look)"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+
+[[test]]
+name = "program_icon"
+path = "../../platform/tests/program_icon.rs"
+
+[build-dependencies]
+bevel-core = { path = "../../core" }
+
+[dev-dependencies]
+bevel-winkit = { path = "../../platform/winkit", features = ["test-scratch"] }
+
+[dependencies]
+bevel-core = { path = "../../core" }
+bevel-winkit = { path = "../../platform/winkit" }
+# Raw Win32 bindings, the same pinned version as the bar's.
+windows-sys = { version = "=0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
+    "Win32_UI_WindowsAndMessaging",
+] }

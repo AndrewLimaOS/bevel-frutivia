@@ -1032,6 +1032,10 @@ pub fn gave_up_place() -> bool {
 /// Runs the bar until it exits; returns the process exit code.
 pub fn run() -> u32 {
     crate::log::started();
+    // Window glass reads through the glass thread, the one thread Windows' magnifier
+    // serves in this process (a second magnifier thread crashed Bevel95 Settings
+    // under Vista, 2026-12-19).
+    bevel_winkit::backdrop::set_reader(crate::glass::window_behind);
     register_messages();
     // Each look's wallpaper and pattern, before the desktop first shows.
     crate::display_window::load();

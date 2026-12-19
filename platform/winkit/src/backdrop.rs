@@ -6,9 +6,12 @@
 //! of 2026-12-19 called broken Aero.
 //!
 //! Reads run on one thread of their own (Windows' magnifier serves
-//! only the first thread that used it in a process; in the bar's
-//! process that is the bar glass's thread, so the bar's own windows
-//! fall back to the opaque frame, logged once). The caller waits a
+//! only the first thread that used it in a process). A process that
+//! already reads the screen on a thread of its own — the bar, whose
+//! glass thread owns the magnifier — hands that reader over with
+//! `set_reader` instead: a second magnifier thread in the bar's
+//! process is what opening Bevel95 Settings under Vista ran into on
+//! Athrio's PC (2026-12-19, the program crashed). The caller waits a
 //! short while; a failed or slow read answers None and the caller
 //! paints the opaque frame — never a black or missing window.
 //! Results are cached by window rectangle for a second, so a window
@@ -28,9 +31,13 @@ use windows_sys::Win32::UI::Magnification::{
     MAGIMAGEHEADER, MW_FILTERMODE_EXCLUDE, MagInitialize, MagSetImageScalingCallback,
     MagSetWindowFilterList, MagSetWindowSource, WC_MAGNIFIER,
 };
+use windows_sys::Win32::Foundation::WAIT_TIMEOUT;
+use windows_sys::Win32::System::Threading::{GetCurrentThreadId, INFINITE};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, LWA_ALPHA, SetLayeredWindowAttributes, WS_CHILD,
-    WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
+    CreateWindowExW, DestroyWindow, DispatchMessageW, LWA_ALPHA, MSG, MWMO_INPUTAVAILABLE,
+    MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, PostThreadMessageW, QS_ALLINPUT,
+    SetLayeredWindowAttributes, WM_NULL, WS_CHILD, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_POPUP,
+    WS_VISIBLE,
 };
 
 use crate::log::log;
@@ -38,6 +45,19 @@ use crate::util::wide;
 
 type Job = Box<dyn FnOnce() + Send>;
 static JOBS: OnceLock<mpsc::Sender<Job>> = OnceLock::new();
+/// The backdrop thread's id once its message queue is made (0 before): a job sent is
+/// followed by a message to it, so its wait ends at once.
+static THREAD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// A reader the process already has (the bar's glass thread): the window to leave out
+/// (as a number) and the rectangle to read. Set once, before any window paints.
+static READER: OnceLock<fn(usize, Rect) -> Option<Framebuffer>> = OnceLock::new();
+
+/// Hands window-glass reads to a reader this process already runs (the bar's glass
+/// thread, which owns Windows' magnifier there), instead of starting a second
+/// magnifier thread of our own. The first call wins.
+pub fn set_reader(reader: fn(usize, Rect) -> Option<Framebuffer>) {
+    let _ = READER.set(reader);
+}
 static FAILED: AtomicBool = AtomicBool::new(false);
 static CACHE: Mutex<Option<(usize, Rect, Instant, Framebuffer)>> = Mutex::new(None);
 
@@ -47,11 +67,7 @@ fn jobs() -> Option<&'static mpsc::Sender<Job>> {
     }
     Some(JOBS.get_or_init(|| {
         let (tx, rx) = mpsc::channel::<Job>();
-        if let Err(e) = crate::worker::spawn("backdrop", move || {
-            while let Ok(job) = rx.recv() {
-                job();
-            }
-        }) {
+        if let Err(e) = crate::worker::spawn("backdrop", move || serve(&rx)) {
             log(&format!("Aero window glass: the backdrop thread could not start ({e}); windows keep the opaque frame"));
             FAILED.store(true, Ordering::SeqCst);
         }
@@ -76,6 +92,12 @@ pub fn behind(hwnd: HWND, r: Rect) -> Option<Framebuffer> {
             return Some(fb.clone());
         }
     }
+    if let Some(reader) = READER.get() {
+        let fb = reader(hwnd as usize, r)?;
+        *CACHE.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some((hwnd as usize, r, Instant::now(), fb.clone()));
+        return Some(fb);
+    }
     let tx = jobs()?;
     let (answer_tx, answer_rx) = mpsc::channel();
     let (h, rect) = (hwnd as usize, r);
@@ -83,6 +105,11 @@ pub fn behind(hwnd: HWND, r: Rect) -> Option<Framebuffer> {
         let _ = answer_tx.send(read_behind(h as HWND, rect));
     }))
     .ok()?;
+    let id = THREAD.load(Ordering::SeqCst);
+    if id != 0 {
+        // SAFETY: a plain message to the backdrop thread, which only wakes it (WM_NULL).
+        unsafe { PostThreadMessageW(id, WM_NULL, 0, 0) };
+    }
     let fb = answer_rx.recv_timeout(Duration::from_millis(250)).ok()??;
     *CACHE.lock().unwrap_or_else(|e| e.into_inner()) =
         Some((hwnd as usize, r, Instant::now(), fb.clone()));
@@ -204,4 +231,37 @@ fn fail<T>(why: &str) -> Option<T> {
         log(&format!("Aero window glass: {why}; Vista/7 windows keep the opaque frame"));
     }
     None
+}
+
+/// The backdrop thread: the jobs asked of it, answering its own windows' messages
+/// between them. Never asleep without answering messages: the magnifier's host is a
+/// top-level window, so a program that broadcasts a message (WM_SETTINGCHANGE) would
+/// wait for this thread to answer it (the bar's glass thread learned this first).
+fn serve(jobs: &mpsc::Receiver<Job>) {
+    // The thread's message queue made now, then its id told: a job sent from here on
+    // wakes it.
+    let mut msg = MSG::default();
+    // SAFETY: a plain look at this thread's own (empty) queue; it makes the queue.
+    unsafe { PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) };
+    // SAFETY: a plain query.
+    THREAD.store(unsafe { GetCurrentThreadId() }, Ordering::SeqCst);
+    loop {
+        // SAFETY: a plain message pump of this thread.
+        while unsafe { PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) } != 0 {
+            unsafe { DispatchMessageW(&msg) };
+        }
+        match jobs.try_recv() {
+            Ok(job) => job(),
+            Err(mpsc::TryRecvError::Disconnected) => return,
+            Err(mpsc::TryRecvError::Empty) => {
+                // SAFETY: no handles, only this thread's queue waited on.
+                let woke = unsafe {
+                    MsgWaitForMultipleObjectsEx(0, null(), INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
+                };
+                if woke == WAIT_TIMEOUT {
+                    continue;
+                }
+            }
+        }
+    }
 }

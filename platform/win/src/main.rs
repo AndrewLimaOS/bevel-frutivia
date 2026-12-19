@@ -128,6 +128,10 @@ fn main() {
     unsafe {
         windows_sys::Win32::System::Diagnostics::Debug::SetErrorMode(windows_sys::Win32::System::Diagnostics::Debug::SEM_FAILCRITICALERRORS)
     };
+    // Window glass reads through the glass thread, the one thread Windows' magnifier
+    // serves in this process: a second magnifier thread is what opening Bevel95
+    // Settings under Vista ran into (2026-12-19, the program crashed).
+    bevel_winkit::backdrop::set_reader(glass::window_behind);
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     // First of all, before anything is logged or read: where this run keeps its data, decided
     // once for the whole run (the fourth safety review of 2026-11-18, B1, B2, C2). A portable

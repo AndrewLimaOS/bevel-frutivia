@@ -261,7 +261,7 @@ pub fn legal(hand: &[Card], trick: &Trick, first: bool, broken: bool) -> Vec<Car
 }
 
 /// The points each seat scores for a hand from the points it took: who took all 26 scores none
-/// and everyone else 26 (shooting the moon; the public rules of the classic game: PROVISIONAL).
+/// and everyone else 26 (shooting the moon; measured 2026-12-19: shooter 0, each other +26, no -26 option).
 pub fn hand_score(taken: [i32; PLAYERS]) -> [i32; PLAYERS] {
     if let Some(shooter) = (0..PLAYERS).find(|&s| taken[s] == 26) {
         std::array::from_fn(|s| if s == shooter { 0 } else { 26 })

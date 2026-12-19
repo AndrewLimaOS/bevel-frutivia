@@ -225,7 +225,15 @@ impl Hosted for GameBox {
                 kit::update::<Game>(|game| {
                     let previous = game.form.field();
                     // Choosing Custom starts a new game. Cancel keeps the previous dimensions.
-                    let field = if action == Act::Ok { field } else { previous };
+                    let field = if action == Act::Ok {
+                        if game.form.advanced {
+                            Field::custom_vista(field.width, field.height, field.mines)
+                        } else {
+                            field
+                        }
+                    } else {
+                        previous
+                    };
                     game.form.play_custom(field);
                 });
                 fit_window();
@@ -260,6 +268,8 @@ fn save(game: &mut Game) {
     game.settings.level = game.form.level;
     game.settings.custom = game.form.custom;
     game.settings.marks = game.form.marks;
+    game.settings.style = game.form.style;
+    game.settings.theme = game.form.theme;
     game.settings.color = game.form.color;
     game.settings.sound = game.form.sound;
     let path = settings_path();
@@ -351,7 +361,13 @@ fn run(command: Command, keyboard: bool) {
         Command::HowToPlay | Command::SearchHelp | Command::UsingHelp => open_help(era, command),
         Command::About => open_box(about(era), keyboard),
         Command::Exit => kit::close::<Game>(),
-        Command::NewGame | Command::Level(_) | Command::Marks | Command::Color | Command::Sound => {}
+        Command::NewGame
+        | Command::Level(_)
+        | Command::Marks
+        | Command::Style(_)
+        | Command::Theme(_)
+        | Command::Color
+        | Command::Sound => {}
     }
 }
 
@@ -411,8 +427,9 @@ fn menu_bar(first: usize) {
         reached_by_keyboard: MinefieldWindow::reached_by_keyboard,
         selection: None,
     };
+    let advanced = kit::with::<Game, _>(|game| game.form.advanced).unwrap_or(false);
     if let Some(choice) = menu::track_bar::<Game>(first, menu)
-        && let Some(command) = form::command_at(choice.era, choice.title, choice.row)
+        && let Some(command) = form::command_at(choice.era, choice.title, choice.row, advanced)
     {
         run(command, choice.keyboard);
     }
@@ -484,7 +501,13 @@ fn main() {
         SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64) ^ u64::from(std::process::id())
     });
     let mut form = MinefieldWindow::new(era, level, custom, settings.marks, seed);
-    form.advanced = matches!(paints.theme.bar_style, bevel_core::theme::BarStyle::Vista | bevel_core::theme::BarStyle::Seven);
+    form.set_advanced(matches!(
+        paints.theme.bar_style,
+        bevel_core::theme::BarStyle::Vista | bevel_core::theme::BarStyle::Seven
+    ));
+    form.style = settings.style;
+    form.theme = settings.theme;
+    form.set_advanced(form.advanced);
     form.color = settings.color;
     form.sound = settings.sound;
     let saved = settings.window;

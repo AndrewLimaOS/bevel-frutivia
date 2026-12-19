@@ -170,6 +170,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "inkball"
+version = "0.2.0"
+dependencies = [
+ "bevel-core",
+ "bevel-winkit",
+ "windows-sys",
+]
+
+[[package]]
 name = "mahjong"
 version = "0.2.0"
 dependencies = [

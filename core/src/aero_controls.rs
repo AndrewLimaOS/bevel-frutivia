@@ -363,7 +363,7 @@ fn close_x(fb: &mut Framebuffer, row: &Row, r: Rect, state: i32) {
     }
     let outside: Vec<(i32, i32, u32)> = (r.y..=r.bottom())
         .flat_map(|y| (r.x - 1..=r.right()).map(move |x| (x, y)))
-        .filter(|&(x, y)| !r.contains(x, y) || y == r.y)
+        .filter(|&(x, y)| (!r.contains(x, y) || y == r.y) && x >= 0 && y >= 0 && x < fb.width && y < fb.height)
         .map(|(x, y)| (x, y, fb.get(x, y)))
         .collect();
     lay(fb, row, state, Rect::new(r.x - 1, r.y, r.w + 2, r.h + 1));
@@ -373,7 +373,7 @@ fn close_x(fb: &mut Framebuffer, row: &Row, r: Rect, state: i32) {
     // The glyph's picture repeats its outer columns: DWM shows its 11 middle ones (the contributor's VM at 96
     // DPI, 2026-12-10: the X's ink from column 20 to 30 of the button).
     let g = Rect::new(r.x + 19, r.y + 3, CLOSE_GLYPH.width, CLOSE_GLYPH.picture().height / CLOSE_GLYPH.states);
-    let edges: Vec<(i32, i32, u32)> = (g.y..g.bottom()).flat_map(|y| [(g.x, y), (g.right() - 1, y)]).map(|(x, y)| (x, y, fb.get(x, y))).collect();
+    let edges: Vec<(i32, i32, u32)> = (g.y..g.bottom()).flat_map(|y| [(g.x, y), (g.right() - 1, y)]).filter(|&(x, y)| x >= 0 && y >= 0 && x < fb.width && y < fb.height).map(|(x, y)| (x, y, fb.get(x, y))).collect();
     lay(fb, &CLOSE_GLYPH, state, g);
     for (x, y, c) in edges {
         fb.set(x, y, c);
@@ -396,7 +396,7 @@ fn basic_frame(fb: &mut Framebuffer, glass: &Glass, title: &str, close: (Rect, b
     for y in 0..h {
         for x in 0..w {
             if !client(w, h).contains(x, y) {
-                fb.set(x, y, glass.glass.get(x.min(glass.glass.width - 1), y.min(glass.glass.height - 1)));
+                fb.set(x, y, glass.glass.get(x.clamp(0, (glass.glass.width - 1).max(0)), y.clamp(0, (glass.glass.height - 1).max(0))));
             }
         }
     }

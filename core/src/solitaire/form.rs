@@ -1,6 +1,7 @@
 //! Solitaire's main form. The same hit testing drives play in the Windows host and in
 //! the reference scenes, including the original grip point when dragging a packet.
 
+use crate::card_games::{Appearance, GameStatistics};
 use crate::fb::{Framebuffer, Icon, Rect};
 use crate::kit::{self, Button, Effect, Form, Key, Mods, Press};
 use crate::paint::Menu;
@@ -49,6 +50,13 @@ pub struct SolitaireWindow {
     pub status: bool,
     pub outline: bool,
     pub menu_status: Option<&'static str>,
+    /// Vista/7 look and Change Appearance choices.
+    pub vista7: bool,
+    pub appearance: Appearance,
+    pub statistics: GameStatistics,
+    /// Hint/statistics text for the status line.
+    pub message: Option<String>,
+    recorded: bool,
     menus: MenuBar,
     size: (i32, i32),
     maximized: bool,
@@ -81,6 +89,11 @@ impl SolitaireWindow {
             status,
             outline,
             menu_status: None,
+            vista7: false,
+            appearance: Appearance::default(),
+            statistics: GameStatistics::default(),
+            message: None,
+            recorded: false,
             menus: MenuBar::default(),
             size: default_size(era),
             maximized: false,
@@ -147,6 +160,11 @@ impl SolitaireWindow {
     }
 
     pub fn new_deal(&mut self, seed: u64, rules: Rules) {
+        if self.game.started() && !self.recorded {
+            self.statistics.record(false, Some(self.game.score()), 0);
+        }
+        self.recorded = false;
+        self.message = None;
         self.game.deal(seed, rules);
         self.exposures = Exposures::default();
         self.stock_edge = true;
@@ -192,7 +210,13 @@ impl SolitaireWindow {
     }
 
     pub fn menu(&self, index: usize) -> Menu {
-        self.menus.menu(self.era, index, self.game.can_undo() && !self.victory_done)
+        self.menus.menu(
+            self.era,
+            index,
+            self.game.can_undo() && !self.victory_done,
+            self.vista7,
+            self.appearance,
+        )
     }
 
     pub fn title_rect(&self, index: usize) -> Option<Rect> {
@@ -212,7 +236,43 @@ impl SolitaireWindow {
         self.menus.reached_by_keyboard(keyboard);
     }
 
+    /// Hint (H): describe the first legal move in the status line.
+    pub fn show_hint(&mut self) {
+        self.message = Some(match self.game.hint() {
+            Some((source, pile)) => {
+                let from = match source {
+                    super::game::Source::Waste => "the waste".to_string(),
+                    super::game::Source::Foundation(i) => format!("foundation {}", i + 1),
+                    super::game::Source::Tableau { column, .. } => format!("column {}", column + 1),
+                };
+                let to = match pile {
+                    super::game::Pile::Foundation(i) => format!("foundation {}", i + 1),
+                    super::game::Pile::Tableau(c) => format!("column {}", c + 1),
+                };
+                format!("Hint: move from {from} to {to}.")
+            }
+            None => "Hint: draw from the stock.".to_string(),
+        });
+    }
+
+    /// Statistics (F4) as status-line text.
+    pub fn show_statistics(&mut self) {
+        let s = &self.statistics;
+        self.message = Some(format!(
+            "Played {}, won {} ({}), streak {}, best streak {}",
+            s.played,
+            s.won,
+            s.win_percentage().map_or("-".to_string(), |p| format!("{p}%")),
+            s.current_streak,
+            s.longest_win_streak
+        ));
+    }
+
     pub fn start_win(&mut self) {
+        if !self.recorded {
+            self.statistics.record(true, Some(self.game.score()), 0);
+            self.recorded = true;
+        }
         let board = self.board();
         let origins = std::array::from_fn(|i| {
             let r = board.foundation_origin(i);
@@ -311,6 +371,8 @@ impl Form for SolitaireWindow {
                 } else {
                     "Click or press Esc to stop..."
                 })
+            } else if self.message.is_some() {
+                self.message.as_deref()
             } else {
                 self.menu_status
             },
@@ -341,6 +403,7 @@ impl Form for SolitaireWindow {
             &View {
                 era: self.era,
                 aero_felt: matches!(theme.bar_style, crate::theme::BarStyle::Vista | crate::theme::BarStyle::Seven),
+                felt: self.vista7.then(|| self.appearance.background.color()),
                 back: self.back,
                 ticks: self.displayed_back_ticks,
                 drag: self.drag,

@@ -7,7 +7,7 @@
 //! Nothing here touches a system file.
 #![windows_subsystem = "windows"]
 
-use bevel_core::games_explorer::{GamesExplorerWindow, GamesLook, Part, default_rows, detect_paths, game_slug, sibling_exe};
+use bevel_core::games_explorer::{GamesExplorerWindow, GamesLook, Part, default_rows_for, detect_paths, game_slug, sibling_exe};
 use bevel_core::theme::BarStyle;
 use bevel_winkit::kit::{self, Hosted, Kind};
 use bevel_winkit::log::log;
@@ -68,7 +68,7 @@ fn games_look(_era: bevel_core::theme::Era) -> GamesLook {
 /// the catalog's known classic install) is really there.
 fn rows() -> Vec<bevel_core::games_explorer::GameRow> {
     let beside = std::env::current_exe().ok().and_then(|exe| exe.parent().map(std::path::Path::to_path_buf));
-    default_rows(|game| {
+    default_rows_for(games_look(bevel_core::theme::Era::Win2000), |game| {
         beside.as_ref().is_some_and(|dir| {
             sibling_exe(game.id).is_some_and(|exe| dir.join(exe).is_file())
                 || detect_paths(game).iter().any(|path| std::path::Path::new(path).is_file())
