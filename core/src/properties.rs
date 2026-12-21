@@ -271,6 +271,9 @@ pub enum Page {
     Programs,
     /// Bevel95 Settings' fifth page: the folder windows' own options (tabs, brief 110).
     Folders,
+    /// Bevel95 Settings' ISOs page (Athrio, 2026-12-21): each era's pack state and the
+    /// button that brings (or replaces) its ISO at any time.
+    Isos,
 }
 
 /// Which of the two windows: Windows' own Taskbar Properties, or Bevel95 Settings.
@@ -285,7 +288,7 @@ impl Sheet {
     pub fn pages(self) -> &'static [Page] {
         match self {
             Sheet::Taskbar => &[Page::TaskbarOptions, Page::StartMenuPrograms],
-            Sheet::Bevel95 => &[Page::Bevel95, Page::Theme, Page::OwnTaskbar, Page::Desktop, Page::Programs, Page::Folders],
+            Sheet::Bevel95 => &[Page::Bevel95, Page::Theme, Page::OwnTaskbar, Page::Desktop, Page::Programs, Page::Folders, Page::Isos],
         }
     }
 
@@ -404,6 +407,9 @@ pub enum Part {
     /// Taskbar Properties under the XP style: XP's Customize... beside Hide inactive icons, opening
     /// XP's Customize Notifications (`core::xp_notify`).
     Customize,
+    /// Bevel95 Settings, ISOs page: add or replace the ISO of era `i`
+    /// (`iso_request::ERAS[i]`), opening the ISO request on that era.
+    AddIso(usize),
     Ok,
     Cancel,
     Apply,
@@ -422,6 +428,7 @@ impl Part {
                 | Part::DesktopIcons
                 | Part::NotifyIcons
                 | Part::Customize
+                | Part::AddIso(_)
                 | Part::Ok
                 | Part::Cancel
                 | Part::Apply
@@ -468,6 +475,7 @@ pub fn page_title(era: Era, page: Page) -> &'static str {
         (Page::Desktop, _) => "Desktop",
         (Page::Programs, _) => "Programs",
         (Page::Folders, _) => "Folders",
+        (Page::Isos, _) => "ISOs",
     }
 }
 
@@ -616,6 +624,7 @@ fn button_label(era: Era, part: Part) -> &'static str {
         (Part::NotifyIcons, _) => "&Customize...",
         // XP's "Customize..." (its C is Show clock's here, on 2000's page under XP).
         (Part::Customize, _) => "Customi&ze...",
+        (Part::AddIso(_), _) => "&Add ISO...",
         (Part::Ok, _) => "OK",
         (Part::Cancel, _) => "Cancel",
         (Part::Apply, _) => "&Apply",
@@ -693,6 +702,9 @@ pub struct Properties {
     pub show_keys: bool,
     /// The Documents menu is empty, so Clear has nothing to do (grayed out).
     pub documents_empty: bool,
+    /// Bevel95 Settings' ISOs page: which eras already have their pack built
+    /// (`iso_request::ERAS` order), as the host read it when the window opened.
+    pub iso_ready: [bool; 7],
     /// Windows 2000's Start Menu Settings list: the selected row and the first row shown.
     pub list_sel: usize,
     pub list_top: usize,
@@ -733,6 +745,7 @@ impl Properties {
             pressed: None,
             show_keys: era.always_shows_keys(),
             documents_empty: false,
+            iso_ready: [false; 7],
             list_sel: 0,
             list_top: 0,
             programs: ProgramList::default(),
@@ -741,6 +754,14 @@ impl Properties {
             quarters: !crate::bar_menu::faithful(values.bar_style, values.scale),
             quarters_followed: !crate::bar_menu::faithful(values.bar_style, values.scale),
             quarter_before: None,
+        }
+    }
+
+    /// The host's reading of which era packs stand (`iso_request::ERAS` order), for
+    /// the ISOs page.
+    pub fn set_iso_ready(&mut self, ready: &[crate::era_assets::PackEra]) {
+        for (i, era) in crate::iso_request::ERAS.iter().enumerate() {
+            self.iso_ready[i] = ready.contains(era);
         }
     }
 
@@ -1436,6 +1457,7 @@ fn controls(era: Era, xp: bool, page: Page) -> Vec<Part> {
             .collect(),
         Page::Programs => Shown::ALL.iter().map(|&s| Part::Shown(s)).chain([Part::Programs]).collect(),
         Page::Folders => vec![Part::TabsList, Part::TabsCloseList],
+        Page::Isos => (0..crate::iso_request::ERAS.len()).map(Part::AddIso).collect(),
     }
 }
 
@@ -1764,6 +1786,21 @@ const TABS_CLOSE_FIELD: Rect = Rect::new(124, 111, 184, 21);
 const TABS_TEXT: [&str; 3] =
     ["Bevel95's own (the old Windows had none). The row", "shows only when a window has two tabs or more.", "None takes Open in New Tab and the keys away."];
 
+/// Bevel95 Settings' ISOs page (Athrio, 2026-12-21): one group, three lines saying what
+/// the ISOs are for, then one row per era (`iso_request::ERAS`): its name, whether its
+/// pack stands, and its Add/Replace button at the group's right edge.
+const ISOS_GROUP: Rect = Rect::new(24, 68, 296, 283);
+const ISOS_TEXT: [&str; 3] = [
+    "Each era is faithful with the artwork from your",
+    "own Windows ISO, read only, built on this PC.",
+    "Without one, that era runs in a reduced mode.",
+];
+const ISO_ROW_Y: i32 = 126;
+const ISO_ROW_H: i32 = 32;
+fn iso_button(i: usize) -> Rect {
+    Rect::new(ISOS_GROUP.right() - 12 - 104, ISO_ROW_Y + i as i32 * ISO_ROW_H, 104, 23)
+}
+
 /// Bevel95 Settings' Programs page (ours): one group down to where the General page ends, the
 /// three option rows as the General page has its looks, and under them the list of programs,
 /// 12 in from the group's edges: a sunken frame around a tree of 12 rows (`tree`: Windows' own
@@ -1956,6 +1993,11 @@ pub fn layout(p: &Properties, fonts: &Fonts) -> PropertiesLayout {
             }
             parts.push((Part::TabsList, TABS_FIELD));
             parts.push((Part::TabsCloseList, TABS_CLOSE_FIELD));
+        }
+        Page::Isos => {
+            for i in 0..crate::iso_request::ERAS.len() {
+                parts.push((Part::AddIso(i), iso_button(i)));
+            }
         }
     }
     for (part, x) in BUTTONS {
@@ -2300,7 +2342,10 @@ pub fn paint(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, p: &Properties,
     let button = |fb: &mut Framebuffer, part: Part| {
         if let Some(r) = l.rect(part) {
             let focused = p.focus == part && keys;
-            let label = button_label(era, part);
+            let label = match part {
+                Part::AddIso(i) if p.iso_ready.get(i).copied().unwrap_or(false) => "&Replace ISO...",
+                _ => button_label(era, part),
+            };
             dialog::push_button(fb, theme, font, r, label, framed == part, held(part), focused, p.enabled(part), keys);
         }
     };
@@ -2468,6 +2513,17 @@ pub fn paint(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, p: &Properties,
                 paint_list_field(fb, theme, font, p, list, field, enabled, keys);
             }
             lines(fb, 36, TABS_CLOSE_FIELD.bottom() + 9, &TABS_TEXT);
+        }
+        Page::Isos => {
+            group_box(fb, c, font, ISOS_GROUP, crate::iso_request::ADD_ISOS_LABEL, false);
+            lines(fb, 36, 84, &ISOS_TEXT);
+            for (i, era) in crate::iso_request::ERAS.iter().enumerate() {
+                let y = ISO_ROW_Y + i as i32 * ISO_ROW_H;
+                font.draw(fb, 36, y, crate::iso_request::era_title(*era), c.text);
+                let state = if p.iso_ready[i] { "pack ready — faithful" } else { "no pack yet — reduced" };
+                font.draw(fb, 36, y + 13, state, c.text);
+                button(fb, Part::AddIso(i));
+            }
         }
     }
     for (part, _) in BUTTONS {
@@ -3169,11 +3225,37 @@ mod tests {
 
     /// Brief 110: the Folders page's two lists: where the tabs go (None by default), where their
     /// X goes (greyed while there are none); a choice enables Apply.
+    /// Athrio, 2026-12-21: Settings' ISOs page stands at any time, one Add/Replace
+    /// button per era with its pack state, all reachable by Tab and click.
+    #[test]
+    fn the_isos_page_stands_at_any_time() {
+        let mut p = Properties::new(Sheet::Bevel95, Era::Win98, values());
+        p.set_iso_ready(&[crate::era_assets::PackEra::Xp, crate::era_assets::PackEra::Seven]);
+        assert_eq!(p.iso_ready, [false, false, false, false, true, false, true]);
+        let page = Sheet::Bevel95.pages().iter().position(|&pg| pg == Page::Isos).unwrap();
+        p.show_page(page);
+        assert_eq!(p.current_page(), Page::Isos);
+        assert_eq!(page_title(Era::Win98, Page::Isos), "ISOs");
+        for i in 0..7 {
+            assert!(p.enabled(Part::AddIso(i)), "era {i}");
+            assert!(p.tab_stops().contains(&Part::AddIso(i)), "era {i} by Tab");
+        }
+        let fonts = Fonts { regular: &one_glyph_font(), bold: &one_glyph_font() };
+        let l = crate::properties::layout(&p, &fonts);
+        for i in 0..7 {
+            let r = l.rect(Part::AddIso(i)).expect("button laid out");
+            assert_eq!(l.hit(r.x + 2, r.y + 2), Some(Part::AddIso(i)));
+        }
+        // Choosing one changes no setting: it only opens the ISO request (the host's job).
+        assert!(!p.choose(Part::AddIso(6)));
+        assert!(!p.changed);
+    }
+
     #[test]
     fn the_folders_page_sets_the_tabs() {
         use crate::folder::tabs::{CloseAt, Place};
         let mut p = Properties::new(Sheet::Bevel95, Era::Win98, values());
-        assert_eq!(*Sheet::Bevel95.pages().last().unwrap(), Page::Folders);
+        assert_eq!(*Sheet::Bevel95.pages().last().unwrap(), Page::Isos);
         assert_eq!(page_title(Era::Win98, Page::Folders), "Folders");
         assert_eq!(p.list_text(Part::TabsList), "None");
         assert!(!p.enabled(Part::TabsCloseList));
@@ -3309,7 +3391,7 @@ mod tests {
         assert_eq!(p.access_key('c'), Some(Part::NotifyIcons));
         let font = crate::text::ms_sans_serif();
         let fonts = Fonts { regular: font, bold: font };
-        let l = layout(&p, &fonts);
+        let l = crate::properties::layout(&p, &fonts);
         let (button, check) = (l.rect(Part::NotifyIcons).unwrap(), l.rect(Part::Check(Check::BatteryPercent)).unwrap());
         assert!(check.right() < button.x && BATTERY_GROUP.contains(button.x, button.y) && button.right() <= BATTERY_GROUP.right() - 12);
         // Quick Launch (PROVISIONAL words): shows what holds, Bevel95 Settings puts it into effect.
@@ -3787,7 +3869,7 @@ mod tests {
     #[test]
     fn each_window_has_its_own_pages_and_settings() {
         assert_eq!(Sheet::Taskbar.pages(), [Page::TaskbarOptions, Page::StartMenuPrograms]);
-        assert_eq!(Sheet::Bevel95.pages(), [Page::Bevel95, Page::Theme, Page::OwnTaskbar, Page::Desktop, Page::Programs, Page::Folders]);
+        assert_eq!(Sheet::Bevel95.pages(), [Page::Bevel95, Page::Theme, Page::OwnTaskbar, Page::Desktop, Page::Programs, Page::Folders, Page::Isos]);
         assert_eq!(title(Sheet::Bevel95, Era::Win2000), "Bevel95 Settings");
         assert_eq!(page_title(Era::Win95, Page::Bevel95), "General");
         assert_eq!(page_title(Era::Win2000, Page::Desktop), "Desktop");
@@ -3925,7 +4007,7 @@ mod tests {
                 let mut p = Properties::new(Sheet::Bevel95, v.era, v);
                 p.show_page(THEME);
                 assert_eq!(p.current_page(), Page::Theme);
-                let l = layout(&p, &fonts);
+                let l = crate::properties::layout(&p, &fonts);
                 let g = theme_form(&p);
                 for &(part, r) in &l.parts {
                     if !matches!(part, Part::Tab(_) | Part::TitleHelp | Part::TitleClose | Part::Ok | Part::Cancel | Part::Apply) {
@@ -3966,7 +4048,7 @@ mod tests {
                 }
             }
             let p = Properties::new(Sheet::Bevel95, Era::Win98, values());
-            let l = layout(&p, &fonts);
+            let l = crate::properties::layout(&p, &fonts);
             assert_eq!(p.current_page(), Page::Bevel95);
             assert!(l.rect(Part::Check(Check::StartWithWindows)).is_some() && l.rect(Part::UsePcTime).is_some());
             assert!(l.rect(Part::SizeList).is_none() && l.rect(Part::LookList).is_none(), "the look is on the Theme page");
@@ -4257,7 +4339,7 @@ mod tests {
             for name in ["Windows XP", "Windows 7", "Windows Vista", "Windows 3.1"] {
                 assert!(offered.iter().any(|o| o == name), "{era:?}: {name}");
             }
-            let l = layout(&p, &fonts);
+            let l = crate::properties::layout(&p, &fonts);
             assert_eq!(l.rect(Part::LookList), Some(theme_form(&p).look_field));
             assert_eq!(l.rect(Part::SizeList), Some(theme_form(&p).size_field));
         }
@@ -4690,7 +4772,7 @@ mod tests {
         taskbar.key(Key::Tab, ctrl);
         assert_eq!(taskbar.props.page, 0, "and round again");
         let mut settings = PropertiesWindow::new(Properties::new(Sheet::Bevel95, Era::Win95, values()), &fonts);
-        assert_eq!((settings.layout.title, settings.layout.tabs.len()), ("Bevel95 Settings", 6));
+        assert_eq!((settings.layout.title, settings.layout.tabs.len()), ("Bevel95 Settings", 7));
         settings.key(Key::Tab, ctrl);
         assert_eq!((settings.props.current_page(), settings.props.focus), (Page::Theme, Part::LookList));
         settings.key(Key::Tab, ctrl);

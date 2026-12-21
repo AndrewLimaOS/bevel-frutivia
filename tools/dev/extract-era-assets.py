@@ -699,7 +699,30 @@ WIN98 = {
     "logon/welcome": ("WIN98/WIN98_54.CAB!logon.wav", "logon/welcome.wav"),
     "logon/icon": ("pe:WIN98/WIN98_25.CAB!password.cpl#icon-id:1000", "logon/icon.ico"),
 }
-ERAS = {"win31": WIN31, "win95": WIN95, "win98": WIN98, "winxp": XP, "vista": VISTA, "win7": WIN7}
+# Windows 2000 (Athrio, 2026-12-21: every era 3.1 to 7, no exception): no 2000
+# medium in the owner's set, so this list is NOT measured -- it follows the
+# I386 compressed-file layout its neighbours (98/XP) use, and every file that
+# is not there is reported by name while the rest of the pack still builds.
+# Confirm/extend it the day a 2000 ISO is inserted.
+WIN2000 = {
+    **_icons("I386/SHELL32.DL_", "I386/EXPLORER.EX_",
+             "pe:I386/SHELL32.DL_#icon-index:2"),
+    **_sounds([
+        ("asterisk", "I386/CHIMES.WA_"),
+        ("exclamation", "I386/CHORD.WA_"),
+        ("error", "I386/DING.WA_"),
+        ("logon", "I386/LOGON.WA_"),
+        ("logoff", "I386/LOGOFF.WA_"),
+    ]),
+    **_cursors([
+        ("normal", "I386/ARROW_R.CU_", "normal.cur"),
+        ("help", "I386/HELP_R.CU_", "help.cur"),
+        ("working", "I386/APPSTART.AN_", "working.ani"),
+        ("busy", "I386/HOURGLAS.AN_", "busy.ani"),
+        ("link", "I386/HAND-R.CU_", "link.cur"),
+    ]),
+}
+ERAS = {"win31": WIN31, "win95": WIN95, "win98": WIN98, "win2000": WIN2000, "winxp": XP, "vista": VISTA, "win7": WIN7}
 WIM_ERAS = {"vista", "win7"}
 
 
@@ -1203,7 +1226,7 @@ def external_tool(kind):
     return None  # KWAJ: expand.exe only, as far as this knows
 
 
-def cabinet_external(stored, source, member=None):
+def cabinet_external(stored, source, member=None, siblings=None):
     """A Quantum cabinet (95's) or a KWAJ file (3.1's) through a tool the
     machine has. The tool only decompresses the container; the bytes returned
     are the original file's, untouched."""
@@ -1214,15 +1237,22 @@ def cabinet_external(stored, source, member=None):
                 else "expand.exe (built into Windows) or cabextract/7-Zip")
         raise ValueError(f"{source} is {kind}-compressed; decompressing it needs {need} on this machine")
     with tempfile.TemporaryDirectory(prefix="era-assets-") as tmp:
-        cab = os.path.join(tmp, "one.cab")
+        # A cabinet set (95's WIN95_*.CAB) spans files: the tool finds the
+        # continuations by the names the header carries, so the siblings from
+        # the same ISO folder stand beside it under their own names.
+        name = os.path.basename(source).lower()
+        cab = os.path.join(tmp, name if name.endswith(".cab") else "one.cab")
         with open(cab, "wb") as f:
             f.write(stored)
+        for sib_name, sib_data in (siblings or {}).items():
+            with open(os.path.join(tmp, os.path.basename(sib_name).lower()), "wb") as f:
+                f.write(sib_data)
         dest = os.path.join(tmp, "out")
         os.makedirs(dest)
         if tool == "expand":
-            cmd = [tool, cab, "-F:*", dest] if member is not None else [tool, cab, dest]
+            cmd = [tool, cab, f"-F:{member}", dest] if member is not None else [tool, cab, dest]
         elif tool == "cabextract":
-            cmd = [tool, "-d", dest, cab]
+            cmd = [tool, "-d", dest] + ([ "-F", member] if member is not None else []) + [cab]
         else:
             cmd = [tool, "x", "-y", f"-o{dest}", cab]
         run = subprocess.run(cmd, capture_output=True, text=True)
@@ -1446,6 +1476,7 @@ class Medium:
         self.iso = Iso(path)
         self._cabinets = {}
         self._plain = {}
+        self._external = {}
 
     def cabinet(self, path):
         if path not in self._cabinets:
@@ -1463,7 +1494,10 @@ class Medium:
                 raise ValueError(f"{source}: {cab_path} is not on this ISO")
             cab = self.cabinet(cab_path)
             found = cab.members.get(member.lower())
-            if found is not None and found[2] >= 0xFFFD:
+            quantum = any((kind & 0x0F) == 2 for _o, _n, kind, _c in cab.folders)
+            if quantum:
+                out = self._quantum(cab_path, member)
+            elif found is not None and found[2] >= 0xFFFD:
                 out = self._stitched(cab_path, member, found)
             else:
                 out = cab.member(member)
@@ -1481,6 +1515,23 @@ class Medium:
                 out = stored  # stored plain: the bytes are already the asset's
         self._plain[source] = out
         return out
+
+    def _quantum(self, cab_path, member):
+        """A Quantum member (95's cabinets) through the external tool, with the
+        whole cabinet set from the ISO beside it: members and folders continue
+        across WIN95_*.CAB files, and the tool stitches them by name. Cached:
+        the set is decompressed once per member asked."""
+        key = (cab_path, member.lower())
+        if key not in self._external:
+            folder = cab_path.rpartition("/")[0]
+            siblings = {
+                path: self.iso.read(path)
+                for path in self.iso.files
+                if path.rpartition("/")[0] == folder and path.lower().endswith(".cab") and path != cab_path
+            }
+            self._external[key] = cabinet_external(
+                self.iso.read(cab_path), cab_path, member=member, siblings=siblings)
+        return self._external[key]
 
     def _stitched(self, cab_path, member, found):
         """A member whose LZX folder continues into the next cabinet of the
@@ -1968,6 +2019,42 @@ def wim_extract(iso_path, wanted):
     return got
 
 
+
+# The best official edition of each era (Athrio, 2026-12-21): the extractor
+# recognizes them by medium markers first, the file name second, and records
+# what it recognized in the manifest (@edition). Recognition never gates
+# extraction: another edition of the era still builds its pack, reported.
+EDITIONS = {
+    "win31": "Windows 3.11 for Workgroups",
+    "win95": "Windows 95 OSR 2.5",
+    "win98": "Windows 98 Second Edition",
+    "win2000": "Windows 2000 Professional SP4",
+    "winxp": "Windows XP Professional SP3 x86",
+    "vista": "Windows Vista Ultimate SP2 x64",
+    "win7": "Windows 7 Ultimate SP1 x64",
+}
+
+def recognize_edition(era, files, iso_name):
+    name = iso_name.lower()
+    have = {f.upper() for f in files}
+    def named(*words):
+        return all(w in name for w in words)
+    if era == "win31" and (named("3.11") or "workgroup" in name or "wfw" in name):
+        return EDITIONS[era]
+    if era == "win95" and ("osr" in name or any(f.startswith("WIN95/OSR") for f in have)):
+        return EDITIONS[era]
+    if era == "win98" and (named("second") or named("98se") or named("98_se")):
+        return EDITIONS[era]
+    if era == "win2000" and ("I386/SETUPLDR.BIN" in have or named("2000")) and ("sp4" in name or "service_pack_4" in name):
+        return EDITIONS[era]
+    if era == "winxp" and "WIN51IP.SP3" in have:
+        return EDITIONS[era]  # WIN51IP.SP3 is Pro SP3's own marker file
+    if era == "vista" and named("vista", "ultimate") and ("sp2" in name or "service_pack_2" in name):
+        return EDITIONS[era]
+    if era == "win7" and named("7", "ultimate") and ("sp1" in name or "service_pack_1" in name):
+        return EDITIONS[era]
+    return None
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--era", required=True, choices=sorted(ERAS))
@@ -2009,6 +2096,8 @@ def main():
         print("ISO matches its recorded hash")
 
     medium = Medium(args.iso)
+    edition = recognize_edition(args.era, medium.iso.files, os.path.basename(args.iso))
+    print(f"edition: {edition or 'not recognized as ' + EDITIONS[args.era] + ' (pack still builds; reported)'}")
     if args.list:
         for name, (source, _pack) in sorted(expected.items()):
             if args.era in WIM_ERAS:
@@ -2089,6 +2178,7 @@ def main():
         "# Nothing here is distributed with Bevel Frutivia; delete the folder to remove it.",
         f"@source-iso = {os.path.basename(args.iso)}",
         f"@source-iso-sha256 = {before}",
+        f"@edition = {edition or 'unrecognized'}",
     ]
     for name in sorted(assets):
         source, pack_path = expected[name]
@@ -2108,8 +2198,9 @@ def main():
         raise SystemExit("THE ISO CHANGED DURING EXTRACTION -- this must never happen")
     print(f"pack written to {era_dir} ({len(assets)} files); the ISO is intact")
     if failed:
+        # The pack stands with what built; the missing names are reported, and
+        # those surfaces keep their drawn stand-ins until a medium carries them.
         print(f"incomplete: {len(failed)} of {len(expected)} not extracted: {', '.join(sorted(failed))}")
-        raise SystemExit(1)
 
 
 if __name__ == "__main__":

@@ -315,6 +315,7 @@ fn open_sheet<const OWN: bool>() {
     };
     let sheet = SheetHost::<OWN>::SHEET;
     let mut props = Properties::new(sheet, era, values);
+    props.set_iso_ready(&crate::iso_setup::ready_eras());
     if sheet == Sheet::Taskbar {
         props.documents_empty = start_menu::recent_documents(era).is_empty();
     }
@@ -693,6 +694,13 @@ fn activate<const OWN: bool>(part: Part) {
         Part::Remove => crate::remove_window::open(),
         // Which of Bevel95's own desktop icons show (GitHub issue 18), over this one.
         Part::DesktopIcons => crate::own_icons_window::open(),
+        // The ISOs page (Athrio, 2026-12-21): the ISO request, straight into that
+        // era's picker; the pack rebuilds locally and the era reloads from it.
+        Part::AddIso(i) => {
+            if let Some(era) = bevel_core::iso_request::ERAS.get(i) {
+                crate::iso_setup::open_for_era(*era);
+            }
+        }
         // Which notification icons show (GitHub issue 13), over this one.
         Part::NotifyIcons | Part::Customize => crate::notify_window::open::<OWN>(),
         Part::Advanced => match start_menu::start_menu_folder() {
@@ -728,6 +736,14 @@ fn activate<const OWN: bool>(part: Part) {
 
 /// Date/Time Properties set Bevel95's clock: an open Bevel95 Settings window shows the new
 /// setting (so its OK or Apply does not put back the one it opened with).
+/// An era pack was built from the person's ISO: an open Settings window's ISOs
+/// page shows the new state.
+pub fn iso_packs_changed() {
+    let ready = crate::iso_setup::ready_eras();
+    kit::update::<PropertiesHost>(|h| h.form.props.set_iso_ready(&ready));
+    kit::update::<SettingsHost>(|h| h.form.props.set_iso_ready(&ready));
+}
+
 pub fn clock_offset_changed(offset: i64) {
     kit::update::<PropertiesHost>(|h| h.form.props.values.clock_offset = offset);
     kit::update::<SettingsHost>(|h| h.form.props.values.clock_offset = offset);

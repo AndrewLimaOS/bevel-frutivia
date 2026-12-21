@@ -23,13 +23,19 @@ use crate::fb::{Framebuffer, Rect};
 use crate::text::Fonts;
 use crate::theme::rgb;
 
-/// The eras the request offers, in the order they are listed. Windows
-/// 2000 has no pack of its own in the extractor yet, so it is not
-/// offered until it does (named in the parity checklist).
-pub const ERAS: [PackEra; 6] = [
+/// The entry that opens this request at any time (Athrio, 2026-12-21), in the bar's
+/// right-click menu and in Bevel95 Settings: English first, Portuguese beside it.
+pub const ADD_ISOS_LABEL: &str = "Add ISOs / Adicionar ISOs...";
+
+/// The eras the request offers, in the order they are listed: every era
+/// 3.1 to 7, no exception (Athrio, 2026-12-21). Windows 2000's extractor
+/// list is not measured on a medium yet (none in the owner's set); the
+/// path stands and what cannot be read is reported per file.
+pub const ERAS: [PackEra; 7] = [
     PackEra::Win31,
     PackEra::Win95,
     PackEra::Win98,
+    PackEra::Win2000,
     PackEra::Xp,
     PackEra::Vista,
     PackEra::Seven,
@@ -151,7 +157,7 @@ pub struct Layout {
 }
 
 pub fn layout(request: &Request, window: Rect) -> Layout {
-    let row_h = 44;
+    let row_h = 38;
     let top = window.y + 150;
     let rows = request
         .eras
@@ -181,7 +187,7 @@ impl Layout {
     }
 }
 
-fn era_title(era: PackEra) -> &'static str {
+pub fn era_title(era: PackEra) -> &'static str {
     match era {
         PackEra::Win31 => "Windows 3.1",
         PackEra::Win95 => "Windows 95",
@@ -198,7 +204,7 @@ fn state_words(state: &EraState) -> String {
         EraState::Missing => "no pack yet — pick the ISO if you have it".to_string(),
         EraState::Chosen(path) => format!("ISO chosen: {path}"),
         EraState::Building => "building the pack from your ISO…".to_string(),
-        EraState::Ready => "pack ready — this era is faithful".to_string(),
+        EraState::Ready => "pack ready — this era is faithful (Replace ISO… rebuilds it)".to_string(),
         EraState::Failed(words) => format!("could not build: {words}"),
     }
 }
@@ -236,13 +242,13 @@ pub fn paint(fb: &mut Framebuffer, fonts: &Fonts, request: &Request, layout: &La
         fonts.bold.draw(fb, row.x + 14, row.y + 6, era_title(*era), rgb(0xFFFFFF));
         let words = fonts.regular.elide(&state_words(state), row.w - 150);
         fonts.regular.draw(fb, row.x + 14, row.y + 6 + fonts.bold.height + 2, &words, rgb(0xB9D2E8));
-        if !ready {
-            fb.fill(*browse, rgb(0x2E6DA8));
-            fb.frame(*browse, rgb(0xCFE2F2), rgb(0xCFE2F2));
-            let label = "Pick ISO…";
-            let x = browse.x + (browse.w - fonts.regular.measure(label)) / 2;
-            fonts.regular.draw(fb, x, browse.y + (browse.h - fonts.regular.height) / 2, label, rgb(0xFFFFFF));
-        }
+        // Every era keeps its button: a ready era's ISO can be replaced at any time
+        // (Athrio, 2026-12-21), rebuilding only that era's pack.
+        fb.fill(*browse, rgb(0x2E6DA8));
+        fb.frame(*browse, rgb(0xCFE2F2), rgb(0xCFE2F2));
+        let label = if ready { "Replace ISO…" } else { "Pick ISO…" };
+        let x = browse.x + (browse.w - fonts.regular.measure(label)) / 2;
+        fonts.regular.draw(fb, x, browse.y + (browse.h - fonts.regular.height) / 2, label, rgb(0xFFFFFF));
     }
     let primary = layout.primary;
     fb.fill(primary, rgb(0x2E7DA8));
@@ -267,6 +273,15 @@ mod tests {
         request.building(PackEra::Seven);
         request.built(PackEra::Seven, Ok(()));
         assert_eq!(request.primary(), Action::ContinueReduced, "other eras still missing");
+        // A ready era can be given another ISO at any time: its button stands and
+        // choosing again rebuilds only that era.
+        let mut again = Request::new(&ERAS);
+        let lay = layout(&again, Rect::new(0, 0, 900, 640));
+        let (_, _, browse) = lay.rows[6];
+        assert_eq!(lay.hit(&again, browse.x + 2, browse.y + 2), Action::Browse(PackEra::Seven));
+        again.choose(PackEra::Seven, "/isos/win7-new.iso".into());
+        assert_eq!(again.chosen(), vec![(PackEra::Seven, "/isos/win7-new.iso")]);
+        assert_eq!(again.primary(), Action::Build);
         let all = Request::new(&ERAS);
         assert!(!all.needed());
         assert_eq!(all.primary(), Action::Continue);

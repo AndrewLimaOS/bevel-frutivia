@@ -612,6 +612,8 @@ struct MenuWindow {
     x: i32,
     y: i32,
     from: Option<usize>,
+    /// The bar's right-click menu, not the Start menu.
+    context: bool,
 }
 
 impl Shell {
@@ -790,8 +792,10 @@ impl Client {
     fn paint_menus(&mut self, shell: &mut Shell) -> Result<(), String> {
         let room = (shell.output_h - shell.bar_h) / shell.scale;
         for at in 0..shell.menus.len() {
-            let (hover, from) = (shell.menus[at].hover, shell.menus[at].from);
-            let render = if from.is_none() {
+            let (hover, from, context) = (shell.menus[at].hover, shell.menus[at].from, shell.menus[at].context);
+            let render = if context {
+                crate::render_context_menu(shell.look, hover, shell.scale).expect("context menu in a generic flavor")
+            } else if from.is_none() {
                 render_menu(shell.look, &shell.apps, room, hover, shell.scale)
             } else {
                 let parent = &shell.menus[0];
@@ -1104,6 +1108,11 @@ pub fn run(
             if !shell.menus.is_empty() && !focus_in_menu {
                 close_menus(&mut client, &mut shell, "keyboard focus left")?;
             }
+        }
+        if crate::pack_changed() {
+            println!("era pack changed; reloading the era from it");
+            shell.rebuild_bar();
+            client.paint_bar(&mut shell)?;
         }
         // The minute tick, the tray, the attention blink.
         let (clock, date) = demo::clock_and_date();
@@ -1531,6 +1540,9 @@ fn pointer_press(client: &mut Client, shell: &mut Shell, button: u32) -> Result<
 /// A button press on the bar at bar-local screen pixels, as in x11.rs.
 fn bar_press(client: &mut Client, shell: &mut Shell, x: i32, y: i32, button: u32) -> Result<(), String> {
     let hit = hit_bar(&shell.layout, x / shell.scale, y / shell.scale);
+    if button == 3 && !matches!(hit, BarHit::Tray(_) | BarHit::Task(_)) {
+        return open_context_menu(client, shell, x);
+    }
     if button != 1 && !matches!(hit, BarHit::Tray(_) | BarHit::Task(_)) {
         println!("bar button {button} on {hit:?} (only the tray and task buttons answer it yet)");
         return Ok(());
@@ -1685,11 +1697,29 @@ fn open_menu(client: &mut Client, shell: &mut Shell) -> Result<(), String> {
     // exclusive zone of -1, so the compositor neither reserves space for
     // the menu nor shifts it for the bar's own reservation.
     let window = client.layer_window(0, LAYER_OVERLAY, ANCHOR_BOTTOM | ANCHOR_LEFT, (0, 0, shell.bar_h, x), (w, h), -1, KEYBOARD_EXCLUSIVE, "bevel-frutivia-menu")?;
-    shell.menus.push(MenuWindow { window, render, hover: None, x, y: shell.output_h - shell.bar_h - h, from: None });
+    shell.menus.push(MenuWindow { window, render, hover: None, x, y: shell.output_h - shell.bar_h - h, from: None, context: false });
     shell.bar.start_pressed = true;
     client.paint_bar(shell)?;
     println!("Start menu opened ({}, {} real programs)", shell.look.title(), shell.apps.len());
     if shell.look.frutivia { crate::frutivia::play_click(); }
+    Ok(())
+}
+
+/// The bar's right-click menu at bar-local `x` (Add ISOs at any time in the
+/// generic flavors; the Frutivia flavor has none).
+fn open_context_menu(client: &mut Client, shell: &mut Shell, x: i32) -> Result<(), String> {
+    if !shell.menus.is_empty() {
+        return Ok(());
+    }
+    let Some(render) = crate::render_context_menu(shell.look, None, shell.scale) else {
+        println!("bar right-click: no context menu in the Frutivia flavor (it never asks for ISOs)");
+        return Ok(());
+    };
+    let (w, h) = (render.fb.width, render.fb.height);
+    let x = x.clamp(0, (shell.output_w - w).max(0));
+    let window = client.layer_window(0, LAYER_OVERLAY, ANCHOR_BOTTOM | ANCHOR_LEFT, (0, 0, shell.bar_h, x), (w, h), -1, KEYBOARD_EXCLUSIVE, "bevel-frutivia-menu")?;
+    shell.menus.push(MenuWindow { window, render, hover: None, x, y: shell.output_h - shell.bar_h - h, from: None, context: true });
+    println!("bar context menu opened (Add ISOs / Adicionar ISOs)");
     Ok(())
 }
 
@@ -1714,7 +1744,7 @@ fn open_cascade(client: &mut Client, shell: &mut Shell, entry: usize) -> Result<
     let bottom_margin = (shell.output_h - (y + h)).max(0);
     let window = client.layer_window(0, LAYER_OVERLAY, ANCHOR_BOTTOM | ANCHOR_LEFT, (0, 0, bottom_margin, x.max(0)), (w, h), -1, KEYBOARD_EXCLUSIVE, "bevel-frutivia-menu")?;
     shell.menus[0].hover = Some(entry);
-    shell.menus.push(MenuWindow { window, render, hover: None, x, y, from: Some(entry) });
+    shell.menus.push(MenuWindow { window, render, hover: None, x, y, from: Some(entry), context: false });
     client.paint_menus(shell)?;
     println!("Programs cascade opened ({} programs)", shell.apps.len());
     Ok(())
@@ -1784,6 +1814,12 @@ fn choose(client: &mut Client, shell: &mut Shell, at: usize, i: usize) -> Result
                 client.destroy_window(&window)?;
             }
             println!("bar hidden (toggle); the launcher toggle brings it back");
+            Ok(())
+        }
+        MenuAction::AddIsos => {
+            close_menus(client, shell, "add ISOs chosen")?;
+            #[cfg(feature = "generic")]
+            crate::iso_setup::spawn_request();
             Ok(())
         }
         MenuAction::None => {

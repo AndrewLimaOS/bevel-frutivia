@@ -5589,6 +5589,7 @@ fn run_command(bar: HWND, code: usize, shift: bool) {
         BarCommand::TaskList if ours && with_app(|app| app.bar_style.is_bar_less()).unwrap_or(false) => crate::task_list::open(None),
         BarCommand::TaskList => log("menu: the Task List belongs to the Windows 3.1 style"),
         BarCommand::Settings => properties_window::open_settings(),
+        BarCommand::AddIsos => crate::iso_setup::open_always(),
         BarCommand::Find => open_find(),
         BarCommand::Run => dialogs::open(DialogKind::Run),
         BarCommand::ShutDown => dialogs::open(DialogKind::ShutDown),
@@ -7049,7 +7050,14 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         m if m == WM_BAR_ISO.id() => {
             if wparam == 1 {
-                crate::iso_setup::poll();
+                if crate::iso_setup::poll() {
+                    // A pack was built from the person's ISO: the active era
+                    // reflects it at once (bar, desktop, programs), no restart.
+                    repaint();
+                    kit::tell_programs_look_changed();
+                    properties_window::look_changed();
+                    log("ISO request: pack built; the era reloaded from it");
+                }
             } else {
                 crate::iso_setup::maybe_open();
             }

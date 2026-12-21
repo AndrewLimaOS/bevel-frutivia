@@ -50,8 +50,22 @@ pub enum MenuAction {
     /// Hide/show the bar itself (the Frutivia menu's visible toggle; the
     /// global shortcut is Super+Alt+B on X11, the launcher elsewhere).
     ToggleBar,
+    /// Open the ISO request at any time (Athrio, 2026-12-21; generic flavors).
+    AddIsos,
     /// A separator or grayed row: nothing.
     None,
+}
+
+/// The bar's right-click menu (generic flavors): Add ISOs at any time, and
+/// the bar's hide toggle.
+#[cfg(feature = "generic")]
+pub fn context_menu() -> (Menu, Vec<MenuAction>) {
+    let menu = Menu::new(vec![
+        MenuEntry::item(bevel_core::iso_request::ADD_ISOS_LABEL, None),
+        MenuEntry::separator(),
+        MenuEntry::item("Hide bar", None),
+    ]);
+    (menu, vec![MenuAction::AddIsos, MenuAction::None, MenuAction::ToggleBar])
 }
 
 /// How many XP pinned programs stand above the line (XP pinned Internet and
@@ -105,7 +119,16 @@ pub fn root_menu(look: Look, apps: &[DesktopApp], room: i32) -> (Menu, MenuStyle
     match look.style {
         BarStyle::Classic => {
             let opts = StartOptions::default();
-            let menu = start::menu(look.era, opts, &user, |e| icons::start_icon(look.era, e));
+            let pack_era = bevel_core::era_assets::PackEra::of(look.era, look.style);
+            let menu = start::menu(look.era, opts, &user, |e| {
+                let name = match e {
+                    start::StartEntry::Settings => Some("icons/control-panel"),
+                    start::StartEntry::Programs => Some("icons/folder"),
+                    _ => None,
+                };
+                name.and_then(|n| crate::era_pack::picture(pack_era, n))
+                    .or_else(|| icons::start_icon(look.era, e))
+            });
             let actions = (0..menu.entries.len())
                 .map(|i| match start::entry_at(look.era, opts, i) {
                     Some(start::StartEntry::Programs) => MenuAction::Programs,

@@ -886,3 +886,49 @@ Windows Vista nem a aba", "não está pedindo ISO para extrair",
   ever), the card windows' scalable 800x496 geometry, InkBall
   Custom, Chess 3D/book/clock, Pinball table fidelity/demo/
   1-4 players.
+
+Add-ISOs lot (2026-12-21, Athrio: a button to bring ISOs at any
+time, in Settings and in the bar's right-click menu; and inserting
+an era's ISO must change everything of that era without touching a
+system file, every era 3.1 to 7 without exception):
+
+- Entry points: "Add ISOs / Adicionar ISOs..." in the Bevel95 submenu
+  of the bar's right-click menu (every era; `BarCommand::AddIsos`),
+  a new ISOs page in Bevel95 Settings (per-era pack state, Add/Replace
+  button per era opening the request straight into that era's picker),
+  and on Linux generic the bar's right-click menu (X11 and Wayland;
+  the Frutivia flavor never asks). The request window now keeps a
+  Replace button on ready eras; picking again rebuilds only that
+  era's pack, existing packs stand. Linux `--setup-isos` likewise
+  offers replace on ready eras.
+- Live reload: on Windows a built pack repaints the bar, tells the
+  programs to re-read their look and refreshes an open Settings'
+  ISOs page; on Linux the bar watches the pack manifests on its tick
+  and reloads the era. No restart.
+- Every era offered: the request lists 3.1, 95, 98, 2000, XP, Vista
+  and 7. 95's Quantum cabinets are unstuck: the extractor now stands
+  the whole cabinet set beside the tool (cabextract here; expand.exe
+  built into Windows there), so members continuing across
+  WIN95_*.CAB stitch by name -- proof extraction on the owner's 95
+  ISO: 47/47 files, ISO hash intact. Windows 2000 has an extractor
+  list and a request row now, but it is NOT measured (no 2000 medium
+  in the owner's set): it follows the I386 compressed layout, every
+  missing file is reported by name and the rest of the pack still
+  builds (a partial pack is success now, reported incomplete).
+  3.1's KWAJ files still need expand.exe (Windows) -- on Linux they
+  are reported, not guessed.
+- Linux generic consumes the pack now (`platform/linux/src/era_pack.rs`,
+  same manifest/SHA-256 contract): the era's default application
+  picture and the classic Start menu's Settings/Programs pictures
+  come from the person's ISO when the pack stands. Remaining Linux
+  gaps, named: tray/demo pictures, XP/Vista/7 fixed-entry pictures,
+  wallpaper/sounds/cursors (the Linux bar owns no desktop), and
+  login themes reading the pack.
+- Still generic with a pack, named (unchanged from lot 12's audit
+  unless noted): IE6 toolbar pictures, Vista/7 Control Panel
+  category grouping (visual candidates), the hidden-icons arrow
+  glyph, caption buttons' provisional sizes, menu/desktop icon
+  slots beyond lots 3-10 wiring, games' own artwork beyond their
+  exe icons (recreated measured, not pack art), 2000's unmeasured
+  list, 3.1 KWAJ on Linux. Nothing here modifies a system file:
+  every surface is the program's own window over the host.

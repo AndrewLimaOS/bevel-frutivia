@@ -39,7 +39,7 @@ const EXTRACTOR: &str = include_str!("../../../tools/dev/extract-era-assets.py")
 const W: i32 = 900;
 const H: i32 = 640;
 
-fn ready_eras() -> Vec<PackEra> {
+pub fn ready_eras() -> Vec<PackEra> {
     iso_request::ERAS
         .into_iter()
         .filter(|era| crate::era_assets::pack_root().join(era.dir()).join("manifest.txt").is_file())
@@ -169,16 +169,31 @@ impl Hosted for IsoHost {
 /// Opens the request when it stands (the bar's start, after the
 /// welcome). An open one comes forward.
 pub fn maybe_open() {
+    if stands() {
+        open_always();
+    }
+}
+
+/// Opens the request at any time (Athrio, 2026-12-21: the bar's right-click menu
+/// and Bevel95 Settings' ISOs page), even after the first-run answer was
+/// remembered. Existing packs stand; picking an era's ISO again rebuilds only
+/// that era's pack. An open one comes forward.
+pub fn open_always() {
     if let Some(hwnd) = kit::hwnd::<IsoHost>() {
         take_focus(hwnd);
         return;
     }
-    if !stands() {
-        return;
-    }
     if let Some(hwnd) = kit::open(IsoHost { form: IsoForm::new() }, placed) {
         take_focus(hwnd);
-        log("ISO request: opened (some era has no pack yet; without its ISO that era runs reduced)");
+        log("ISO request: opened (add or replace an era's ISO; without its ISO that era runs reduced)");
+    }
+}
+
+/// The ISOs page's per-era button: the request, straight into that era's picker.
+pub fn open_for_era(era: PackEra) {
+    open_always();
+    if kit::hwnd::<IsoHost>().is_some() {
+        browse(era);
     }
 }
 
@@ -303,11 +318,14 @@ fn build_one(era: PackEra, iso: &str) -> Result<(), String> {
 /// Build results arrived (the bar's thread): the window shows them,
 /// the pack caches forget what they read, and when every chosen era
 /// stands the answer is remembered.
-pub fn poll() {
+/// Returns whether a pack was built: the bar then repaints and tells its
+/// programs, so the active era reflects its ISO at once, no restart.
+pub fn poll() -> bool {
     let results: Vec<_> = RESULTS.lock().unwrap_or_else(|e| e.into_inner()).drain(..).collect();
     if results.is_empty() {
-        return;
+        return false;
     }
+    let built = results.iter().any(|(_, r)| r.is_ok());
     crate::era_assets::forget();
     bevel_winkit::era_pack::forget();
     kit::update::<IsoHost>(|h| {
@@ -318,6 +336,10 @@ pub fn poll() {
     // Nothing left chosen or building: the primary button now reads
     // Continue (faithful where packs stand, reduced where they do
     // not) and the person closes it themselves.
+    if built {
+        crate::properties_window::iso_packs_changed();
+    }
+    built
 }
 
 /// The answer remembered and the window closed: the request does not

@@ -78,6 +78,19 @@ fn era_title(era: PackEra) -> &'static str {
     }
 }
 
+/// Opens the request from the running bar (its right-click menu): this
+/// same program with `--setup-isos`, detached; the bar watches the pack
+/// manifests and reloads the era when the build lands.
+pub fn spawn_request() {
+    match std::env::current_exe() {
+        Ok(exe) => match std::process::Command::new(exe).arg("--setup-isos").spawn() {
+            Ok(_) => println!("ISO request opened (add or replace an era's ISO)"),
+            Err(e) => println!("ISO request could not open: {e}; run `bevel-linux --setup-isos`"),
+        },
+        Err(e) => println!("ISO request could not open: {e}; run `bevel-linux --setup-isos`"),
+    }
+}
+
 /// Runs the request: explanation, one picker per era without a pack,
 /// local builds, the reduced mode named plainly for what is skipped.
 pub fn run() -> Result<(), String> {
@@ -89,7 +102,12 @@ pub fn run() -> Result<(), String> {
     println!("anywhere. Without an ISO an era still runs in a reduced mode.");
     for (era, state) in request.eras.clone() {
         if state == EraState::Ready {
+            // At any time (Athrio, 2026-12-21): a ready era's ISO can be
+            // replaced; empty keeps the pack that stands.
             println!("{}: pack ready — this era is faithful", era_title(era));
+            if let Some(path) = pick_iso(&format!("{} ISO (replace)", era_title(era))) {
+                request.choose(era, path);
+            }
             continue;
         }
         if let Some(path) = pick_iso(&format!("{} ISO", era_title(era))) {

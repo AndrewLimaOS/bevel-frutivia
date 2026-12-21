@@ -48,6 +48,8 @@ mod demo;
 mod frutivia;
 mod icons;
 #[cfg(feature = "generic")]
+mod era_pack;
+#[cfg(feature = "generic")]
 mod iso_setup;
 mod shell;
 mod startmenu;
@@ -169,6 +171,12 @@ pub fn fallback_icon(look: Look, size: i32) -> bevel_core::fb::Icon {
     }
     #[cfg(feature = "generic")]
     {
+        // The era pack first (Athrio, 2026-12-21): the era's own default
+        // application picture from the person's ISO, when its pack stands.
+        let era = bevel_core::era_assets::PackEra::of(look.era, look.style);
+        if let Some(icon) = era_pack::picture(era, bevel_core::era_assets::ALT_TAB_ICON) {
+            return icon;
+        }
         use bevel_core::window_icons::ClassicWindow;
         match look.style {
             BarStyle::Classic => bevel_core::icons::tree_group(look.era),
@@ -337,6 +345,46 @@ pub fn render_cascade(
     #[cfg(not(feature = "generic"))]
     {
         unreachable!("the Frutivia-only build carries no generic look")
+    }
+}
+
+/// The bar's right-click menu (Athrio, 2026-12-21): Add ISOs at any time in
+/// the generic flavors, painted as the era's popup menu. The Frutivia flavor
+/// never asks for ISOs: `None`, and right-click does nothing there.
+pub fn render_context_menu(look: Look, hover: Option<usize>, scale_factor: i32) -> Option<MenuRender> {
+    if look.frutivia {
+        return None;
+    }
+    #[cfg(feature = "generic")]
+    {
+        let (regular, bold) = fonts_of(look);
+        let theme = look.theme();
+        let fonts = PaintFonts { regular: &regular, bold: &bold };
+        let (mut menu, actions) = startmenu::context_menu();
+        menu.hover = hover;
+        let layout = bevel_core::paint::layout_menu(theme, &fonts, &menu, MenuStyle::Popup, 600);
+        let mut fb = Framebuffer::new(layout.width, layout.height, 0xFF00_0000);
+        paint::paint_menu(&mut fb, theme, &fonts, &menu, MenuStyle::Popup, &layout);
+        let fb = if scale_factor > 1 { scale::upscale(&fb, scale_factor) } else { fb };
+        Some(MenuRender { menu, style: MenuStyle::Popup, layout, fb, actions })
+    }
+    #[cfg(not(feature = "generic"))]
+    {
+        let _ = (hover, scale_factor);
+        None
+    }
+}
+
+/// Whether an era pack was built since the last asking (the bar's tick):
+/// generic flavors only; the Frutivia flavor never asks for ISOs.
+pub fn pack_changed() -> bool {
+    #[cfg(feature = "generic")]
+    {
+        era_pack::changed()
+    }
+    #[cfg(not(feature = "generic"))]
+    {
+        false
     }
 }
 

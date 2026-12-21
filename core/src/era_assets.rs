@@ -157,6 +157,7 @@ pub fn sound_path(era: PackEra, name: &str) -> String {
 pub struct Manifest {
     source_iso: Option<String>,
     source_iso_sha256: Option<[u8; 32]>,
+    edition: Option<String>,
     files: Vec<(String, String)>,
     hashes: Vec<(String, [u8; 32])>,
 }
@@ -180,6 +181,12 @@ impl Manifest {
     /// The source medium's SHA-256, as recorded before and after extraction.
     pub fn source_iso_sha256(&self) -> Option<[u8; 32]> {
         self.source_iso_sha256
+    }
+
+    /// The edition the extractor recognized on the medium (the best official
+    /// edition of the era, or "unrecognized"); recorded, never gating.
+    pub fn edition(&self) -> Option<&str> {
+        self.edition.as_deref()
     }
 
     /// Every name the manifest maps to a file.
@@ -219,6 +226,14 @@ pub fn parse_manifest(text: &str) -> (Manifest, Vec<String>) {
                 warn("the source ISO is named by its file name only");
             } else {
                 manifest.source_iso = Some(value.to_string());
+            }
+            continue;
+        }
+        if key == "@edition" {
+            if value.is_empty() || value.len() > 128 {
+                warn("the edition is a short name");
+            } else {
+                manifest.edition = Some(value.to_string());
             }
             continue;
         }
@@ -343,7 +358,13 @@ pub fn expected_names(era: PackEra) -> &'static [&'static str] {
         "wallpaper/pyramid", "wallpaper/red-tile", "wallpaper/rivets", "wallpaper/sand",
         "wallpaper/thatch", "wallpaper/weave",
         ],
-        PackEra::Win2000 => &[],
+        PackEra::Win2000 => &[
+        "alt-tab/icon-default", "cursors/busy", "cursors/help", "cursors/link",
+        "cursors/normal", "cursors/working", "icons/control-panel", "icons/drive",
+        "icons/folder", "icons/my-computer", "icons/network", "icons/printers",
+        "icons/recycle-bin-empty", "icons/recycle-bin-full", "sounds/asterisk",
+        "sounds/error", "sounds/exclamation", "sounds/logoff", "sounds/logon",
+        ],
         PackEra::Xp => &[
         "alt-tab/icon-default", "cursors/alternate", "cursors/busy", "cursors/diagonal-nesw",
         "cursors/diagonal-nwse", "cursors/handwriting", "cursors/help", "cursors/horizontal",
@@ -764,7 +785,7 @@ mod tests {
             (PackEra::Win31, 14),
             (PackEra::Win95, 47),
             (PackEra::Win98, 82),
-            (PackEra::Win2000, 0),
+            (PackEra::Win2000, 19),
             (PackEra::Xp, 162),
             (PackEra::Vista, 193),
             (PackEra::Seven, 239),

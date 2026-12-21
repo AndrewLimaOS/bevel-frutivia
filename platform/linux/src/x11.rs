@@ -60,7 +60,7 @@ use crate::shell::{clean_label, hit_bar, pointer_part, step_hover, BarHit};
 use crate::startmenu::MenuAction;
 use crate::tray::{Tray, TrayClick};
 use crate::strut::Monitor;
-use crate::{demo, icons, render_bar_state, render_cascade, render_menu, strut, tray, write_png, Look, MenuRender};
+use crate::{demo, icons, render_bar_state, render_cascade, render_context_menu, render_menu, strut, tray, write_png, Look, MenuRender};
 
 type Display = c_void;
 type Window = c_ulong;
@@ -810,6 +810,8 @@ struct MenuWindow {
     y: i32,
     /// The root entry this menu cascades from (`None` for the root itself).
     from: Option<usize>,
+    /// The bar's right-click menu, not the Start menu.
+    context: bool,
 }
 
 impl MenuWindow {
@@ -883,11 +885,13 @@ impl Shell {
     unsafe fn paint_menus(&mut self, display: *mut Display, visual: *mut Visual, depth: i32) {
         let room = self.bar_y / self.scale;
         for depth_at in 0..self.menus.len() {
-            let (window, gc, hover, from) = {
+            let (window, gc, hover, from, context) = {
                 let m = &self.menus[depth_at];
-                (m.window, m.gc, m.hover, m.from)
+                (m.window, m.gc, m.hover, m.from, m.context)
             };
-            let render = if from.is_none() {
+            let render = if context {
+                render_context_menu(self.look, hover, self.scale).expect("context menu in a generic flavor")
+            } else if from.is_none() {
                 render_menu(self.look, &self.apps, room, hover, self.scale)
             } else {
                 // The cascade's place was decided when it opened; repainting
@@ -993,6 +997,13 @@ impl Shell {
 
     /// The clock's minute tick: repaints when the shown time changes.
     unsafe fn tick_clock(&mut self, display: *mut Display, visual: *mut Visual, depth: i32) {
+        if crate::pack_changed() {
+            // A pack was built from the person's ISO: the era reflects it now.
+            println!("era pack changed; reloading the era from it");
+            self.rebuild_bar();
+            // SAFETY: as `paint_bar`.
+            unsafe { self.paint_bar(display, visual, depth) };
+        }
         let (clock, date) = demo::clock_and_date();
         if clock != self.bar.clock || date != self.bar.date {
             self.bar.clock = clock;
@@ -1032,7 +1043,7 @@ impl Shell {
             XMapWindow(display, window);
             XRaiseWindow(display, window);
             let gc = XCreateGC(display, window, 0, std::ptr::null_mut());
-            MenuWindow { window, gc, render, hover: None, x, y, from }
+            MenuWindow { window, gc, render, hover: None, x, y, from, context: false }
         }
     }
 
@@ -1067,6 +1078,34 @@ impl Shell {
         }
         println!("Start menu opened ({}, {} real programs)", self.look.title(), self.apps.len());
         if self.look.frutivia { crate::frutivia::play_click(); }
+    }
+
+    /// Opens the bar's right-click menu at bar-local `x` (Add ISOs at any
+    /// time in the generic flavors; the Frutivia flavor has none).
+    unsafe fn open_context_menu(&mut self, display: *mut Display, root: Window, atoms: &Atoms, visual: *mut Visual, depth: i32, x: i32) {
+        if !self.menus.is_empty() {
+            return;
+        }
+        let Some(render) = render_context_menu(self.look, None, self.scale) else {
+            println!("bar right-click: no context menu in the Frutivia flavor (it never asks for ISOs)");
+            return;
+        };
+        let (w, h) = (render.fb.width, render.fb.height);
+        let x = (self.bar_x + x).clamp(0, (self.screen_w - w).max(0));
+        let y = (self.bar_y - h).max(0);
+        // SAFETY: as `open_menu` (grab, focus, paint).
+        unsafe {
+            let mut menu = self.menu_window(display, root, render, x, y, None, atoms);
+            menu.context = true;
+            let mask = (BUTTON_PRESS_MASK | BUTTON_RELEASE_MASK | POINTER_MOTION_MASK) as c_uint;
+            XGrabPointer(display, menu.window, 0, mask, GRAB_MODE_ASYNC, GRAB_MODE_ASYNC, 0, 0, CURRENT_TIME);
+            XGrabKeyboard(display, menu.window, 0, GRAB_MODE_ASYNC, GRAB_MODE_ASYNC, CURRENT_TIME);
+            XSetInputFocus(display, menu.window, 2, CURRENT_TIME);
+            self.menus.push(menu);
+            self.paint_menus(display, visual, depth);
+            XSync(display, 0);
+        }
+        println!("bar context menu opened (Add ISOs / Adicionar ISOs)");
     }
 
     /// Opens the Programs cascade from root entry `entry`.
@@ -1174,6 +1213,12 @@ impl Shell {
                     self.close_menus(display, visual, depth, "hide bar chosen");
                     self.toggle_bar(display, &atoms);
                 }
+            }
+            MenuAction::AddIsos => {
+                // SAFETY: as `close_menus`.
+                unsafe { self.close_menus(display, visual, depth, "add ISOs chosen") };
+                #[cfg(feature = "generic")]
+                crate::iso_setup::spawn_request();
             }
             MenuAction::None => println!("menu choice: {label:?} (nothing behind it)"),
         }
@@ -1303,6 +1348,12 @@ impl Shell {
                 }
                 self.close_menus(display, visual, depth, "clicked on the bar");
             }
+        }
+        if button == 3 && !matches!(hit, BarHit::Tray(_)) {
+            // The bar's right-click menu (Add ISOs at any time, generic flavors).
+            // SAFETY: as `open_menu`.
+            unsafe { self.open_context_menu(display, root, atoms, visual, depth, x) };
+            return;
         }
         if button != 1 && !matches!(hit, BarHit::Tray(_)) {
             println!("bar button {button} on {hit:?} (only the tray answers it yet)");

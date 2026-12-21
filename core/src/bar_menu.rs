@@ -85,12 +85,16 @@ pub enum BarCommand {
     StartMenuProperties,
     /// Show desktop's 7 menu: Peek at desktop switched (`config::Config::seven_peek`).
     PeekAtDesktop,
+    /// Open the ISO request at any time (Athrio, 2026-12-21): add or replace an era's
+    /// ISO and build its pack locally, even after the first-run request was answered.
+    /// The generic flavors only; the Frutivia flavor never asks for ISOs.
+    AddIsos,
 }
 
 impl BarCommand {
     /// In the order of their codes: new commands join the end, so the codes that scripts and
     /// tests send to the bar stay what they were.
-    const ALL: [BarCommand; 34] = [
+    const ALL: [BarCommand; 35] = [
         BarCommand::SwitchToWindowsTaskbar,
         BarCommand::Properties,
         BarCommand::Restart,
@@ -125,6 +129,7 @@ impl BarCommand {
         BarCommand::OpenWindowsExplorer,
         BarCommand::StartMenuProperties,
         BarCommand::PeekAtDesktop,
+        BarCommand::AddIsos,
     ];
 
     /// A number standing for the command in a window message (`from_code` reads it back).
@@ -215,9 +220,11 @@ fn desktop_entry(own: Own) -> Entry {
 
 /// The Bevel95 submenu: everything of Bevel95's own that the menu held before it, nothing lost
 /// (PROVISIONAL: the order and the wording).
-fn own_entries(own: Own) -> [Entry; 15] {
+fn own_entries(own: Own) -> [Entry; 16] {
     [
         Some(("Bevel95 Settings", BarEntry::Command(BarCommand::Settings))),
+        // Athrio, 2026-12-21: the ISOs can be brought at any time, not only at first run.
+        Some((crate::iso_request::ADD_ISOS_LABEL, BarEntry::Command(BarCommand::AddIsos))),
         Some(("Theme", BarEntry::Theme)),
         Some(("Colors", BarEntry::Colors)),
         Some(("Size", BarEntry::Size)),
@@ -735,6 +742,7 @@ mod tests {
             labels(&m),
             [
                 "Bevel95 Settings",
+                "Add ISOs / Adicionar ISOs...",
                 "Theme>",
                 "Colors>",
                 "Size>",
@@ -751,7 +759,9 @@ mod tests {
                 "About Bevel95"
             ]
         );
-        assert_eq!(own_entry(on, 13), Some(BarEntry::Command(BarCommand::Support)), "brief 125: beside About");
+        assert_eq!(own_entry(on, 14), Some(BarEntry::Command(BarCommand::Support)), "brief 125: beside About");
+        assert_eq!(own_entry(on, 1), Some(BarEntry::Command(BarCommand::AddIsos)), "the ISOs at any time, beside Settings");
+        assert_eq!(BarCommand::AddIsos.code(), 34, "a new command joins the end");
         assert_eq!(BarCommand::Support.code(), 20, "a new command joins the end");
         for (i, e) in m.entries.iter().enumerate() {
             assert_eq!(e.kind == EntryKind::Separator, own_entry(on, i).is_none(), "entry {i}");
@@ -763,7 +773,7 @@ mod tests {
         }
         // Every command the menu held before, and Quick Search.
         use BarCommand::*;
-        for c in [Settings, Find, SwitchToWindowsTaskbar, Restart, Exit, About] {
+        for c in [Settings, AddIsos, Find, SwitchToWindowsTaskbar, Restart, Exit, About] {
             assert!(own_index_of(on, BarEntry::Command(c)).is_some(), "{c:?}");
         }
         assert_eq!(own_index_of(on, BarEntry::Command(Properties)), None, "Windows' own stays in the menu");
