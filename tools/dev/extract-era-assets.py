@@ -699,27 +699,49 @@ WIN98 = {
     "logon/welcome": ("WIN98/WIN98_54.CAB!logon.wav", "logon/welcome.wav"),
     "logon/icon": ("pe:WIN98/WIN98_25.CAB!password.cpl#icon-id:1000", "logon/icon.ico"),
 }
-# Windows 2000 (Athrio, 2026-12-21: every era 3.1 to 7, no exception): no 2000
-# medium in the owner's set, so this list is NOT measured -- it follows the
-# I386 compressed-file layout its neighbours (98/XP) use, and every file that
-# is not there is reported by name while the rest of the pack still builds.
-# Confirm/extend it the day a 2000 ISO is inserted.
+# Windows 2000: measured 2026-12-21 against the owner's Windows 2000
+# Professional SP4 x86 medium (ZRMPFPP_EN). The first list guessed the link
+# cursor as HAND-R.CU_ (98's name); on this medium it is HAND.AN_. The
+# wallpapers and extra sounds below are the .BM_/.WA_ files the medium
+# actually carries in I386.
 WIN2000 = {
     **_icons("I386/SHELL32.DL_", "I386/EXPLORER.EX_",
              "pe:I386/SHELL32.DL_#icon-index:2"),
+    **_wallpapers([
+        ("default", "I386/WINNT256.BM_", "winnt256.bmp"),
+        ("winnt", "I386/WINNT.BM_", "winnt.bmp"),
+        ("bigfoot", "I386/BIGFOOT.BM_", "bigfoot.bmp"),
+        ("blue-lace-16", "I386/BLULAC16.BM_", "blue-lace-16.bmp"),
+        ("bubbles", "I386/BUBBLES.BM_", "bubbles.bmp"),
+        ("coffee-bean", "I386/COFFEEBN.BM_", "coffee-bean.bmp"),
+        ("feather-texture", "I386/FEATHER.BM_", "feather-texture.bmp"),
+        ("gone-fishing", "I386/GONEFISH.BM_", "gone-fishing.bmp"),
+        ("greenstone", "I386/GRNSTONE.BM_", "greenstone.bmp"),
+        ("prairie-wind", "I386/PRAIRIE.BM_", "prairie-wind.bmp"),
+        ("rhododendron", "I386/RHODY.BM_", "rhododendron.bmp"),
+        ("river-sumida", "I386/RVRSUMID.BM_", "river-sumida.bmp"),
+        ("santa-fe-stucco", "I386/SANTAFE.BM_", "santa-fe-stucco.bmp"),
+        ("soap-bubbles", "I386/SWTCHBRD.BM_", "soap-bubbles.bmp"),
+        ("zapotec", "I386/ZAPOTEC.BM_", "zapotec.bmp"),
+    ]),
     **_sounds([
         ("asterisk", "I386/CHIMES.WA_"),
         ("exclamation", "I386/CHORD.WA_"),
         ("error", "I386/DING.WA_"),
         ("logon", "I386/LOGON.WA_"),
         ("logoff", "I386/LOGOFF.WA_"),
+        ("blip", "I386/BLIP.WA_"),
+        ("notify", "I386/NOTIFY.WA_"),
+        ("empty-recycle-bin", "I386/RECYCLE.WA_"),
+        ("ring-in", "I386/RINGIN.WA_"),
+        ("ring-out", "I386/RINGOUT.WA_"),
     ]),
     **_cursors([
         ("normal", "I386/ARROW_R.CU_", "normal.cur"),
         ("help", "I386/HELP_R.CU_", "help.cur"),
         ("working", "I386/APPSTART.AN_", "working.ani"),
         ("busy", "I386/HOURGLAS.AN_", "busy.ani"),
-        ("link", "I386/HAND-R.CU_", "link.cur"),
+        ("link", "I386/HAND.AN_", "link.ani"),
     ]),
 }
 ERAS = {"win31": WIN31, "win95": WIN95, "win98": WIN98, "win2000": WIN2000, "winxp": XP, "vista": VISTA, "win7": WIN7}
@@ -1896,9 +1918,18 @@ class Wim:
     """sources/install.wim on the ISO, read in place through its UDF extents."""
 
     def __init__(self, iso_path):
-        self.udf = _Udf(iso_path)
         self.f = open(iso_path, "rb")
-        self.size, self.exts = self.udf.extents_of("sources/install.wim")
+        try:
+            self.udf = _Udf(iso_path)
+            self.size, self.exts = self.udf.extents_of("sources/install.wim")
+        except ValueError:
+            # Some media (measured 2026-12-21: the owner's Vista Ultimate
+            # SP2 x64) carry no UDF tree at all -- the real tree is
+            # ISO9660 and install.wim is one extent in it. Read it there.
+            self.udf = None
+            iso = Iso(iso_path)
+            extent, size = iso.files["SOURCES/INSTALL.WIM"]
+            self.size, self.exts = size, [(0, size, extent * 2048)]
         hdr = self.read(0, 208)
         if hdr[:8] != b"MSWIM\0\0\0":
             raise ValueError("sources/install.wim does not start with the WIM magic")

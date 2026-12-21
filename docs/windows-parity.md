@@ -932,3 +932,21 @@ system file, every era 3.1 to 7 without exception):
   exe icons (recreated measured, not pack art), 2000's unmeasured
   list, 3.1 KWAJ on Linux. Nothing here modifies a system file:
   every surface is the program's own window over the host.
+
+Hybrid ISO set (2026-12-21, Athrio approved): reference media per era
+is now 3.11 for Workgroups, 95 OSR 2.5, 98 SE, 2000 Professional
+SP4, XP Professional SP3 VL (the customised "Updated" medium is kept
+but is not the reference), Vista Ultimate SP2 x64, 7 Ultimate SP1
+x64. Measured against the new media: 2000's list is no longer a
+guess -- the link cursor is HAND.AN_ on this medium (not 98's
+HAND-R.CU_), and its I386 wallpapers/sounds joined the list; proof
+extraction 39/39, ISO SHA-256 identical before/after. 95 OSR 2.5
+proof 47/47 with cabextract. Vista Ultimate carries no UDF tree
+(ISO9660 only, install.wim one extent), so the extractor now falls
+back to the ISO9660 extent when no UDF anchor stands; proof
+190/193, ISO intact -- the 3 missing are Control Panel applet icons
+whose resource ids (odbcad32 808, OobeFldr 10488, cscui 4814) do
+not exist in this Ultimate medium, named rather than guessed.
+3.11 is real Workgroups content (WFWSETUP, fax, network drivers;
+568 files vs the 3.1 medium's 479) but lacks 256COLOR.BM_ and
+CHORD.WA_, which the kept 3.1 medium still supplies.
