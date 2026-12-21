@@ -281,51 +281,102 @@ fn build() {
 
 /// One pack, built locally from the person's ISO by the embedded
 /// extractor (read only; it hashes the ISO before and after).
+///
+/// Athrio's real test, 2026-12-21: 98/XP built, 3.11 and 7 showed a bare
+/// "extractor exited with exit code: 1", 95 "nothing extracted", Vista a
+/// raw UDF ValueError. The extractor now always ends stderr with one
+/// clear `ERROR: ...` sentence; this host keeps the whole run (stdout +
+/// stderr, every per-file failure and any traceback) in
+/// `iso-build-<era>.log` in the data folder, which DIAGNOSTICO.bat shows,
+/// and the window gets the clear sentence -- never the exit code alone.
 fn build_one(era: PackEra, iso: &str) -> Result<(), String> {
     let root = crate::era_assets::pack_root();
     std::fs::create_dir_all(&root).map_err(|e| format!("cannot make the assets folder: {e}"))?;
     let script = data_dir().join("extract-era-assets.py");
     std::fs::write(&script, EXTRACTOR).map_err(|e| format!("cannot write the extractor: {e}"))?;
-    // Python 3 from the person's machine: the py launcher first, then
-    // python, then python3. None found is said plainly, with the way.
+    let log_path = data_dir().join(format!("iso-build-{}.log", era.dir()));
+    // Python 3 from the person's machine: the py launcher's 64-bit first
+    // (a 32-bit Python runs out of memory on a Vista/7 install.wim), then
+    // any py -3, then python, then python3. None found is said plainly.
     let mut last = String::new();
-    for (program, prefix) in [("py", vec!["-3"]), ("python", vec![]), ("python3", vec![])] {
+    for (program, prefix) in [
+        ("py", vec!["-3-64"]),
+        ("py", vec!["-3"]),
+        ("python", vec![]),
+        ("python3", vec![]),
+    ] {
         let out = std::process::Command::new(program)
             .args(&prefix)
+            .arg("-u")
             .arg(&script)
             .args(["--era", era.dir(), "--iso", iso, "--out"])
             .arg(&root)
+            .env("PYTHONIOENCODING", "utf-8")
+            .stdin(std::process::Stdio::null())
             .output();
         match out {
-            Ok(out) if out.status.success() => {
-                log(&format!("ISO request: {} pack built from the person's ISO", era.dir()));
-                return Ok(());
-            }
             Ok(out) => {
-                let words = String::from_utf8_lossy(&out.stderr);
-                let tail = words.lines().last().unwrap_or("").trim().to_string();
-                last = if tail.is_empty() { format!("extractor exited with {}", out.status) } else { tail };
-                // The extractor ran and refused: another Python will
-                // refuse the same way.
-                return Err(last);
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                let record = format!(
+                    "era: {}\niso: {iso}\ninterpreter: {program} {}\nstatus: {}\n--- stdout ---\n{stdout}\n--- stderr ---\n{stderr}\n",
+                    era.dir(),
+                    prefix.join(" "),
+                    out.status
+                );
+                let _ = std::fs::write(&log_path, &record);
+                if out.status.success() {
+                    log(&format!("ISO request: {} pack built from the person's ISO", era.dir()));
+                    return Ok(());
+                }
+                // The extractor's own clear sentence, when it ran.
+                if let Some(line) = stderr
+                    .lines()
+                    .rev()
+                    .map(str::trim)
+                    .find(|l| l.starts_with("ERROR:"))
+                {
+                    let words = line.trim_start_matches("ERROR:").trim().to_string();
+                    log(&format!("ISO request: {} pack failed: {words}", era.dir()));
+                    return Err(format!("{words} (details: {})", log_path.display()));
+                }
+                // No ERROR sentence: the interpreter itself refused (the
+                // py launcher with no such Python, a Store stub...). Try
+                // the next interpreter before giving up.
+                let tail = stderr
+                    .lines()
+                    .rev()
+                    .map(str::trim)
+                    .find(|l| !l.is_empty())
+                    .unwrap_or("")
+                    .to_string();
+                last = if tail.is_empty() {
+                    format!("{program} {} exited with {} and said nothing", prefix.join(" "), out.status)
+                } else {
+                    format!("{program} {}: {tail}", prefix.join(" "))
+                };
             }
             Err(e) => last = format!("{program}: {e}"),
         }
     }
-    Err(format!("Python 3 was not found ({last}); install it from python.org, then pick the ISO again"))
+    Err(format!(
+        "Python 3 could not run the extractor ({last}); install the 64-bit Python 3 from python.org, then pick the ISO again (details: {})",
+        log_path.display()
+    ))
 }
 
 /// Build results arrived (the bar's thread): the window shows them,
 /// the pack caches forget what they read, and when every chosen era
 /// stands the answer is remembered.
-/// Returns whether a pack was built: the bar then repaints and tells its
-/// programs, so the active era reflects its ISO at once, no restart.
-pub fn poll() -> bool {
+/// Returns the eras whose pack was built: the bar then repaints, tells
+/// its programs and (Vista/7) turns Aero on, so the active era
+/// reflects its ISO at once, no restart.
+pub fn poll() -> Vec<PackEra> {
     let results: Vec<_> = RESULTS.lock().unwrap_or_else(|e| e.into_inner()).drain(..).collect();
     if results.is_empty() {
-        return false;
+        return Vec::new();
     }
-    let built = results.iter().any(|(_, r)| r.is_ok());
+    let built: Vec<PackEra> = results.iter().filter(|(_, r)| r.is_ok()).map(|(era, _)| *era).collect();
     crate::era_assets::forget();
     bevel_winkit::era_pack::forget();
     kit::update::<IsoHost>(|h| {
@@ -336,7 +387,7 @@ pub fn poll() -> bool {
     // Nothing left chosen or building: the primary button now reads
     // Continue (faithful where packs stand, reduced where they do
     // not) and the person closes it themselves.
-    if built {
+    if !built.is_empty() {
         crate::properties_window::iso_packs_changed();
     }
     built

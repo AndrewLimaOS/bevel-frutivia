@@ -1,6 +1,16 @@
 #!/usr/bin/env python3
 """Extract a person's own era asset pack from their own Windows installation media.
 
+USE THE BEST EDITIONS -- THE TESTED ONES (Athrio, 2026-12-21). For perfect
+fidelity the ISO of each era must be the best official edition, the ones this
+extractor was tested against:
+  Windows 3.11 for Workgroups, Windows 95 OSR 2.5, Windows 98 Second Edition,
+  Windows 2000 Professional SP4, Windows XP Professional SP3 (x86),
+  Windows Vista Ultimate SP2 x64, Windows 7 Ultimate SP1 x64.
+Other editions may build only a partial pack (missing files are named).
+Para fidelidade perfeita, use as melhores edições, as testadas acima; outras
+edições podem montar só um pacote parcial.
+
 Athrio's decision (2026-12-16): an era's wallpaper, sounds, icons and cursors come
 from the owner's own ISO, extracted locally into the pack the program reads
 (`<data folder>/assets/<era>/`, the contract in core/src/era_assets.rs). Nothing
@@ -30,6 +40,10 @@ cabextract/7-Zip for Quantum elsewhere -- detected before use, with a clear
 message naming what is missing when there is none; a file that cannot be
 decompressed is skipped and reported, never guessed. (GNU coreutils' `expand` is
 a different program and is never used: expand.exe is only taken on Windows.)
+expand.exe is handed an explicit destination file: with -F its destination
+must include a file name, and a single KWAJ file's destination is the file to
+write -- an existing folder there failed every 95/3.1 file in the owner's
+2026-12-21 test while 98/XP built fine.
 
 Usage:
   extract-era-assets.py --era winxp --iso <xp.iso> --out <data folder>/assets
@@ -1089,13 +1103,13 @@ def lzx_decompress(frames, window_bits, total_out):
         # The Intel E8 call translation the encoder applied, undone.
         i = 0
         while i < len(out) - 10:
-            if out[i] == 0xE8:
-                value = struct.unpack_from("<i", out, i + 1)[0]
-                if -i <= value < e8_size:
-                    struct.pack_into("<i", out, i + 1, value - i if value >= 0 else value + e8_size)
-                i += 5
-            else:
-                i += 1
+            i = out.find(0xE8, i, len(out) - 10)
+            if i < 0:
+                break
+            value = struct.unpack_from("<i", out, i + 1)[0]
+            if -i <= value < e8_size:
+                struct.pack_into("<i", out, i + 1, value - i if value >= 0 else value + e8_size)
+            i += 5
     return bytes(out)
 
 
@@ -1155,11 +1169,15 @@ class Cabinet:
         return frames
 
     def stream(self, folder, upto):
-        """The folder decompressed to at least `upto` bytes (cached; a folder is
-        read once, as far as its furthest wanted member reaches)."""
+        """The folder decompressed whole, once, and cached. Decompressing
+        only as far as each member reaches (the old way) re-ran the whole
+        LZX folder every time a further member was asked -- 98/XP icon
+        carriers made the pack build crawl."""
         have = self._streams.get(folder)
         if have is not None and have[1] >= upto:
             return have[0]
+        upto = max([upto] + [offset + size for size, offset, f in self.members.values()
+                              if f == folder])
         kind = self.folders[folder][2]
         form = kind & 0x0F
         frames = self._frames(folder)
@@ -1248,6 +1266,67 @@ def external_tool(kind):
     return None  # KWAJ: expand.exe only, as far as this knows
 
 
+def _tool_missing(kind, source):
+    need = ("expand.exe (built into Windows)" if kind == "KWAJ"
+            else "expand.exe (built into Windows) or cabextract/7-Zip")
+    return ValueError(
+        f"{source} is {kind}-compressed; decompressing it needs {need} on this machine")
+
+
+def _run_tool(cmd):
+    """Run a decompression tool with no console to prompt on (expand.exe
+    asks before overwriting when it has one; a prompt here would hang the
+    pack build forever). Output is bytes decoded leniently: expand.exe
+    speaks the console code page, not necessarily UTF-8."""
+    run = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True)
+    words = (run.stdout + run.stderr).decode("utf-8", "replace").strip()
+    return run.returncode, " ".join(words.split())[:300]
+
+
+def extract_with_tool(tool, cab, source, member, dest_dir):
+    """One member (or one KWAJ file) out of `cab` into `dest_dir`, through
+    `tool`; returns the original bytes, untouched.
+
+    expand.exe's destination must include a file name when -F selects a
+    member, and for a single compressed file the destination is the file
+    to write -- handing it an existing folder fails every time. That was
+    the owner's 2026-12-21 test: 95 extracted nothing and 3.11 failed,
+    while 98/XP (decompressed here, no tool) built fine. So expand gets
+    an explicit destination file; the documented -r form (rename into a
+    folder) stands as a second attempt, and both failures are reported."""
+    os.makedirs(dest_dir, exist_ok=True)
+    dest_file = os.path.join(dest_dir, member if member is not None else "expanded.bin")
+    attempts = []
+    if tool == "expand":
+        attempts.append([tool, cab, f"-F:{member}", dest_file] if member is not None
+                        else [tool, cab, dest_file])
+        folder = dest_dir + os.sep
+        attempts.append([tool, "-r", cab, f"-F:{member}", folder] if member is not None
+                        else [tool, "-r", cab, folder])
+    elif tool == "cabextract":
+        attempts.append([tool, "-d", dest_dir] + (["-F", member] if member is not None else []) + [cab])
+    else:  # 7zz / 7z
+        attempts.append([tool, "x", "-y", f"-o{dest_dir}", cab]
+                        + ([member] if member is not None else []))
+    errors = []
+    for cmd in attempts:
+        if os.path.isfile(dest_file):
+            os.remove(dest_file)
+        code, words = _run_tool(cmd)
+        found = [os.path.join(r, f) for r, _d, fs in os.walk(dest_dir) for f in fs]
+        if member is not None:
+            found = [f for f in found if os.path.basename(f).lower() == member.lower()]
+        if code == 0 and len(found) == 1:
+            with open(found[0], "rb") as f:
+                return f.read()
+        errors.append(f"{' '.join(cmd[1:])} -> exit {code}"
+                      + (f": {words}" if words else "")
+                      + (f" ({len(found)} files written)" if code == 0 else ""))
+        for f in found:
+            os.remove(f)
+    raise ValueError(f"{source}: {tool} could not decompress it ({'; '.join(errors)})")
+
+
 def cabinet_external(stored, source, member=None, siblings=None):
     """A Quantum cabinet (95's) or a KWAJ file (3.1's) through a tool the
     machine has. The tool only decompresses the container; the bytes returned
@@ -1255,36 +1334,19 @@ def cabinet_external(stored, source, member=None, siblings=None):
     kind = "KWAJ" if stored[:4] == b"KWAJ" else "Quantum"
     tool = external_tool(kind)
     if tool is None:
-        need = ("expand.exe (built into Windows)" if kind == "KWAJ"
-                else "expand.exe (built into Windows) or cabextract/7-Zip")
-        raise ValueError(f"{source} is {kind}-compressed; decompressing it needs {need} on this machine")
+        raise _tool_missing(kind, source)
     with tempfile.TemporaryDirectory(prefix="era-assets-") as tmp:
         # A cabinet set (95's WIN95_*.CAB) spans files: the tool finds the
         # continuations by the names the header carries, so the siblings from
         # the same ISO folder stand beside it under their own names.
         name = os.path.basename(source).lower()
-        cab = os.path.join(tmp, name if name.endswith(".cab") else "one.cab")
+        cab = os.path.join(tmp, name if name.endswith(".cab") else name)
         with open(cab, "wb") as f:
             f.write(stored)
         for sib_name, sib_data in (siblings or {}).items():
             with open(os.path.join(tmp, os.path.basename(sib_name).lower()), "wb") as f:
                 f.write(sib_data)
-        dest = os.path.join(tmp, "out")
-        os.makedirs(dest)
-        if tool == "expand":
-            cmd = [tool, cab, f"-F:{member}", dest] if member is not None else [tool, cab, dest]
-        elif tool == "cabextract":
-            cmd = [tool, "-d", dest] + ([ "-F", member] if member is not None else []) + [cab]
-        else:
-            cmd = [tool, "x", "-y", f"-o{dest}", cab]
-        run = subprocess.run(cmd, capture_output=True, text=True)
-        found = [os.path.join(r, f) for r, _d, fs in os.walk(dest) for f in fs]
-        if member is not None:
-            found = [f for f in found if os.path.basename(f).lower() == member.lower()]
-        if run.returncode != 0 or len(found) != 1:
-            raise ValueError(f"{source}: {tool} failed ({run.stderr.strip()[:200]})")
-        with open(found[0], "rb") as f:
-            return f.read()
+        return extract_with_tool(tool, cab, source, member, os.path.join(tmp, "out"))
 
 
 # --- Icons and cursors from a program file's resources -----------------------------
@@ -1499,6 +1561,7 @@ class Medium:
         self._cabinets = {}
         self._plain = {}
         self._external = {}
+        self._quantum_set = None  # (TemporaryDirectory, {cab path: local path})
 
     def cabinet(self, path):
         if path not in self._cabinets:
@@ -1519,6 +1582,19 @@ class Medium:
             quantum = any((kind & 0x0F) == 2 for _o, _n, kind, _c in cab.folders)
             if quantum:
                 out = self._quantum(cab_path, member)
+            elif external_tool("Quantum") is not None:
+                # A native tool (expand.exe on Windows, cabextract/7-Zip
+                # elsewhere) decompresses LZX/MSZIP cabinets far faster
+                # than this script's Python LZX; the bytes are the
+                # member's own either way. If the tool refuses, the
+                # internal reader below still stands.
+                try:
+                    out = self._quantum(cab_path, member)
+                except ValueError as error:
+                    print(f"  (external tool refused {source}: {error}; reading it here)", flush=True)
+                    out = (self._stitched(cab_path, member, found)
+                           if found is not None and found[2] >= 0xFFFD
+                           else cab.member(member))
             elif found is not None and found[2] >= 0xFFFD:
                 out = self._stitched(cab_path, member, found)
             else:
@@ -1528,7 +1604,16 @@ class Medium:
                 raise ValueError(f"{source} is not on this ISO")
             stored = self.iso.read(source)
             if stored[:4] == b"MSCF":
-                out = Cabinet(stored, source).only_member()
+                cab = Cabinet(stored, source)
+                member = next(iter(cab.members)) if len(cab.members) == 1 else None
+                if member is not None and external_tool("Quantum") is not None:
+                    try:
+                        out = cabinet_external(stored, source, member=member)
+                    except ValueError as error:
+                        print(f"  (external tool refused {source}: {error}; reading it here)", flush=True)
+                        out = cab.only_member()
+                else:
+                    out = cab.only_member()
             elif stored[:4] == b"SZDD":
                 out = szdd(stored)
             elif stored[:4] == b"KWAJ":
@@ -1541,18 +1626,32 @@ class Medium:
     def _quantum(self, cab_path, member):
         """A Quantum member (95's cabinets) through the external tool, with the
         whole cabinet set from the ISO beside it: members and folders continue
-        across WIN95_*.CAB files, and the tool stitches them by name. Cached:
-        the set is decompressed once per member asked."""
+        across WIN95_*.CAB files, and the tool stitches them by name. The set
+        is written to a temporary folder once and reused for every member --
+        copying ~600 MB of cabinets per member (the old way) made the 95
+        pack crawl and hammer the disk for nothing."""
         key = (cab_path, member.lower())
-        if key not in self._external:
+        if key in self._external:
+            return self._external[key]
+        tool = external_tool("Quantum")
+        if tool is None:
+            raise _tool_missing("Quantum", f"{cab_path}!{member}")
+        if self._quantum_set is None:
             folder = cab_path.rpartition("/")[0]
-            siblings = {
-                path: self.iso.read(path)
-                for path in self.iso.files
-                if path.rpartition("/")[0] == folder and path.lower().endswith(".cab") and path != cab_path
-            }
-            self._external[key] = cabinet_external(
-                self.iso.read(cab_path), cab_path, member=member, siblings=siblings)
+            tmp = tempfile.TemporaryDirectory(prefix="era-assets-quantum-")
+            local = {}
+            for path in self.iso.files:
+                if path.rpartition("/")[0] == folder and path.lower().endswith(".cab"):
+                    dest = os.path.join(tmp.name, os.path.basename(path).lower())
+                    with open(dest, "wb") as f:
+                        f.write(self.iso.read(path))
+                    local[path] = dest
+            self._quantum_set = (tmp, local)
+        tmp, local = self._quantum_set
+        out_dir = os.path.join(
+            tmp.name, "out-" + "".join(c if c.isalnum() else "-" for c in member.lower()))
+        self._external[key] = extract_with_tool(
+            tool, local[cab_path], f"{cab_path}!{member}", member, out_dir)
         return self._external[key]
 
     def _stitched(self, cab_path, member, found):
@@ -1800,25 +1899,28 @@ def _e8_undo(segment):
     size = 12000000
     i = 0
     while i < len(out) - 10:
-        if out[i] == 0xE8:
-            v = struct.unpack_from("<i", out, i + 1)[0]
-            if -i <= v < size:
-                struct.pack_into("<i", out, i + 1, v - i if v >= 0 else v + size)
-            i += 5
-        else:
-            i += 1
+        i = out.find(0xE8, i, len(out) - 10)
+        if i < 0:
+            break
+        v = struct.unpack_from("<i", out, i + 1)[0]
+        if -i <= v < size:
+            struct.pack_into("<i", out, i + 1, v - i if v >= 0 else v + size)
+        i += 5
     return bytes(out)
 
 
 def _wim_lzx(segments, total):
-    """One WIM resource's LZX segments decoded to `total` bytes (see above)."""
+    """One WIM resource's LZX segments decoded to `total` bytes (see above).
+    `segments` is consumed lazily and each segment's E8 undo runs as it is
+    produced: the metadata resource is tens of megabytes, and holding every
+    compressed segment plus a second full copy of the output (the old way)
+    is what a 32-bit Python on the owner's machine chokes on."""
     out = bytearray()
-    stored = set()
     for seg_i, data in enumerate(segments):
+        seg_start = len(out)
         want = min(32768, total - seg_i * 32768)
         if len(data) >= want:  # stored whole: the original bytes, no E8 undo
             out += data[:want]
-            stored.add(seg_i)
             continue
         main_lens = [0] * (256 + 30 * 8)
         len_lens = [0] * 249
@@ -1911,7 +2013,8 @@ def _wim_lzx(segments, total):
                     pattern = bytes(out[start:])
                     out += (pattern * ((length + offset - 1) // offset))[:length]
             bits.wi, bits.buf, bits.n = wi, buf, n
-    return b"".join(bytes(out[i:i + 32768]) if i // 32768 in stored else _e8_undo(bytes(out[i:i + 32768])) for i in range(0, len(out), 32768))
+        out[seg_start:seg_start + want] = _e8_undo(bytes(out[seg_start:seg_start + want]))
+    return bytes(out)
 
 
 class Wim:
@@ -1922,13 +2025,19 @@ class Wim:
         try:
             self.udf = _Udf(iso_path)
             self.size, self.exts = self.udf.extents_of("sources/install.wim")
-        except ValueError:
+        except (ValueError, struct.error, KeyError) as udf_error:
             # Some media (measured 2026-12-21: the owner's Vista Ultimate
             # SP2 x64) carry no UDF tree at all -- the real tree is
             # ISO9660 and install.wim is one extent in it. Read it there.
             self.udf = None
             iso = Iso(iso_path)
-            extent, size = iso.files["SOURCES/INSTALL.WIM"]
+            found = iso.files.get("SOURCES/INSTALL.WIM")
+            if found is None:
+                raise ValueError(
+                    "this ISO has no sources/install.wim this extractor can read "
+                    f"(UDF: {udf_error}; ISO9660 tree has no SOURCES/INSTALL.WIM) -- "
+                    "is it a Vista/7 installation ISO?")
+            extent, size = found
             self.size, self.exts = size, [(0, size, extent * 2048)]
         hdr = self.read(0, 208)
         if hdr[:8] != b"MSWIM\0\0\0":
@@ -1978,7 +2087,7 @@ class Wim:
         table = self.read(offset, (nchunks - 1) * 4)
         offs = [0] + list(struct.unpack("<%dI" % (nchunks - 1), table)) + [size - (nchunks - 1) * 4]
         base = offset + (nchunks - 1) * 4
-        segments = [self.read(base + offs[i], offs[i + 1] - offs[i]) for i in range(nchunks)]
+        segments = (self.read(base + offs[i], offs[i + 1] - offs[i]) for i in range(nchunks))
         return _wim_lzx(segments, orig)
 
     def _dentries(self, meta, subdir):
@@ -2035,16 +2144,31 @@ def wim_extract(iso_path, wanted):
     left out, never written."""
     wim = Wim(iso_path)
     got = {}
-    plain = {}
+    # Icon sources grouped by their carrier file: shell32/imageres/explorer
+    # are decoded once, their icons taken, then the carrier is dropped
+    # before the next one -- never all of them in memory at once.
+    carriers = {}
     for source in wanted:
+        if source.startswith("pe:"):
+            carriers.setdefault(source[3:].rpartition("#")[0], []).append(source)
+    for path, sources in carriers.items():
         try:
-            if source.startswith("pe:"):
-                path, _, what = source[3:].rpartition("#")
-                if path not in plain:
-                    plain[path] = wim.asset(path)
-                got[source] = pe_asset(plain[path], path, what)
-            else:
-                got[source] = wim.asset(source)
+            data = wim.asset(path)
+        except (ValueError, struct.error) as error:
+            for source in sources:
+                print(f"  ! {source}: {error}")
+            continue
+        for source in sources:
+            try:
+                got[source] = pe_asset(data, path, source[3:].rpartition("#")[2])
+            except (ValueError, struct.error) as error:
+                print(f"  ! {source}: {error}")
+        del data
+    for source in wanted:
+        if source.startswith("pe:"):
+            continue
+        try:
+            got[source] = wim.asset(source)
         except (ValueError, struct.error) as error:
             print(f"  ! {source}: {error}")
     return got
@@ -2070,8 +2194,9 @@ def recognize_edition(era, files, iso_name):
     have = {f.upper() for f in files}
     def named(*words):
         return all(w in name for w in words)
-    if era == "win31" and (named("3.11") or "workgroup" in name or "wfw" in name):
-        return EDITIONS[era]
+    if era == "win31" and (named("3.11") or named("311") or "workgroup" in name
+                           or "wfw" in name or "WFWSETUP.DL_" in have):
+        return EDITIONS[era]  # WFWSETUP is Workgroups' own setup file
     if era == "win95" and ("osr" in name or any(f.startswith("WIN95/OSR") for f in have)):
         return EDITIONS[era]
     if era == "win98" and (named("second") or named("98se") or named("98_se")):
@@ -2142,6 +2267,7 @@ def main():
 
     assets = {}
     failed = []
+    reasons = []
     if args.era in WIM_ERAS:
         stored = wim_extract(args.iso, [s for s, _ in expected.values()])
         for name, (source, _pack) in expected.items():
@@ -2149,13 +2275,17 @@ def main():
                 assets[name] = stored[source]
             else:
                 failed.append(name)
+        if failed:
+            reasons.append(f"{len(failed)} of {len(expected)} files could not be read "
+                           "from sources/install.wim (each named above)")
     else:
         for name, (source, _pack) in expected.items():
             try:
                 assets[name] = medium.asset(source)
-            except (ValueError, struct.error, zlib.error) as error:
-                print(f"  ! {name}: {error}")
+            except (ValueError, struct.error, zlib.error, OSError) as error:
+                print(f"  ! {name}: {error}", flush=True)
                 failed.append(name)
+                reasons.append(f"{name}: {error}")
     # The person's own account pictures for this era (lot 12): folders or
     # .zip packs, byte for byte. Era names land on the era's own slots so
     # the logon/menu shows the HD picture where the medium's small one
@@ -2201,7 +2331,10 @@ def main():
             expected[name] = (f"user-pictures/{os.path.basename(pack_path)}:{entry}",
                               f"{name}.{ext}")
     if not assets:
-        raise SystemExit("nothing extracted")
+        first = reasons[0] if reasons else "no file could be read from this ISO"
+        raise SystemExit(
+            f"nothing could be extracted from {os.path.basename(args.iso)} "
+            f"for {args.era} -- first failure: {first}")
 
     era_dir = os.path.join(args.out, args.era)
     lines = [
@@ -2235,4 +2368,26 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    # The host window shows the last stderr line, so it is always one clear
+    # sentence -- never a bare "exit code: 1" (the owner's 2026-12-21 test
+    # showed exactly that for 3.11 and 7). The full traceback goes to
+    # stdout, which the host keeps in its per-era build log.
+    try:
+        main()
+    except SystemExit as exit_:
+        if isinstance(exit_.code, str) and exit_.code:
+            print(f"ERROR: {exit_.code}", file=sys.stderr, flush=True)
+            raise SystemExit(1)
+        raise
+    except MemoryError:
+        import traceback
+        traceback.print_exc()
+        print("ERROR: the extractor ran out of memory reading this ISO -- "
+              "install the 64-bit Python 3 from python.org and pick the ISO again",
+              file=sys.stderr, flush=True)
+        raise SystemExit(1)
+    except BaseException as error:  # noqa: BLE001 -- reported, never hidden
+        import traceback
+        traceback.print_exc()
+        print(f"ERROR: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
+        raise SystemExit(1)

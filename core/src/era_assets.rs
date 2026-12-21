@@ -299,6 +299,10 @@ pub const SOUND_NAVIGATE: &str = "sounds/navigate";
 pub const SOUND_EMPTY_RECYCLE_BIN: &str = "sounds/empty-recycle-bin";
 /// A menu command chosen (XP's pack; the other eras shipped no such file).
 pub const SOUND_MENU_COMMAND: &str = "sounds/menu-command";
+/// The era's startup sound, played when the bar starts in that era
+/// (Athrio, 2026-12-21: everything from the ISO, used as soon as
+/// extracted). Eras whose pack has none stay silent.
+pub const SOUND_STARTUP: &str = "sounds/startup";
 /// The pack cursors our own windows ask for by pointer shape.
 pub const CURSOR_NORMAL: &str = "cursors/normal";
 pub const CURSOR_TEXT: &str = "cursors/text";

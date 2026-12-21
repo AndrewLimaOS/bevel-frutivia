@@ -107,6 +107,16 @@ pub fn pack_icons<'a>(era: PackEra, names: impl IntoIterator<Item = &'a str>) ->
     icons
 }
 
+/// Loads the desktop/folder system pictures of `era` from the pack
+/// into the core painters' table (`era_icons::set_desktop_pack`), so
+/// the desktop and folder windows use the ISO's own icons at once.
+/// Called when a look loads and when a pack was just built.
+pub fn refresh_desktop_pack(era: PackEra) {
+    forget();
+    let icons = pack_icons(era, bevel_core::era_icons::DESKTOP_NAMES.iter().copied());
+    bevel_core::era_icons::set_desktop_pack(era, icons);
+}
+
 /// The Control Panel's pack pictures for a look: every applet and
 /// category of the catalogue, plus the Panel's own icon.
 pub fn control_panel_icons(look: bevel_core::control_panel::Look) -> PackIcons {

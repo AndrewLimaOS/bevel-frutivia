@@ -157,8 +157,8 @@ pub struct Layout {
 }
 
 pub fn layout(request: &Request, window: Rect) -> Layout {
-    let row_h = 38;
-    let top = window.y + 150;
+    let row_h = 36;
+    let top = window.y + 252;
     let rows = request
         .eras
         .iter()
@@ -187,15 +187,18 @@ impl Layout {
     }
 }
 
+/// The row title names the best, tested edition of the era (Athrio,
+/// 2026-12-21: be explicit that the best ISOs are the ones to use,
+/// the ones that were tested).
 pub fn era_title(era: PackEra) -> &'static str {
     match era {
-        PackEra::Win31 => "Windows 3.1",
-        PackEra::Win95 => "Windows 95",
-        PackEra::Win98 => "Windows 98",
-        PackEra::Win2000 => "Windows 2000",
-        PackEra::Xp => "Windows XP",
-        PackEra::Vista => "Windows Vista",
-        PackEra::Seven => "Windows 7",
+        PackEra::Win31 => "Windows 3.11 for Workgroups",
+        PackEra::Win95 => "Windows 95 OSR 2.5",
+        PackEra::Win98 => "Windows 98 Second Edition",
+        PackEra::Win2000 => "Windows 2000 Professional SP4",
+        PackEra::Xp => "Windows XP Professional SP3",
+        PackEra::Vista => "Windows Vista Ultimate SP2 x64",
+        PackEra::Seven => "Windows 7 Ultimate SP1 x64",
     }
 }
 
@@ -224,12 +227,19 @@ pub fn paint(fb: &mut Framebuffer, fonts: &Fonts, request: &Request, layout: &La
     let title = crate::text::segoe(22, true);
     title.draw(fb, 41, 29, "Bring your Windows ISOs", rgb(0x0A2438));
     title.draw(fb, 40, 28, "Bring your Windows ISOs", rgb(0xFFFFFF));
+    // Explicit, EN + PT (Athrio, 2026-12-21): the best editions are
+    // the tested ones, and perfect fidelity asks for them.
     let lines = [
         "Bevel Frutivia is faithful to each era with the icons, sounds, wallpapers,",
-        "logon screens and window dress from your own Windows ISO. Pick the ISOs",
-        "you have: each pack is built on this computer, the ISO is only read,",
-        "and nothing is sent anywhere. Without an ISO an era still runs, in a",
-        "reduced mode with drawn stand-ins instead of the era's own artwork.",
+        "logon screens and window dress from your own Windows ISO, read only,",
+        "built on this computer, nothing sent anywhere. Without an ISO an era",
+        "still runs reduced, with drawn stand-ins instead of its own artwork.",
+        "For perfect fidelity use the best editions, the tested ones named in",
+        "each row below: 3.11 for Workgroups, 95 OSR 2.5, 98 SE, 2000 Pro SP4,",
+        "XP Pro SP3, Vista Ultimate SP2 x64, 7 Ultimate SP1 x64. Other editions",
+        "may build only a partial pack. / Para fidelidade perfeita, use as",
+        "melhores edições, as testadas nomeadas em cada linha abaixo; outras",
+        "edições podem montar só um pacote parcial.",
     ];
     for (i, line) in lines.iter().enumerate() {
         fonts.regular.draw(fb, 40, 66 + i as i32 * (fonts.regular.height + 3), line, rgb(0xD8E6F2));

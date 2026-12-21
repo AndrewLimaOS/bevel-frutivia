@@ -3120,6 +3120,46 @@ impl Desktop {
     fn picture(&self, theme: &Theme, i: usize, selected: bool) -> Option<Icon> {
         let item = &self.items[i];
         let highlight = theme.colors.menu_highlight;
+        // The era pack's own picture first (Athrio, 2026-12-21: use
+        // everything from the ISOs as soon as it is extracted): My
+        // Computer, Recycle Bin, folder, drive, network, Control
+        // Panel and Printers come from the person's medium where the
+        // pack holds them; the measured drawing is the no-pack mode.
+        if !item.shortcut {
+            let pack_era = if self.xp || self.xp_window {
+                crate::era_assets::PackEra::Xp
+            } else {
+                match self.later {
+                    Some(BarStyle::Vista) => crate::era_assets::PackEra::Vista,
+                    Some(BarStyle::Seven) => crate::era_assets::PackEra::Seven,
+                    _ => crate::era_assets::PackEra::of(self.era, BarStyle::Classic),
+                }
+            };
+            let name = match &item.picture {
+                Picture::System(System::MyComputer | System::Computer) => Some("icons/my-computer"),
+                Picture::System(System::RecycleBin) => Some(if self.recycle_full {
+                    "icons/recycle-bin-full"
+                } else {
+                    "icons/recycle-bin-empty"
+                }),
+                Picture::System(System::MyNetworkPlaces | System::Network) => Some("icons/network"),
+                Picture::System(System::ControlPanel) => Some("icons/control-panel"),
+                Picture::Folder => Some("icons/folder"),
+                Picture::Art(Art::MyComputer) => Some("icons/my-computer"),
+                Picture::Art(Art::RecycleEmpty) => Some("icons/recycle-bin-empty"),
+                Picture::Art(Art::RecycleFull) => Some("icons/recycle-bin-full"),
+                Picture::Art(Art::Folder) => Some("icons/folder"),
+                Picture::Art(Art::Drive(_)) => Some("icons/drive"),
+                Picture::Art(Art::ControlPanel) => Some("icons/control-panel"),
+                Picture::Art(Art::Printers) => Some("icons/printers"),
+                _ => None,
+            };
+            if let Some(name) = name
+                && let Some(icon) = crate::era_icons::desktop_pack_icon(pack_era, name, ICON)
+            {
+                return Some(if selected { desktop_art::selected(&icon, highlight) } else { icon });
+            }
+        }
         if self.xp_window
             && !item.shortcut
             && let Some(icon) = self.xp_picture(i, ICON)

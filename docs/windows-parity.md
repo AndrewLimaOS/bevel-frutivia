@@ -950,3 +950,57 @@ not exist in this Ultimate medium, named rather than guessed.
 3.11 is real Workgroups content (WFWSETUP, fax, network drivers;
 568 files vs the 3.1 medium's 479) but lacks 256COLOR.BM_ and
 CHORD.WA_, which the kept 3.1 medium still supplies.
+
+Real-Windows extraction failures and fix (2026-12-21, Athrio's test of
+the `ec3bef8` package: 98/XP packs ready; 3.11, 95 OSR 2.5, Vista
+Ultimate and 7 failed). Causes found and fixed:
+- 95 "nothing extracted" and 3.11 "exit code: 1": `expand.exe` was
+  handed an existing folder as destination; with `-F` (and for a
+  single compressed file) the destination must include the file
+  name, so every Quantum/KWAJ file failed on Windows. cabextract on
+  Linux accepts a folder, which is why local proofs passed. The
+  extractor now passes an explicit destination file (with the
+  documented `-r` form as a second attempt), captures tool output
+  in the console code page, and never lets a tool prompt.
+- Vista "no UDF anchor": already fixed in `8128e66` (ISO9660 extent
+  fallback) but that commit was not in the tested package; it ships
+  now, hardened against malformed UDF trees.
+- 7 "exit code: 1": the host showed only the exit code and threw
+  the extractor's own words away. The host now prefers 64-bit
+  Python (`py -3-64` first), shows the extractor's plain `ERROR:`
+  sentence in the window, and writes the full run to
+  `iso-build-<era>.log` in the data folder; the extractor also
+  decompresses WIM/LZX with far less memory and turns MemoryError
+  into a plain sentence. The exact cause on that PC is named as
+  unconfirmed until the log speaks.
+- Speed: the Quantum cabinet set is written once and reused (was
+  copied per member); LZX/MSZIP cabinets go through the native tool
+  when present (expand.exe/cabextract/7-Zip) with the internal
+  reader as fallback; cabinet folders decompress once and cache.
+- Use everything as soon as extracted (Athrio, same day): desktop
+  and folder-window icons (Computer, Recycle Bin empty/full,
+  folder, drive, network, Control Panel, Printers) now come from
+  the pack first, refreshed on pack build, era/style change and
+  start, no restart; the era's startup sound plays from the pack.
+  Building a Vista/7 pack forces Aero glass on (bar, frames, orb,
+  reflections/glow from the measured parameters) and saves it, so
+  Vista Aero stands as soon as its ISO is extracted, like 7's.
+- Best editions, explicit (Athrio, same day): the ISO request
+  window, the Linux setup text, the extractor header, the LEIA-ME
+  and the README (EN + PT) all name the tested editions -- 3.11 for
+  Workgroups, 95 OSR 2.5, 98 SE, 2000 Pro SP4, XP Pro SP3, Vista
+  Ultimate SP2 x64, 7 Ultimate SP1 x64 -- and say other editions
+  may build only a partial pack. 3.11 is recognised by `311` in the
+  file name and by WFWSETUP.DL_ on the medium.
+- Still not pack art, named: My Documents/User Files and Internet
+  Explorer desktop icons (resource ids not measured on the media),
+  Start-menu fixed entries beyond lots 3-10 wiring, IE toolbar
+  pictures (IE6 sheet), games' own artwork beyond exe icons
+  (recreated measured), 95 applet/tray/game/logon icon lists (not
+  yet listed like 98's), 3.1 icons/cursors (embedded in drivers on
+  the medium), Vista caption buttons / 7 min-max widths
+  (provisional), hidden-icons arrow glyph, 7 "View by" cycling,
+  Linux tray/demo/fixed entries and login themes reading the pack,
+  animated .ani cursors (still shapes only). KWAJ decompression
+  needs expand.exe, so 3.11's pack builds on Windows; on Linux the
+  failure is a plain sentence naming expand.exe.

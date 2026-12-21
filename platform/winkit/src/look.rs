@@ -50,6 +50,13 @@ pub fn load() -> (Era, Look) {
 /// bar's XP style holds it (`theme::WINXP`: every window then gets XP's frame, `luna`; XP folder windows).
 fn for_settings(settings: &config::Config, scale: Scale) -> Look {
     bevel_core::luna::set_upscaled(settings.xp_upscaled);
+    // The era pack's desktop pictures, for the core painters: a pack
+    // built from the person's ISO is used by every surface at once
+    // (Athrio, 2026-12-21), refreshed here on every look load.
+    crate::era_pack::refresh_desktop_pack(bevel_core::era_assets::PackEra::of(
+        settings.era,
+        settings.bar_style,
+    ));
     let look = for_look(settings.era, settings.colors, scale);
     if xp_frame(settings.bar_style) {
         Look { theme: &theme::WINXP_DIALOGS, ..look }

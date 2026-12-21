@@ -879,7 +879,7 @@ fn solitaire_cases(out: &mut Vec<Case>, f95: &Fonts, f2k: &Fonts) {
                     let row = if matches!(state, "menu-game-selected" | "menu-game-after-move") { 2 } else { 0 };
                     window.show_menu(Some(title));
                     window.reached_by_keyboard(true);
-                    window.menu_status = Some(command_at(era, title, row).unwrap().status(era));
+                    window.menu_status = Some(command_at(era, title, row, false).unwrap().status(era));
                     (title, row)
                 });
                 window.layout(fonts);

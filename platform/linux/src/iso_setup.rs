@@ -100,6 +100,13 @@ pub fn run() -> Result<(), String> {
     println!("logon screens and window dress from your own Windows ISO. Each pack is");
     println!("built on this computer, the ISO is only read, and nothing is sent");
     println!("anywhere. Without an ISO an era still runs in a reduced mode.");
+    println!("For perfect fidelity use the best editions, the tested ones:");
+    println!("  Windows 3.11 for Workgroups, Windows 95 OSR 2.5, Windows 98 Second");
+    println!("  Edition, Windows 2000 Professional SP4, Windows XP Professional SP3,");
+    println!("  Windows Vista Ultimate SP2 x64, Windows 7 Ultimate SP1 x64.");
+    println!("Other editions may build only a partial pack.");
+    println!("Para fidelidade perfeita, use as melhores edições, as testadas acima;");
+    println!("outras edições podem montar só um pacote parcial.");
     for (era, state) in request.eras.clone() {
         if state == EraState::Ready {
             // At any time (Athrio, 2026-12-21): a ready era's ISO can be
@@ -124,13 +131,31 @@ pub fn run() -> Result<(), String> {
             println!("{}: building the pack from {} …", era_title(era), iso);
             request.building(era);
             let result = std::process::Command::new("python3")
+                .arg("-u")
                 .arg(&script)
                 .args(["--era", era.dir(), "--iso", &iso, "--out"])
                 .arg(assets_dir())
-                .status();
+                .stdin(std::process::Stdio::null())
+                .output();
             let outcome = match result {
-                Ok(status) if status.success() => Ok(()),
-                Ok(status) => Err(format!("extractor exited with {status}")),
+                Ok(out) => {
+                    print!("{}", String::from_utf8_lossy(&out.stdout));
+                    eprint!("{}", String::from_utf8_lossy(&out.stderr));
+                    if out.status.success() {
+                        Ok(())
+                    } else {
+                        // The extractor's clear ERROR sentence, never a
+                        // bare exit code (Athrio's 2026-12-21 test).
+                        let stderr = String::from_utf8_lossy(&out.stderr);
+                        Err(stderr
+                            .lines()
+                            .rev()
+                            .map(str::trim)
+                            .find(|l| l.starts_with("ERROR:"))
+                            .map(|l| l.trim_start_matches("ERROR:").trim().to_string())
+                            .unwrap_or_else(|| format!("extractor exited with {}", out.status)))
+                    }
+                }
                 Err(e) => Err(format!("cannot run python3: {e}")),
             };
             if let Err(words) = &outcome {

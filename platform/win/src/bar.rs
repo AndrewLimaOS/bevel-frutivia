@@ -1076,6 +1076,17 @@ pub fn run() -> u32 {
     }
 
     let mut settings = load_settings();
+    // The era pack's desktop pictures from the start (Athrio,
+    // 2026-12-21: everything from the ISOs, used as soon as extracted).
+    bevel_winkit::era_pack::refresh_desktop_pack(bevel_core::era_assets::PackEra::of(
+        settings.era,
+        settings.bar_style,
+    ));
+    // The era's own startup sound from the pack, when it has one.
+    crate::era_assets::play(
+        bevel_core::era_assets::PackEra::of(settings.era, settings.bar_style),
+        bevel_core::era_assets::SOUND_STARTUP,
+    );
     let saved_style = settings.bar_style;
     // The way back after a failure (the review of brief 112): the bar stopped by an error in a
     // style other than the classic one last time: the classic style for this run, said at every
@@ -5449,6 +5460,31 @@ pub fn own_click(key: tray::Key, button: tray::Button) -> bool {
     true
 }
 
+/// Vista/7 Aero on, with transparency and window glass (Athrio,
+/// 2026-12-21: "Tem que ter Aero do Windows Vista também ao extrair"):
+/// building the Vista (or 7) pack turns Aero on even if it was ticked
+/// off, saved to settings.txt, so the bar, Start menu and our own
+/// windows take the measured OpenGlass-style glass at once. No system
+/// file is touched and nothing is injected: the glass is our own
+/// windows' painting over a captured, blurred backdrop.
+fn enable_aero() {
+    let changed = with_app(|app| {
+        let was = (app.seven_aero, app.seven_transparency, app.glass.enabled);
+        app.seven_aero = true;
+        app.seven_transparency = true;
+        app.glass.enabled = true;
+        was != (true, true, true)
+    })
+    .unwrap_or(false);
+    if changed {
+        save_setting("seven_aero", "yes");
+        save_setting("seven_transparency", "yes");
+        save_setting("glass", "yes");
+        log("ISO request: Vista/7 pack built; Aero glass on");
+    }
+    aero_check(true);
+}
+
 /// Paints the bar again (a choice of notification icons changed: GitHub issue 13).
 pub fn repaint() {
     let bar = BAR_HWND.load(Ordering::SeqCst) as HWND;
@@ -5953,6 +5989,8 @@ fn set_era_saving(bar: HWND, era: Era, style: theme::BarStyle, save: bool) {
         log("size: the question about a size was left unanswered by a change of style; nothing saved");
     }
     crate::failsafe::style_now(style);
+    // The new era's pack pictures for the desktop/folder painters.
+    bevel_winkit::era_pack::refresh_desktop_pack(bevel_core::era_assets::PackEra::of(era, style));
     // Out of Aero (into any other look, 3.1's included, whose hidden bar is never painted): its
     // glass is no longer read nor its windows heard, and a peek or the previews end.
     aero_check(true);
@@ -7050,10 +7088,25 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         m if m == WM_BAR_ISO.id() => {
             if wparam == 1 {
-                if crate::iso_setup::poll() {
+                let built = crate::iso_setup::poll();
+                if !built.is_empty() {
                     // A pack was built from the person's ISO: the active era
                     // reflects it at once (bar, desktop, programs), no restart.
+                    // Athrio, 2026-12-21: use everything from the ISOs as soon
+                    // as it is extracted, and Vista's Aero turns on with its
+                    // pack, as 7's does.
+                    if built.iter().any(|era| {
+                        matches!(era, bevel_core::era_assets::PackEra::Vista | bevel_core::era_assets::PackEra::Seven)
+                    }) {
+                        enable_aero();
+                    }
+                    if let Some((era, style)) = with_app(|app| (app.era, app.bar_style)) {
+                        bevel_winkit::era_pack::refresh_desktop_pack(
+                            bevel_core::era_assets::PackEra::of(era, style),
+                        );
+                    }
                     repaint();
+                    sync_desktop();
                     kit::tell_programs_look_changed();
                     properties_window::look_changed();
                     log("ISO request: pack built; the era reloaded from it");

@@ -431,6 +431,39 @@ pub fn live_wants(d: &Desktop, scale: Scale) -> Vec<(String, i32)> {
 pub fn final_picture(d: &Desktop, i: usize, scale: Scale, live: LivePictures) -> Option<Icon> {
     let item = d.items.get(i)?;
     let n = scale.len(d.icon_px()).max(1);
+    // The era pack's own picture first (Athrio, 2026-12-21): Computer,
+    // Recycle Bin, Network, Control Panel and folders from the
+    // person's Vista/7 ISO where the pack holds them, at the size
+    // shown; the code-drawn picture is the no-pack mode.
+    let pack_era = match d.later_style() {
+        Some(BarStyle::Vista) => Some(crate::era_assets::PackEra::Vista),
+        Some(BarStyle::Seven) => Some(crate::era_assets::PackEra::Seven),
+        _ => None,
+    };
+    let pack_name = match &item.picture {
+        Shown::System(System::Computer | System::MyComputer) => Some("icons/my-computer"),
+        Shown::System(System::RecycleBin) => Some(if d.recycle_full {
+            "icons/recycle-bin-full"
+        } else {
+            "icons/recycle-bin-empty"
+        }),
+        Shown::System(System::Network | System::MyNetworkPlaces) => Some("icons/network"),
+        Shown::System(System::ControlPanel) => Some("icons/control-panel"),
+        Shown::Folder => Some("icons/folder"),
+        _ => None,
+    };
+    if let (Some(era), Some(name)) = (pack_era, pack_name)
+        && let Some(icon) = crate::era_icons::desktop_pack_icon(era, name, n)
+    {
+        let mut icon = icon;
+        if item.shortcut {
+            let arrow = drawn(Drawn::Arrow, n);
+            for (p, a) in icon.pixels.iter_mut().zip(&arrow.pixels) {
+                *p = over(*p, *a);
+            }
+        }
+        return Some(icon);
+    }
     let mut icon = match &item.picture {
         Shown::System(s) => drawn(Drawn::System(*s, d.recycle_full), n),
         Shown::Folder => drawn(Drawn::Folder, n),

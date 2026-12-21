@@ -17,6 +17,20 @@ Work in progress. There is no public release yet — development happens on the 
 - **Your ISO, your assets.** Faithful icons, sounds, wallpapers and cursors are extracted locally, byte for byte, from an installation ISO *you* provide. The ISO is opened read-only, its SHA-256 is checked before and after, and nothing is uploaded anywhere. No Microsoft assets are embedded in the public package. Without an ISO, the program still runs in a reduced mode with original artwork — and says so.
 - **Login screens by era, honestly.** The era login screens are recreated as surfaces of the program. On Windows there is no password field: Windows itself asks for your password, never Bevel Frutivia.
 
+## Use the best ISOs — the tested editions
+
+For perfect fidelity, each era's asset pack must be extracted from **the best official edition of that era — the editions this project was tested against**:
+
+- **Windows 3.11 for Workgroups**
+- **Windows 95 OSR 2.5**
+- **Windows 98 Second Edition**
+- **Windows 2000 Professional SP4**
+- **Windows XP Professional SP3** (x86)
+- **Windows Vista Ultimate SP2 x64**
+- **Windows 7 Ultimate SP1 x64**
+
+These are the tested editions: the extractor's file lists were measured on them, and as soon as a pack is extracted every surface of the era uses its files (taskbar, Start menu, desktop, windows, Control Panel, tray/clock/Wi-Fi, login screens, games, Internet Explorer, gadgets, themes, sounds, cursors, icons — Vista/7 Aero glass included), with no restart. Other editions may still build a pack, but it can be partial: files that edition does not carry are named and those surfaces stay in the reduced mode. You provide your own ISO; nothing Microsoft-owned is distributed here.
+
 ## Platforms
 
 - **Windows 10/11** — classic desktop shell over your current system, no system files changed.
@@ -59,6 +73,20 @@ Em desenvolvimento. Ainda não há release pública — o trabalho acontece na b
 - **O sabor Frutivia é próprio.** Vidro aqua, bolhas e identidade Frutivia, em vez de cópia de qualquer era do Windows.
 - **Sua ISO, seus assets.** Ícones, sons, papéis de parede e cursores fiéis são extraídos localmente, byte a byte, de uma ISO de instalação *sua*. A ISO é aberta somente-leitura, o SHA-256 é conferido antes e depois, e nada é enviado para lugar nenhum. Nenhum asset da Microsoft vai embutido no pacote público. Sem ISO, o programa roda em modo reduzido com arte original — e avisa isso.
 - **Login por era, com honestidade.** As telas de login das eras são recriadas como superfícies do programa. No Windows não há campo de senha: quem pede sua senha é o Windows, nunca o Bevel Frutivia.
+
+## Use as melhores ISOs — as edições testadas
+
+Para fidelidade perfeita, o pacote de cada era tem que ser extraído da **melhor edição oficial daquela era — as edições contra as quais este projeto foi testado**:
+
+- **Windows 3.11 for Workgroups**
+- **Windows 95 OSR 2.5**
+- **Windows 98 Second Edition**
+- **Windows 2000 Professional SP4**
+- **Windows XP Professional SP3** (x86)
+- **Windows Vista Ultimate SP2 x64**
+- **Windows 7 Ultimate SP1 x64**
+
+Essas são as edições testadas: as listas de arquivos do extrator foram medidas nelas, e assim que um pacote é extraído todas as superfícies da era passam a usar os arquivos dele (barra de tarefas, menu Iniciar, desktop, janelas, Painel de Controle, bandeja/relógio/Wi-Fi, telas de login, jogos, Internet Explorer, gadgets, temas, sons, cursores, ícones — incluindo o vidro Aero do Vista/7), sem reiniciar. Outras edições podem montar um pacote, mas ele pode ser parcial: os arquivos que aquela edição não tem são nomeados e essas superfícies ficam no modo reduzido. A ISO é sua; nada da Microsoft é distribuído aqui.
 
 ## Plataformas
 

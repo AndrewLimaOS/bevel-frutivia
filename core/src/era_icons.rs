@@ -53,6 +53,51 @@ pub fn sized(icons: &PackIcons, name: &str, size: i32) -> Option<Icon> {
     icons.get(name).map(|icon| icon.downscaled(size))
 }
 
+/// The desktop/folder system pictures every era's pack carries (the
+/// extractor's `_icons` / `_aero_icons`): My Computer/Computer, folder,
+/// drive, network, Recycle Bin empty/full, Control Panel, Printers.
+/// Athrio, 2026-12-21: "tem que usar tudo das ISOs assim que extrair" --
+/// these were extracted but the desktop still drew its measured
+/// pictures; now the pack's own stand first wherever they show.
+pub const DESKTOP_NAMES: [&str; 8] = [
+    "icons/my-computer",
+    "icons/folder",
+    "icons/drive",
+    "icons/network",
+    "icons/recycle-bin-empty",
+    "icons/recycle-bin-full",
+    "icons/control-panel",
+    "icons/printers",
+];
+
+/// This process's desktop pack pictures, by era, as the host loaded
+/// them from the person's pack (verified against the manifest). A
+/// process-wide table because the core painters (desktop, folder
+/// windows, Vista/7 desktop) ask from inside painting, as `icon_style`
+/// does; the host refills it when a pack is built or the look changes,
+/// so a fresh extraction is used at once, no restart.
+static DESKTOP_PACK: std::sync::Mutex<Option<(crate::era_assets::PackEra, PackIcons)>> =
+    std::sync::Mutex::new(None);
+
+/// Hands the process the desktop pack pictures of `era` (empty: the
+/// no-pack mode, code-drawn pictures stand).
+pub fn set_desktop_pack(era: crate::era_assets::PackEra, icons: PackIcons) {
+    if let Ok(mut guard) = DESKTOP_PACK.lock() {
+        *guard = Some((era, icons));
+    }
+}
+
+/// The pack's desktop picture `name` for `era` at `size`, or `None`
+/// (no pack, another era loaded, or the pack has no such file).
+pub fn desktop_pack_icon(era: crate::era_assets::PackEra, name: &str, size: i32) -> Option<Icon> {
+    let guard = DESKTOP_PACK.lock().ok()?;
+    let (loaded, icons) = guard.as_ref()?;
+    if *loaded != era {
+        return None;
+    }
+    sized(icons, name, size)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -72,6 +117,25 @@ mod tests {
         }
         assert_eq!(applet_name("mouse"), "icons/applet-mouse");
         assert_eq!(tray_name("battery-low"), "icons/tray-battery-low");
+    }
+
+    #[test]
+    fn desktop_pack_icon_is_the_loaded_eras_only() {
+        let mut icons = PackIcons::new();
+        icons.insert(
+            "icons/my-computer".to_string(),
+            Icon { width: 48, height: 48, pixels: vec![0xFF445566; 48 * 48] },
+        );
+        set_desktop_pack(crate::era_assets::PackEra::Vista, icons);
+        let icon = desktop_pack_icon(crate::era_assets::PackEra::Vista, "icons/my-computer", 32)
+            .expect("the Vista pack's Computer");
+        assert_eq!((icon.width, icon.height), (32, 32));
+        assert!(
+            desktop_pack_icon(crate::era_assets::PackEra::Seven, "icons/my-computer", 32).is_none(),
+            "another era's pack never stands in"
+        );
+        set_desktop_pack(crate::era_assets::PackEra::Vista, PackIcons::new());
+        assert!(desktop_pack_icon(crate::era_assets::PackEra::Vista, "icons/my-computer", 32).is_none());
     }
 
     #[test]
