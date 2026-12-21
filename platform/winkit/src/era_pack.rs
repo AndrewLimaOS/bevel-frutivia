@@ -22,6 +22,10 @@ pub fn pack_root() -> PathBuf {
 }
 
 fn manifest(era: PackEra) -> Option<Manifest> {
+    // A pack switched off in Add ISOs (unticked) is not used at all.
+    if pack_root().join(era.dir()).join("disabled").is_file() {
+        return None;
+    }
     let path = pack_root().join(era.dir()).join("manifest.txt");
     let text = std::fs::read_to_string(&path).ok()?;
     let (manifest, warnings) = pack::parse_manifest(&text);

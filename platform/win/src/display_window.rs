@@ -33,6 +33,11 @@ const TEST_PICTURE: &str = "bevel95-test-picture.png";
 
 /// Each look's choice in effect (95, 98, 2000), as read from background.txt.
 static CHOICES: Mutex<Option<[Choice; 3]>> = Mutex::new(None);
+/// Which looks the person has actually chosen for (background.txt
+/// carries their lines, or they applied a choice this run): a look
+/// never chosen takes its classic wallpaper from the era pack at the
+/// start; a chosen (None) stays plain (Athrio, 2026-12-21).
+static CHOSEN: Mutex<[bool; 3]> = Mutex::new([false; 3]);
 /// The XP style's choice in effect (background.txt's "xp" lines; XP's own Bliss stretched without
 /// them).
 static XP_CHOICE: Mutex<Option<Choice>> = Mutex::new(None);
@@ -64,6 +69,9 @@ pub fn load() {
     if let Ok(mut c) = XP_CHOICE.lock() {
         *c = Some(xp);
     }
+    if let Ok(mut c) = CHOSEN.lock() {
+        *c = Era::ALL.map(|era| text.as_deref().is_some_and(|t| display::chosen_in(t, era)));
+    }
     let chosen = choices.iter().filter(|c| **c != Choice::plain()).count();
     if chosen > 0 {
         log(&format!("background.txt: a wallpaper or pattern chosen for {chosen} of the looks"));
@@ -87,6 +95,11 @@ pub fn choice(era: Era) -> Choice {
 /// The look's choice in effect (without a live test's).
 fn saved(era: Era) -> Choice {
     CHOICES.lock().ok().and_then(|c| c.as_ref().map(|all| all[index(era)].clone())).unwrap_or_default()
+}
+
+/// Whether the person has chosen a background for `era` themselves.
+pub fn chosen(era: Era) -> bool {
+    CHOSEN.lock().map(|c| c[index(era)]).unwrap_or(false)
 }
 
 /// What the XP desktop shows: the XP style's choice in effect.
@@ -122,6 +135,9 @@ fn put_in_effect_xp(choice: Choice) {
 fn put_in_effect(era: Era, choice: Choice) {
     if let Ok(mut c) = CHOICES.lock() {
         c.get_or_insert_with(Default::default)[index(era)] = choice.clone();
+    }
+    if let Ok(mut c) = CHOSEN.lock() {
+        c[index(era)] = true;
     }
     // A live test's choice never hides what the person chose.
     drop_test();

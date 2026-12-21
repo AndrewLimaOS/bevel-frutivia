@@ -61,6 +61,12 @@ pub enum EraState {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Request {
     pub eras: Vec<(PackEra, EraState)>,
+    /// Per era, whether it is ticked to go with (Athrio, 2026-12-21:
+    /// "Tinha que ter a opção de ir com todos as ISOs escolhidas ou ir
+    /// só com uma quantidade escolhidas, nem que seja só uma"). A ready
+    /// era unticked is left out -- its pack is switched off, not
+    /// deleted -- and a chosen ISO unticked is not built.
+    pub included: Vec<bool>,
     /// The keyboard's row.
     pub selected: usize,
 }
@@ -71,24 +77,81 @@ pub enum Action {
     Repaint,
     /// Open the file picker for this era.
     Browse(PackEra),
+    /// Tick or untick this era.
+    Toggle(PackEra),
     /// Build the packs for every chosen ISO.
     Build,
-    /// Continue without (the remaining) packs: the reduced mode.
+    /// Continue without any ISO at all: every pack switched off, the
+    /// reduced mode in every era.
     ContinueReduced,
-    /// Every era the person chose is ready: continue faithful.
+    /// Continue with the ticked ISOs (one is enough): faithful where
+    /// their packs stand, reduced where they do not.
     Continue,
 }
 
 impl Request {
     /// A request over the eras, `ready` naming the packs already built.
     pub fn new(ready: &[PackEra]) -> Request {
+        Request::with_switched_off(ready, &[])
+    }
+
+    /// As `new`, with `off` naming ready packs the person switched off
+    /// last time: they stand ready but unticked, so ticking one brings
+    /// its pack back without picking the ISO again.
+    pub fn with_switched_off(ready: &[PackEra], off: &[PackEra]) -> Request {
         Request {
             eras: ERAS
                 .iter()
                 .map(|&era| (era, if ready.contains(&era) { EraState::Ready } else { EraState::Missing }))
                 .collect(),
+            included: ERAS.iter().map(|era| !off.contains(era)).collect(),
             selected: 0,
         }
+    }
+
+    /// Ticks or unticks an era.
+    pub fn toggle(&mut self, era: PackEra) {
+        if let Some(i) = ERAS.iter().position(|e| *e == era) {
+            self.included[i] = !self.included[i];
+        }
+    }
+
+    /// Whether this era is ticked to go with.
+    pub fn is_included(&self, era: PackEra) -> bool {
+        ERAS.iter().position(|e| *e == era).is_some_and(|i| self.included[i])
+    }
+
+    /// How many ticked eras have a pack ready or an ISO chosen: the
+    /// number the primary button names.
+    pub fn selected_count(&self) -> usize {
+        self.eras
+            .iter()
+            .zip(&self.included)
+            .filter(|((_, state), included)| {
+                **included && matches!(state, EraState::Ready | EraState::Chosen(_))
+            })
+            .count()
+    }
+
+    /// The ticked eras whose pack stands ready.
+    pub fn included_ready(&self) -> Vec<PackEra> {
+        self.eras
+            .iter()
+            .zip(&self.included)
+            .filter(|((_, state), included)| **included && *state == EraState::Ready)
+            .map(|((era, _), _)| *era)
+            .collect()
+    }
+
+    /// The unticked eras whose pack stands ready: continuing switches
+    /// these off (the pack stays on disk, unused).
+    pub fn excluded_ready(&self) -> Vec<PackEra> {
+        self.eras
+            .iter()
+            .zip(&self.included)
+            .filter(|((_, state), included)| !**included && *state == EraState::Ready)
+            .map(|((era, _), _)| *era)
+            .collect()
     }
 
     /// Whether the request needs to stand at all: some era has no pack.
@@ -99,6 +162,10 @@ impl Request {
     pub fn choose(&mut self, era: PackEra, path: String) {
         if let Some((_, state)) = self.eras.iter_mut().find(|(e, _)| *e == era) {
             *state = EraState::Chosen(path);
+        }
+        // Picking an ISO is choosing to go with it.
+        if let Some(i) = ERAS.iter().position(|e| *e == era) {
+            self.included[i] = true;
         }
     }
 
@@ -117,60 +184,78 @@ impl Request {
         }
     }
 
-    /// The eras with an ISO chosen and waiting to build.
+    /// The ticked eras with an ISO chosen and waiting to build.
     pub fn chosen(&self) -> Vec<(PackEra, &str)> {
         self.eras
             .iter()
-            .filter_map(|(era, state)| match state {
-                EraState::Chosen(path) => Some((*era, path.as_str())),
+            .zip(&self.included)
+            .filter_map(|((era, state), included)| match (included, state) {
+                (true, EraState::Chosen(path)) => Some((*era, path.as_str())),
                 _ => None,
             })
             .collect()
     }
 
-    /// The primary button's meaning: build what was chosen; else
-    /// continue (faithful where packs stand, reduced where they do not).
+    /// The primary button's meaning: build the ticked ISOs chosen;
+    /// else continue with the ticked packs that stand (even one);
+    /// with none ticked it is the without-any road, said plainly.
     pub fn primary(&self) -> Action {
         if !self.chosen().is_empty() {
             Action::Build
-        } else if self.needed() {
-            Action::ContinueReduced
-        } else {
+        } else if self.selected_count() > 0 {
             Action::Continue
+        } else {
+            Action::ContinueReduced
         }
     }
 
-    pub fn primary_label(&self) -> &'static str {
+    /// The primary button's words, EN + PT, naming how many ISOs go
+    /// with the person (Athrio, 2026-12-21: all of them or only a
+    /// chosen quantity, even just one -- never a bare "continue
+    /// without ISOs" while packs stand ready).
+    pub fn primary_label(&self) -> String {
+        let n = self.selected_count();
         match self.primary() {
-            Action::Build => "Build the packs from my ISOs",
-            Action::ContinueReduced => "Continue without ISOs (reduced mode)",
-            _ => "Continue",
+            Action::Build => format!("Build {n} selected ISO(s) / Montar {n} ISO(s) selecionada(s)"),
+            Action::Continue => {
+                format!("Continue with {n} selected ISO(s) / Continuar com {n} ISO(s) selecionada(s)")
+            }
+            _ => "Continue without any ISO / Continuar sem nenhuma ISO".to_string(),
         }
+    }
+
+    /// The separate button beside it: no ISO at all, every era reduced.
+    pub fn without_any_label() -> &'static str {
+        "Without any ISO / Sem nenhuma ISO"
     }
 }
 
 /// Where everything stands in a `w`×`h` window: one row per era with
-/// its Browse button, and the primary button along the bottom.
+/// its tick box and Browse button, the primary button (continue with
+/// the ticked ISOs) and, beside it, the without-any-ISO button.
 pub struct Layout {
-    pub rows: Vec<(PackEra, Rect, Rect)>, // era, row, browse button
+    pub rows: Vec<(PackEra, Rect, Rect, Rect)>, // era, row, browse button, tick box
     pub primary: Rect,
+    pub without_any: Rect,
 }
 
 pub fn layout(request: &Request, window: Rect) -> Layout {
-    let row_h = 36;
-    let top = window.y + 252;
+    let row_h = 34;
+    let top = window.y + 262;
     let rows = request
         .eras
         .iter()
         .enumerate()
         .map(|(i, (era, _))| {
-            let row = Rect::new(window.x + 40, top + i as i32 * (row_h + 6), window.w - 80, row_h);
-            let browse = Rect::new(row.right() - 118, row.y + 7, 110, 30);
-            (*era, row, browse)
+            let row = Rect::new(window.x + 40, top + i as i32 * (row_h + 5), window.w - 80, row_h);
+            let browse = Rect::new(row.right() - 118, row.y + 5, 110, 26);
+            let tick = Rect::new(row.x + 10, row.y + 8, 18, 18);
+            (*era, row, browse, tick)
         })
         .collect();
-    let primary = Rect::new(window.x + 40, window.bottom() - 64, window.w - 80, 40);
-    Layout { rows, primary }
+    let primary = Rect::new(window.x + 40, window.bottom() - 64, window.w - 80 - 296, 40);
+    let without_any = Rect::new(primary.right() + 8, primary.y, 288, 40);
+    Layout { rows, primary, without_any }
 }
 
 impl Layout {
@@ -178,7 +263,13 @@ impl Layout {
         if self.primary.contains(x, y) {
             return request.primary();
         }
-        for (era, _, browse) in &self.rows {
+        if self.without_any.contains(x, y) {
+            return Action::ContinueReduced;
+        }
+        for (era, _, browse, tick) in &self.rows {
+            if tick.contains(x, y) {
+                return Action::Toggle(*era);
+            }
             if browse.contains(x, y) {
                 return Action::Browse(*era);
             }
@@ -240,18 +331,31 @@ pub fn paint(fb: &mut Framebuffer, fonts: &Fonts, request: &Request, layout: &La
         "may build only a partial pack. / Para fidelidade perfeita, use as",
         "melhores edições, as testadas nomeadas em cada linha abaixo; outras",
         "edições podem montar só um pacote parcial.",
+        "Tick only the ISOs you want to go with -- all of them, or just one.",
+        "Marque só as ISOs que quiser levar -- todas, ou nem que seja uma só.",
     ];
     for (i, line) in lines.iter().enumerate() {
         fonts.regular.draw(fb, 40, 66 + i as i32 * (fonts.regular.height + 3), line, rgb(0xD8E6F2));
     }
-    for (i, (era, row, browse)) in layout.rows.iter().enumerate() {
+    for (i, (era, row, browse, tick)) in layout.rows.iter().enumerate() {
         let state = &request.eras[i].1;
         let ready = *state == EraState::Ready;
-        fb.fill(*row, if ready { rgb(0x1E4A3A) } else { rgb(0x14324A) });
+        let included = request.included[i];
+        fb.fill(*row, if ready && included { rgb(0x1E4A3A) } else { rgb(0x14324A) });
         fb.frame(*row, rgb(0x7FB2D9), rgb(0x7FB2D9));
-        fonts.bold.draw(fb, row.x + 14, row.y + 6, era_title(*era), rgb(0xFFFFFF));
-        let words = fonts.regular.elide(&state_words(state), row.w - 150);
-        fonts.regular.draw(fb, row.x + 14, row.y + 6 + fonts.bold.height + 2, &words, rgb(0xB9D2E8));
+        // The tick box: go with this era's ISO, or leave it out.
+        fb.fill(*tick, rgb(0xFFFFFF));
+        fb.frame(*tick, rgb(0x7FB2D9), rgb(0x7FB2D9));
+        if included {
+            for d in 0..5 {
+                fb.hline(tick.x + 3 + d, tick.y + 9 + d / 2, 2, rgb(0x1E6A3A));
+                fb.hline(tick.x + 7 + d, tick.y + 11 - d, 2, rgb(0x1E6A3A));
+            }
+        }
+        let ink = if included { rgb(0xFFFFFF) } else { rgb(0x8AA4B8) };
+        fonts.bold.draw(fb, row.x + 40, row.y + 4, era_title(*era), ink);
+        let words = fonts.regular.elide(&state_words(state), row.w - 176);
+        fonts.regular.draw(fb, row.x + 40, row.y + 4 + fonts.bold.height + 1, &words, rgb(0xB9D2E8));
         // Every era keeps its button: a ready era's ISO can be replaced at any time
         // (Athrio, 2026-12-21), rebuilding only that era's pack.
         fb.fill(*browse, rgb(0x2E6DA8));
@@ -264,8 +368,14 @@ pub fn paint(fb: &mut Framebuffer, fonts: &Fonts, request: &Request, layout: &La
     fb.fill(primary, rgb(0x2E7DA8));
     fb.frame(primary, rgb(0xFFFFFF), rgb(0xFFFFFF));
     let label = request.primary_label();
-    let x = primary.x + (primary.w - fonts.bold.measure(label)) / 2;
-    fonts.bold.draw(fb, x, primary.y + (primary.h - fonts.bold.height) / 2, label, rgb(0xFFFFFF));
+    let x = primary.x + (primary.w - fonts.bold.measure(&label)) / 2;
+    fonts.bold.draw(fb, x, primary.y + (primary.h - fonts.bold.height) / 2, &label, rgb(0xFFFFFF));
+    let without = layout.without_any;
+    fb.fill(without, rgb(0x1B4258));
+    fb.frame(without, rgb(0x7FB2D9), rgb(0x7FB2D9));
+    let label = Request::without_any_label();
+    let x = without.x + (without.w - fonts.bold.measure(label)) / 2;
+    fonts.bold.draw(fb, x, without.y + (without.h - fonts.bold.height) / 2, label, rgb(0xD8E6F2));
 }
 
 #[cfg(test)]
@@ -276,19 +386,39 @@ mod tests {
     fn request_flow() {
         let mut request = Request::new(&[PackEra::Xp]);
         assert!(request.needed());
-        assert_eq!(request.primary(), Action::ContinueReduced);
+        // One pack ready and ticked is enough to continue with it --
+        // never a bare "continue without ISOs" while it stands.
+        assert_eq!(request.primary(), Action::Continue);
+        assert_eq!(request.selected_count(), 1);
+        assert!(request.primary_label().contains("Continue with 1 selected"));
         request.choose(PackEra::Seven, "/isos/win7.iso".into());
         assert_eq!(request.primary(), Action::Build);
         assert_eq!(request.chosen(), vec![(PackEra::Seven, "/isos/win7.iso")]);
         request.building(PackEra::Seven);
         request.built(PackEra::Seven, Ok(()));
-        assert_eq!(request.primary(), Action::ContinueReduced, "other eras still missing");
+        assert_eq!(request.primary(), Action::Continue, "go with the two that stand");
+        assert_eq!(request.selected_count(), 2);
+        // Unticking down to one, then to none.
+        request.toggle(PackEra::Xp);
+        assert_eq!(request.selected_count(), 1);
+        assert_eq!(request.excluded_ready(), vec![PackEra::Xp]);
+        assert_eq!(request.primary(), Action::Continue);
+        request.toggle(PackEra::Seven);
+        assert_eq!(request.selected_count(), 0);
+        assert_eq!(request.primary(), Action::ContinueReduced);
+        request.toggle(PackEra::Seven);
+        assert_eq!(request.primary(), Action::Continue);
         // A ready era can be given another ISO at any time: its button stands and
         // choosing again rebuilds only that era.
         let mut again = Request::new(&ERAS);
         let lay = layout(&again, Rect::new(0, 0, 900, 640));
-        let (_, _, browse) = lay.rows[6];
+        let (_, _, browse, tick) = lay.rows[6];
         assert_eq!(lay.hit(&again, browse.x + 2, browse.y + 2), Action::Browse(PackEra::Seven));
+        assert_eq!(lay.hit(&again, tick.x + 2, tick.y + 2), Action::Toggle(PackEra::Seven));
+        assert_eq!(
+            lay.hit(&again, lay.without_any.x + 2, lay.without_any.y + 2),
+            Action::ContinueReduced
+        );
         again.choose(PackEra::Seven, "/isos/win7-new.iso".into());
         assert_eq!(again.chosen(), vec![(PackEra::Seven, "/isos/win7-new.iso")]);
         assert_eq!(again.primary(), Action::Build);
@@ -296,8 +426,18 @@ mod tests {
         assert!(!all.needed());
         assert_eq!(all.primary(), Action::Continue);
         let layout = layout(&request, Rect::new(0, 0, 900, 640));
-        let (_, _, browse) = layout.rows[0];
+        let (_, _, browse, _) = layout.rows[0];
         assert_eq!(layout.hit(&request, browse.x + 2, browse.y + 2), Action::Browse(PackEra::Win31));
         assert_eq!(layout.hit(&request, layout.primary.x + 2, layout.primary.y + 2), request.primary());
+        // A pack switched off last time stands ready but unticked.
+        let off = Request::with_switched_off(&ERAS, &[PackEra::Win95]);
+        assert_eq!(off.selected_count(), 6);
+        assert_eq!(off.excluded_ready(), vec![PackEra::Win95]);
+        // An unticked chosen ISO is not built.
+        let mut pick = Request::new(&[]);
+        pick.choose(PackEra::Win95, "/isos/win95.iso".into());
+        pick.toggle(PackEra::Win95);
+        assert!(pick.chosen().is_empty());
+        assert_eq!(pick.primary(), Action::ContinueReduced);
     }
 }

@@ -46,6 +46,35 @@ pub fn ready_eras() -> Vec<PackEra> {
         .collect()
 }
 
+/// Ready packs the person switched off in the request (unticked): the
+/// pack stays on disk, a `disabled` marker beside its manifest keeps
+/// every loader from using it until it is ticked again.
+pub fn switched_off_eras() -> Vec<PackEra> {
+    ready_eras()
+        .into_iter()
+        .filter(|era| crate::era_assets::pack_root().join(era.dir()).join("disabled").is_file())
+        .collect()
+}
+
+/// Applies the ticked selection to the packs that stand: ticked ready
+/// packs lose any `disabled` marker, unticked ready packs gain one.
+/// Nothing is deleted; the era runs reduced until ticked again.
+fn apply_selection(request: &Request) {
+    for era in iso_request::ERAS {
+        let marker = crate::era_assets::pack_root().join(era.dir()).join("disabled");
+        if request.is_included(era) {
+            let _ = std::fs::remove_file(&marker);
+        } else if crate::era_assets::pack_root().join(era.dir()).join("manifest.txt").is_file() {
+            let _ = std::fs::write(
+                &marker,
+                "switched off in Add ISOs; tick the era there to use this pack again\n",
+            );
+        }
+    }
+    crate::era_assets::forget();
+    bevel_winkit::era_pack::forget();
+}
+
 /// Whether the request still stands: some era has no pack and the
 /// person has not answered it yet.
 pub fn stands() -> bool {
@@ -55,7 +84,9 @@ pub fn stands() -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {
     Browse(usize),
+    Toggle(usize),
     Primary,
+    WithoutAny,
     TitleClose,
 }
 
@@ -67,7 +98,7 @@ pub struct IsoForm {
 
 impl IsoForm {
     fn new() -> IsoForm {
-        IsoForm { request: Request::new(&ready_eras()), focus: Part::Primary, pressed: None }
+        IsoForm { request: Request::with_switched_off(&ready_eras(), &switched_off_eras()), focus: Part::Primary, pressed: None }
     }
     fn layout(&self) -> iso_request::Layout {
         iso_request::layout(&self.request, Rect::new(0, 0, W, H))
@@ -89,7 +120,9 @@ impl Form for IsoForm {
     fn hit(&self, x: i32, y: i32) -> Option<Part> {
         match self.layout().hit(&self.request, x, y) {
             Action::Browse(era) => iso_request::ERAS.iter().position(|e| *e == era).map(Part::Browse),
+            Action::Toggle(era) => iso_request::ERAS.iter().position(|e| *e == era).map(Part::Toggle),
             Action::None => None,
+            Action::ContinueReduced => Some(Part::WithoutAny),
             _ => Some(Part::Primary),
         }
     }
@@ -99,8 +132,10 @@ impl Form for IsoForm {
     fn rect(&self, part: Part) -> Option<Rect> {
         let layout = self.layout();
         match part {
-            Part::Browse(i) => layout.rows.get(i).map(|(_, _, b)| *b),
+            Part::Browse(i) => layout.rows.get(i).map(|(_, _, b, _)| *b),
+            Part::Toggle(i) => layout.rows.get(i).map(|(_, _, _, t)| *t),
             Part::Primary => Some(layout.primary),
+            Part::WithoutAny => Some(layout.without_any),
             Part::TitleClose => None,
         }
     }
@@ -114,8 +149,13 @@ impl Form for IsoForm {
         self.focus = part;
     }
     fn tab_stops(&self) -> Vec<Part> {
-        let mut stops: Vec<Part> = (0..iso_request::ERAS.len()).map(Part::Browse).collect();
+        let mut stops: Vec<Part> = Vec::new();
+        for i in 0..iso_request::ERAS.len() {
+            stops.push(Part::Toggle(i));
+            stops.push(Part::Browse(i));
+        }
         stops.push(Part::Primary);
+        stops.push(Part::WithoutAny);
         stops
     }
     fn set_pressed(&mut self, part: Option<Part>) {
@@ -157,7 +197,12 @@ impl Hosted for IsoHost {
     fn activate(part: Part) {
         match part {
             Part::Browse(i) => browse(iso_request::ERAS[i]),
+            Part::Toggle(i) => {
+                let era = iso_request::ERAS[i];
+                kit::update::<IsoHost>(|h| h.form.request.toggle(era));
+            }
             Part::Primary => primary(),
+            Part::WithoutAny => without_any(),
             Part::TitleClose => finish(),
         }
     }
@@ -245,11 +290,40 @@ fn primary() {
     let action = kit::with::<IsoHost, _>(|h| h.form.request.primary());
     match action {
         Some(Action::Build) => build(),
-        _ => finish(),
+        Some(Action::Continue) => {
+            // Go with the ticked ISOs, even just one: unticked packs
+            // switch off, ticked ones stand.
+            if let Some(request) = kit::with::<IsoHost, _>(|h| h.form.request.clone()) {
+                apply_selection(&request);
+                log(&format!(
+                    "ISO request: continuing with {} selected ISO(s)",
+                    request.selected_count()
+                ));
+            }
+            finish();
+        }
+        _ => without_any(),
     }
 }
 
+/// The separate road: no ISO at all. Every pack switches off (nothing
+/// is deleted) and every era runs reduced until ticked again.
+fn without_any() {
+    let mut request = Request::new(&ready_eras());
+    for era in iso_request::ERAS {
+        if request.is_included(era) {
+            request.toggle(era);
+        }
+    }
+    apply_selection(&request);
+    log("ISO request: continuing without any ISO (reduced mode in every era)");
+    finish();
+}
+
 fn build() {
+    if let Some(request) = kit::with::<IsoHost, _>(|h| h.form.request.clone()) {
+        apply_selection(&request);
+    }
     let chosen: Vec<(PackEra, String)> = kit::with::<IsoHost, _>(|h| {
         h.form.request.chosen().into_iter().map(|(e, p)| (e, p.to_string())).collect()
     })
@@ -338,7 +412,7 @@ fn build_one(era: PackEra, iso: &str) -> Result<(), String> {
                 {
                     let words = line.trim_start_matches("ERROR:").trim().to_string();
                     log(&format!("ISO request: {} pack failed: {words}", era.dir()));
-                    return Err(format!("{words} (details: {})", log_path.display()));
+                    return Err(words);
                 }
                 // No ERROR sentence: the interpreter itself refused (the
                 // py launcher with no such Python, a Store stub...). Try
@@ -359,9 +433,9 @@ fn build_one(era: PackEra, iso: &str) -> Result<(), String> {
             Err(e) => last = format!("{program}: {e}"),
         }
     }
+    let _ = &log_path;
     Err(format!(
-        "Python 3 could not run the extractor ({last}); install the 64-bit Python 3 from python.org, then pick the ISO again (details: {})",
-        log_path.display()
+        "Python 3 could not run the extractor ({last}); install the 64-bit Python 3 from python.org, then pick the ISO again"
     ))
 }
 
@@ -407,7 +481,12 @@ fn finish() {
     crate::era_assets::forget();
     bevel_winkit::era_pack::forget();
     kit::close::<IsoHost>();
-    let ready: Vec<&str> = ready_eras().iter().map(|e| e.dir()).collect();
+    let off = switched_off_eras();
+    let ready: Vec<&str> = ready_eras()
+        .iter()
+        .filter(|e| !off.contains(e))
+        .map(|e| e.dir())
+        .collect();
     log(&format!(
         "ISO request: answered; faithful eras: {}",
         if ready.is_empty() { "none yet (reduced mode)".to_string() } else { ready.join(", ") }

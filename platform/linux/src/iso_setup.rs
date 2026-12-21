@@ -34,6 +34,14 @@ fn ready_eras() -> Vec<PackEra> {
         .collect()
 }
 
+/// Ready packs switched off (unticked) last time.
+fn switched_off_eras() -> Vec<PackEra> {
+    ready_eras()
+        .into_iter()
+        .filter(|era| assets_dir().join(era.dir()).join("disabled").is_file())
+        .collect()
+}
+
 /// Whether the first-run request still stands: no pack for some era
 /// and the person has not answered it yet.
 pub fn request_stands() -> bool {
@@ -94,7 +102,7 @@ pub fn spawn_request() {
 /// Runs the request: explanation, one picker per era without a pack,
 /// local builds, the reduced mode named plainly for what is skipped.
 pub fn run() -> Result<(), String> {
-    let mut request = Request::new(&ready_eras());
+    let mut request = Request::with_switched_off(&ready_eras(), &switched_off_eras());
     println!("Bring your Windows ISOs");
     println!("Bevel Frutivia is faithful to each era with the icons, sounds, wallpapers,");
     println!("logon screens and window dress from your own Windows ISO. Each pack is");
@@ -107,11 +115,19 @@ pub fn run() -> Result<(), String> {
     println!("Other editions may build only a partial pack.");
     println!("Para fidelidade perfeita, use as melhores edições, as testadas acima;");
     println!("outras edições podem montar só um pacote parcial.");
+    println!("Go with all the ISOs you have, or only a chosen quantity -- even");
+    println!("just one: pick an ISO for each era you want, skip the rest.");
+    println!("Leve todas as ISOs que tiver, ou só uma quantidade escolhida --");
+    println!("nem que seja uma só: escolha a ISO de cada era que quiser.");
     for (era, state) in request.eras.clone() {
         if state == EraState::Ready {
             // At any time (Athrio, 2026-12-21): a ready era's ISO can be
             // replaced; empty keeps the pack that stands.
-            println!("{}: pack ready — this era is faithful", era_title(era));
+            if request.is_included(era) {
+                println!("{}: pack ready — this era is faithful", era_title(era));
+            } else {
+                println!("{}: pack ready but switched off (pick its ISO to use it again)", era_title(era));
+            }
             if let Some(path) = pick_iso(&format!("{} ISO (replace)", era_title(era))) {
                 request.choose(era, path);
             }
@@ -161,6 +177,9 @@ pub fn run() -> Result<(), String> {
             if let Err(words) = &outcome {
                 eprintln!("{}: could not build: {words}", era_title(era));
             }
+            if outcome.is_ok() {
+                let _ = std::fs::remove_file(assets_dir().join(era.dir()).join("disabled"));
+            }
             request.built(era, outcome);
         }
     }
@@ -168,11 +187,14 @@ pub fn run() -> Result<(), String> {
     std::fs::write(data_dir().join("iso-setup-done"), "answered; run bevel-linux --setup-isos to ask again\n")
         .map_err(|e| format!("cannot remember the answer: {e}"))?;
     let ready: Vec<&str> = request
-        .eras
+        .included_ready()
         .iter()
-        .filter(|(_, s)| *s == EraState::Ready)
-        .map(|(era, _)| era_title(*era))
+        .map(|era| era_title(*era))
         .collect();
-    println!("Faithful eras: {}", if ready.is_empty() { "none yet (reduced mode)".into() } else { ready.join(", ") });
+    println!(
+        "Continuing with {} selected ISO(s); faithful eras: {}",
+        request.selected_count(),
+        if ready.is_empty() { "none yet (reduced mode)".into() } else { ready.join(", ") }
+    );
     Ok(())
 }

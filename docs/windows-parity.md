@@ -1004,3 +1004,52 @@ Ultimate and 7 failed). Causes found and fixed:
   animated .ani cursors (still shapes only). KWAJ decompression
   needs expand.exe, so 3.11's pack builds on Windows; on Linux the
   failure is a plain sentence naming expand.exe.
+
+95 OSR 2.5 still failed on the real PC, selection, classic wallpaper
+(2026-12-21, Athrio's test of the `3a7cbc8` package: 6 of 7 eras
+"pack ready -- this era is faithful"; only Windows 95 OSR 2.5
+failed, first failure wallpaper/default in WIN95_03.CAB):
+- Cause, as far as it can be named without that PC: the 95 folders
+  continue across the WIN95_*.CAB set (the chain starts at
+  PRECOPY2.CAB), and the real expand.exe does not start in the
+  middle of such a set the way cabextract does. The extractor now
+  tries expand in a cascade -- this cabinet, then the set's first
+  cabinet (walking the chain by the header names, siblings beside
+  it, working folder = the set's), the member name in the medium's
+  upper case, the documented `-r` form -- and, when the whole
+  cascade refuses, reads the Quantum folder itself: an internal
+  Quantum reader (arithmetic coder over adaptive models, from the
+  format's public description) stitching the folder across the set
+  with the seam block merged. Proved on the owner's W95_OSR25P.iso
+  forced internal (BEVEL_FRUTIVIA_INTERNAL_QUANTUM=1): all 47 pack
+  files byte for byte identical to the cabextract build, ISO
+  SHA-256 identical before/after. The tool is still tried first
+  (far faster; the internal reader took about a minute of CPU here
+  for the whole 95 pack), and a refusal is remembered so the
+  cascade is not retried per member.
+- Go with all the chosen ISOs or only a chosen quantity, even one
+  (Athrio, same test): each row of the ISO window has a tick box;
+  the primary button names the count ("Continue with N selected
+  ISO(s) / Continuar com N ISO(s) selecionada(s)", "Build N
+  selected ISO(s)" while ISOs wait), and a separate "Without any
+  ISO / Sem nenhuma ISO" button stands beside it -- the window no
+  longer says "Continue without ISOs" while packs stand ready.
+  Unticking a ready era switches its pack off (a `disabled` marker
+  every loader honours; nothing deleted, ticking brings it back),
+  an unticked chosen ISO is not built, and Settings' ISOs page and
+  the Linux `--setup-isos` text say the same choice plainly.
+- Classic wallpaper in every era (Athrio, same day: "Tem que ter o
+  papel de parede clássico em todas as eras"): `wallpaper/default`
+  is in every era's extraction list and catalog, 3.11 to 7 without
+  exception -- Arcade (ARCADE.BM_), Clouds (WIN95_03.CAB!clouds.bmp
+  / WIN98_22.CAB!clouds.bmp, the same 307,514 bytes), the Windows
+  2000 logo (WINNT256.BM_), Bliss (BLISS.JP_), Vista's aurora
+  (img24.jpg), 7's img0.jpg -- proved extracted from the reference
+  ISOs (3.11's KWAJ needs expand.exe, so its proof is the owner's
+  real-PC pack; the rest proved here, ISO hashes intact). On the
+  era's own desktop it is applied from the pack at the start when
+  the person has chosen nothing, and whenever they chose that
+  classic wallpaper; a chosen (None) and a person's own picture
+  always win, and no system file or setting is touched. The 2000
+  catalog in the core now mirrors the measured extractor list
+  (39 names, wallpapers included; it had lagged at 19).

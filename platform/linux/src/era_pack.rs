@@ -39,6 +39,12 @@ pub fn changed() -> bool {
             let stamp = std::fs::metadata(assets_dir().join(era.dir()).join("manifest.txt"))
                 .and_then(|m| m.modified())
                 .ok();
+            // A pack switched off/on in Add ISOs reloads live too.
+            let stamp = if assets_dir().join(era.dir()).join("disabled").is_file() {
+                None
+            } else {
+                stamp
+            };
             (era, stamp)
         })
         .collect();
@@ -56,6 +62,9 @@ fn verified_bytes(era: PackEra, name: &str, max_bytes: u64) -> Option<Vec<u8>> {
         return None;
     }
     let root = assets_dir().join(era.dir());
+    if root.join("disabled").is_file() {
+        return None; // switched off in Add ISOs (unticked)
+    }
     let text = std::fs::read_to_string(root.join("manifest.txt")).ok()?;
     let (manifest, _warnings) = pack::parse_manifest(&text);
     let (file, want) = (manifest.file(name)?, manifest.sha256(name)?);

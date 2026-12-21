@@ -765,6 +765,34 @@ fn keys(era: Era) -> [String; 3] {
 /// The words for none in background.txt: Windows' own list entry.
 const NONE: &str = "(None)";
 
+/// The classic wallpaper each look starts with when the person has
+/// chosen nothing and the era pack stands (Athrio, 2026-12-21: the
+/// classic wallpaper in every era, from the extracted ISO, so the
+/// classic-desktop option at the start is worth it): the pack's
+/// `wallpaper/default` -- Clouds on 95/98, the Windows 2000 logo on
+/// 2000 -- and how it shows. A person's own choice, (None) included,
+/// always wins over this.
+pub fn classic_default(era: Era) -> (&'static str, Show) {
+    match era {
+        Era::Win95 | Era::Win98 => ("Clouds", Show::Center),
+        Era::Win2000 => ("Windows 2000", Show::Center),
+    }
+}
+
+/// Whether background.txt's text carries any line for `era`: a person
+/// who chose (None) on purpose is told apart from one who never
+/// chose, whose desktop takes the classic default above.
+pub fn chosen_in(text: &str, era: Era) -> bool {
+    let keys = keys(era);
+    text.lines().any(|line| {
+        let line = plain_trim(line);
+        !line.starts_with('#')
+            && line
+                .split_once('=')
+                .is_some_and(|(key, _)| keys.iter().any(|k| plain_trim(key).eq_ignore_ascii_case(k)))
+    })
+}
+
 /// Each look's choice in background.txt's text. A look whose lines name a wallpaper or pattern it
 /// does not have, or a way it does not offer (95 had no Stretch), or say nothing, has the plain
 /// desktop; the other looks keep theirs. The file itself is never changed by reading it.

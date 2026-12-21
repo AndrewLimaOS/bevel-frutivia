@@ -181,6 +181,10 @@ pub struct Look {
     pub xp_upscaled: bool,
     /// The look's wallpaper and pattern (`display_window::choice`).
     pub background: bevel_core::display::Choice,
+    /// Whether the person chose that background themselves: a look
+    /// never chosen takes its classic wallpaper from the era pack
+    /// (Athrio, 2026-12-21), a chosen (None) stays plain.
+    pub background_chosen: bool,
     /// Its picture once read, when it is one to read (a JPEG, the person's own picture): read on
     /// a thread of its own, never here. Known by its reading's number; a large picture is let go
     /// once the desktop has made its own picture from it (`let_go_large`), and asked for again when
@@ -225,7 +229,11 @@ fn pack_wallpaper(era: bevel_core::era_assets::PackEra) -> Option<std::sync::Arc
     if picture.is_some() {
         log("desktop: the era pack's wallpaper (the owner's own medium, fingerprint verified)");
     }
-    if let Ok(mut read) = READ.lock() {
+    // Only a found picture is cached: a pack extracted while the bar
+    // runs (Add ISOs) is met at the next desktop making, no restart.
+    if picture.is_some()
+        && let Ok(mut read) = READ.lock()
+    {
         *read = Some((era, picture.clone()));
     }
     picture
@@ -1725,21 +1733,39 @@ fn rebuild(hwnd: HWND, force: bool) {
                 crate::pictures::needed_again(got.reading);
             }
             let read = look.picture.as_ref().and_then(|g| g.picture.as_deref());
-            // 98's Clouds from the era pack when it holds it (the owner's own
-            // clouds.bmp, fingerprint verified, decoded in memory): the same
-            // picture the measured art carries, from their medium. Other
-            // classic choices keep their measured pictures; a person's own
-            // picture is never replaced.
-            let pack = (look.era == Era::Win98
-                && look.background.wallpaper.as_deref() == Some("Clouds")
-                && look.background.own().is_none())
-                .then(|| pack_wallpaper(bevel_core::era_assets::PackEra::Win98))
-                .flatten();
+            // The classic wallpaper from the era pack, in every classic
+            // era (Athrio, 2026-12-21: "Tem que ter o papel de parede
+            // clássico em todas as eras. Extraia a ISO para fazer valer
+            // a pena a opção de papel de parede clássico do início do
+            // aplicativo."): 3.11's Arcade, 95/98's Clouds, 2000's logo
+            // bitmap -- the owner's own file, fingerprint verified,
+            // decoded in memory, nothing of Windows changed. It stands
+            // when the person chose that classic wallpaper, and at the
+            // start when they have chosen nothing yet; a person's own
+            // picture and a chosen (None) are never replaced. (XP's
+            // Bliss and Vista/7's aurora/img0 take the same road in
+            // their branches above.)
+            let (classic_name, classic_show) = bevel_core::display::classic_default(look.era);
+            let pack_era = if look.win31 {
+                bevel_core::era_assets::PackEra::Win31
+            } else {
+                bevel_core::era_assets::PackEra::of(look.era, look.theme.bar_style)
+            };
+            let wants_classic = look.background.own().is_none()
+                && (look.background.wallpaper.as_deref() == Some(classic_name)
+                    || (!look.background_chosen && look.background.wallpaper.is_none()));
+            let pack = wants_classic.then(|| pack_wallpaper(pack_era)).flatten();
             let (choice, read) = match pack.as_deref() {
                 Some(p) => (
                     bevel_core::display::Choice {
                         wallpaper: Some("C:\\era-pack".to_string()),
-                        show: look.background.show,
+                        show: if look.background.wallpaper.is_some() {
+                            look.background.show
+                        } else if look.win31 {
+                            bevel_core::display::Show::Tile
+                        } else {
+                            classic_show
+                        },
                         pattern: look.background.pattern.clone(),
                     },
                     Some(p),

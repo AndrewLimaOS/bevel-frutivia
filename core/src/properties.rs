@@ -1790,13 +1790,14 @@ const TABS_TEXT: [&str; 3] =
 /// the ISOs are for, then one row per era (`iso_request::ERAS`): its name, whether its
 /// pack stands, and its Add/Replace button at the group's right edge.
 const ISOS_GROUP: Rect = Rect::new(24, 68, 296, 283);
-const ISOS_TEXT: [&str; 3] = [
+const ISOS_TEXT: [&str; 4] = [
     "Each era is faithful with the artwork from your",
     "own Windows ISO, read only, built on this PC.",
-    "Without one, that era runs in a reduced mode.",
+    "Go with all of them, or tick just one, in the",
+    "window; without one, that era runs reduced.",
 ];
-const ISO_ROW_Y: i32 = 126;
-const ISO_ROW_H: i32 = 32;
+const ISO_ROW_Y: i32 = 138;
+const ISO_ROW_H: i32 = 30;
 fn iso_button(i: usize) -> Rect {
     Rect::new(ISOS_GROUP.right() - 12 - 104, ISO_ROW_Y + i as i32 * ISO_ROW_H, 104, 23)
 }

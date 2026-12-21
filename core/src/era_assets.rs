@@ -290,7 +290,10 @@ fn unhex32(text: &str) -> Option<[u8; 32]> {
     Some(out)
 }
 
-/// The era's default wallpaper (Bliss on XP, Clouds on 95/98, Arcade on 3.1).
+/// The era's classic default wallpaper, in every era 3.1 to 7
+/// (Arcade on 3.11, Clouds on 95/98, the Windows 2000 logo bitmap,
+/// Bliss on XP, the aurora on Vista, img0 on 7): extracted from the
+/// person's ISO and applied on the era's own desktop at the start.
 pub const WALLPAPER_DEFAULT: &str = "wallpaper/default";
 /// The navigation click (XP's and 98's start sound; Vista/7's navigation start).
 pub const SOUND_NAVIGATE: &str = "sounds/navigate";
@@ -367,7 +370,14 @@ pub fn expected_names(era: PackEra) -> &'static [&'static str] {
         "cursors/normal", "cursors/working", "icons/control-panel", "icons/drive",
         "icons/folder", "icons/my-computer", "icons/network", "icons/printers",
         "icons/recycle-bin-empty", "icons/recycle-bin-full", "sounds/asterisk",
-        "sounds/error", "sounds/exclamation", "sounds/logoff", "sounds/logon",
+        "sounds/blip", "sounds/empty-recycle-bin", "sounds/error", "sounds/exclamation",
+        "sounds/logoff", "sounds/logon", "sounds/navigate", "sounds/ring-in",
+        "sounds/ring-out", "wallpaper/bigfoot", "wallpaper/blue-lace-16",
+        "wallpaper/bubbles", "wallpaper/coffee-bean", "wallpaper/default",
+        "wallpaper/feather-texture", "wallpaper/gone-fishing", "wallpaper/greenstone",
+        "wallpaper/prairie-wind", "wallpaper/rhododendron", "wallpaper/river-sumida",
+        "wallpaper/santa-fe-stucco", "wallpaper/soap-bubbles", "wallpaper/zapotec",
+        "wallpaper/winnt",
         ],
         PackEra::Xp => &[
         "alt-tab/icon-default", "cursors/alternate", "cursors/busy", "cursors/diagonal-nesw",
@@ -789,7 +799,7 @@ mod tests {
             (PackEra::Win31, 14),
             (PackEra::Win95, 47),
             (PackEra::Win98, 82),
-            (PackEra::Win2000, 19),
+            (PackEra::Win2000, 39),
             (PackEra::Xp, 162),
             (PackEra::Vista, 193),
             (PackEra::Seven, 239),
@@ -802,7 +812,9 @@ mod tests {
             assert_eq!(sorted.len(), names.len(), "{}: no name twice", era.dir());
             assert!(names.iter().all(|n| valid_name(n)), "{}", era.dir());
         }
-        for era in [PackEra::Win31, PackEra::Win95, PackEra::Win98, PackEra::Xp, PackEra::Vista, PackEra::Seven] {
+        // Every era, 3.1 to 7 without exception, carries its classic
+        // default wallpaper in the pack (Athrio, 2026-12-21).
+        for era in PackEra::ALL {
             assert!(expected_names(era).contains(&WALLPAPER_DEFAULT), "{}", era.dir());
         }
         // The sounds and cursors the wiring asks for exist where the era

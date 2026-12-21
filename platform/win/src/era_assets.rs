@@ -62,6 +62,11 @@ fn manifest(era: PackEra) -> Option<Manifest> {
     if let Some(read) = MANIFESTS.with(|m| m.borrow().get(&era).cloned()) {
         return read;
     }
+    // A pack switched off in Add ISOs (unticked) is not used at all.
+    if pack_root().join(era.dir()).join("disabled").is_file() {
+        MANIFESTS.with(|m| m.borrow_mut().insert(era, None));
+        return None;
+    }
     let path = pack_root().join(era.dir()).join("manifest.txt");
     let read = std::fs::read_to_string(&path).ok().map(|text| {
         let (manifest, warnings) = pack::parse_manifest(&text);

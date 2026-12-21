@@ -95,6 +95,9 @@ fn pack_cursor(era: PackEra, pointer: Pointer) -> Option<HCURSOR> {
 
 fn make_pack_cursor(era: PackEra, name: &str) -> Option<HCURSOR> {
     let dir = crate::log::data_dir().join("assets").join(era.dir());
+    if dir.join("disabled").is_file() {
+        return None; // switched off in Add ISOs (unticked)
+    }
     let text = std::fs::read_to_string(dir.join("manifest.txt")).ok()?;
     let (manifest, _warnings) = pack::parse_manifest(&text);
     let (file, want) = (manifest.file(name)?, manifest.sha256(name)?);

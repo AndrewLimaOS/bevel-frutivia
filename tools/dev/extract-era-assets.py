@@ -34,16 +34,22 @@ the loader verifies a file's fingerprint before using it.
 Containers, honestly: LZX (XP, 98), MSZIP, stored cabinets, SZDD and plain files
 are decompressed here, in this script (the LZX reader below was measured against
 the owner's XP SP3 and 98 SE media, 2026-12-16: Bliss and the XP sounds decode to
-their exact RIFF/JPEG sizes, 98's Clouds to its exact BMP size). Quantum (95) and
-KWAJ (3.1) go through a tool the machine has -- expand.exe on Windows itself, or
-cabextract/7-Zip for Quantum elsewhere -- detected before use, with a clear
-message naming what is missing when there is none; a file that cannot be
-decompressed is skipped and reported, never guessed. (GNU coreutils' `expand` is
-a different program and is never used: expand.exe is only taken on Windows.)
-expand.exe is handed an explicit destination file: with -F its destination
-must include a file name, and a single KWAJ file's destination is the file to
-write -- an existing folder there failed every 95/3.1 file in the owner's
-2026-12-21 test while 98/XP built fine.
+their exact RIFF/JPEG sizes, 98's Clouds to its exact BMP size). Quantum (95)
+tries a tool the machine has first (expand.exe on Windows itself, or
+cabextract/7-Zip elsewhere -- it is far faster), but no longer depends on one:
+the owner's 2026-12-21 test built 6 of 7 eras on his PC and only the 95 OSR 2.5
+Quantum set failed through the real expand.exe, so this script now carries its
+own Quantum reader (arithmetic coder over adaptive models, written from the
+format's public description and proved byte for byte against cabextract on the
+owner's W95_OSR25P.iso) and falls back to it whenever the tool refuses, and
+whenever no tool stands. Set BEVEL_FRUTIVIA_INTERNAL_QUANTUM=1 to skip the tool
+and read Quantum here directly. KWAJ (3.1) still goes through expand.exe. A
+file that cannot be decompressed is skipped and reported, never guessed. (GNU
+coreutils' `expand` is a different program and is never used: expand.exe is
+only taken on Windows.) expand.exe is handed an explicit destination file:
+with -F its destination must include a file name, and a single KWAJ file's
+destination is the file to write -- an existing folder there failed every
+95/3.1 file in the owner's first 2026-12-21 test while 98/XP built fine.
 
 Usage:
   extract-era-assets.py --era winxp --iso <xp.iso> --out <data folder>/assets
@@ -68,6 +74,7 @@ other icon carriers decode to their recorded SHA-1 on both ISOs, and
 Vista/7 icons are listed like the other eras'.
 """
 import argparse
+from bisect import bisect_left
 import hashlib
 import os
 import shutil
@@ -98,8 +105,8 @@ from array import array
 # documented system ids 32512/32649 are LoadIcon/LoadCursor names, not resource
 # ids in the file. 98's user32.dll is a stub with no icon/cursor resources at
 # all, so its generic window is shell32's icon index 2 (a window with a blue
-# title bar, decoded and checked); 95, whose Quantum cabinets need an external
-# tool, is listed the same way and must be confirmed on a machine that has one.
+# title bar, decoded and checked); 95 is listed the same way, its Quantum
+# cabinets read by the tool when one stands and by this script otherwise.
 
 def _sounds(pairs):
     return {f"sounds/{name}": (src, f"sounds/{name}.wav") for name, src in pairs}
@@ -1113,6 +1120,185 @@ def lzx_decompress(frames, window_bits, total_out):
     return bytes(out)
 
 
+# --- Quantum (95's cabinets), read here -------------------------------------------
+# Quantum is an LZ77 stream under a 16-bit adaptive arithmetic coder: seven
+# selectors (four literal models of 64 byte values each, matches of 3, of 4 and
+# of 5-259 bytes), position/length slots with raw extra bits read straight from
+# the stream, most significant bit first. Each cabinet data block restarts the
+# arithmetic coder; the adaptive models and the window carry through the whole
+# folder, and no match crosses a block boundary. Written from the format's
+# public description (Matthew Russotto's Quantum notes) after the owner's real
+# Windows test of 2026-12-21, where the real expand.exe refused every member
+# of the 95 OSR 2.5 cabinet set while the other six eras built faithful: the
+# tool is still tried first (it is far faster), this reader is the reserve
+# that needs nothing installed. Proved byte for byte against cabextract on
+# the owner's W95_OSR25P.iso (all 47 pack files, ISO hash identical).
+
+_QTM_LENGTH_BASE = [0, 1, 2, 3, 4, 5, 6, 8, 10, 12, 14, 18, 22, 26, 30, 38, 46,
+                    54, 62, 78, 94, 110, 126, 158, 190, 222, 254]
+_QTM_LENGTH_EXTRA = [0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3,
+                     4, 4, 4, 4, 5, 5, 5, 5, 0]
+
+
+def _qtm_slot(slot):
+    """A position slot's base distance-1 and its raw extra-bit count."""
+    if slot < 4:
+        return slot, 0
+    return (2 + (slot & 1)) << (slot // 2 - 1), slot // 2 - 1
+
+
+class _QuantumModel:
+    """One adaptive model: symbols with cumulative frequencies (the frequency
+    of every symbol after it, so the last entry's is 0), most frequent first
+    after each reorder. `neg` holds the negated cumulative frequencies --
+    increasing, so the symbol for a code frequency is a bisect, not a scan."""
+
+    __slots__ = ("sym", "neg", "shifts_left")
+
+    def __init__(self, start, count):
+        self.sym = list(range(start, start + count + 1))
+        self.neg = [-(count - i) for i in range(count + 1)]
+        self.shifts_left = 4
+
+    def rescale(self):
+        """The total passed 3800: halve every cumulative frequency, keeping
+        them strictly decreasing; every fiftieth time (the fourth at first),
+        halve the frequencies themselves rounding up, reorder the table by
+        frequency with the makers' in-place exchange sort, and rebuild the
+        cumulative frequencies."""
+        count = len(self.sym) - 1
+        cum = [-value for value in self.neg]
+        self.shifts_left -= 1
+        if self.shifts_left:
+            for i in range(count - 1, -1, -1):
+                halved = cum[i] >> 1
+                cum[i] = halved if halved > cum[i + 1] else cum[i + 1] + 1
+        else:
+            self.shifts_left = 50
+            freq = [(cum[i] - cum[i + 1] + 1) >> 1 for i in range(count)]
+            sym = self.sym
+            for i in range(count - 1):
+                for j in range(i + 1, count):
+                    if freq[i] < freq[j]:
+                        freq[i], freq[j] = freq[j], freq[i]
+                        sym[i], sym[j] = sym[j], sym[i]
+            total = 0
+            for i in range(count - 1, -1, -1):
+                total += freq[i]
+                cum[i] = total
+            cum[count] = 0
+        self.neg = [-value for value in cum]
+
+
+class QuantumStream:
+    """One Quantum folder decoded as far as asked, state kept between asks:
+    a folder shared by many wanted members (95's wallpapers) is decoded once,
+    growing only to the furthest member wanted from it."""
+
+    def __init__(self, frames, window_bits, source):
+        if not 10 <= window_bits <= 21:
+            raise ValueError(f"{source}: a Quantum window of 2^{window_bits} is not one this reads")
+        self.frames = frames  # [(compressed payload, uncompressed length)]
+        self.source = source
+        slots = window_bits * 2
+        self.literal = [_QuantumModel(0, 64), _QuantumModel(64, 64),
+                        _QuantumModel(128, 64), _QuantumModel(192, 64)]
+        self.pos3 = _QuantumModel(0, min(slots, 24))
+        self.pos4 = _QuantumModel(0, min(slots, 36))
+        self.pos_long = _QuantumModel(0, slots)
+        self.len_long = _QuantumModel(0, 27)
+        self.selector = _QuantumModel(0, 7)
+        self.out = bytearray()
+        self.next_frame = 0
+
+    def extend(self, upto):
+        """Decode whole blocks until at least `upto` bytes stand."""
+        while len(self.out) < upto and self.next_frame < len(self.frames):
+            payload, uncomp = self.frames[self.next_frame]
+            self.next_frame += 1
+            if uncomp:
+                self._block(payload, uncomp)
+        return self.out
+
+    def _block(self, data, out_len):
+        bit = 0
+        total_bits = len(data) * 8
+
+        def bits(count):
+            nonlocal bit
+            value = 0
+            for _ in range(count):
+                byte = data[bit >> 3] if bit < total_bits else 0
+                value = (value << 1) | ((byte >> (7 - (bit & 7))) & 1)
+                bit += 1
+            return value
+
+        low, high, code = 0, 0xFFFF, bits(16)
+        out = self.out
+        target = len(out) + out_len
+
+        def symbol(model):
+            nonlocal low, high, code
+            neg = model.neg
+            total = -neg[0]
+            span = ((high - low) & 0xFFFF) + 1
+            freq = (((((code - low) & 0xFFFF) + 1) * total - 1) // span) & 0xFFFF
+            # The first entry whose cumulative frequency is at most freq;
+            # the symbol is the entry before it.
+            i = bisect_left(neg, -freq)
+            i = min(max(i, 1), len(neg) - 1)
+            sym = model.sym[i - 1]
+            high = (low + (-neg[i - 1]) * span // total - 1) & 0xFFFF
+            low = (low + (-neg[i]) * span // total) & 0xFFFF
+            # Count the symbol: every cumulative frequency up to and
+            # including it grows by 8 (the negated ones shrink by 8).
+            model.neg = [value - 8 for value in neg[:i]] + neg[i:]
+            if -model.neg[0] > 3800:
+                model.rescale()
+            while True:
+                if (low ^ high) & 0x8000:
+                    if (low & 0x4000) and not (high & 0x4000):  # underflow
+                        code ^= 0x4000
+                        low &= 0x3FFF
+                        high |= 0x4000
+                    else:
+                        break
+                low = (low << 1) & 0xFFFF
+                high = ((high << 1) | 1) & 0xFFFF
+                code = ((code << 1) | bits(1)) & 0xFFFF
+            return sym
+
+        while len(out) < target:
+            sel = symbol(self.selector)
+            if sel < 4:
+                out.append(symbol(self.literal[sel]))
+                continue
+            if sel < 6:
+                base, extra = _qtm_slot(symbol(self.pos3 if sel == 4 else self.pos4))
+                length, dist = sel - 1, base + bits(extra) + 1
+            else:
+                slot = symbol(self.len_long)
+                length = _QTM_LENGTH_BASE[slot] + bits(_QTM_LENGTH_EXTRA[slot]) + 5
+                base, extra = _qtm_slot(symbol(self.pos_long))
+                dist = base + bits(extra) + 1
+            if dist > len(out):
+                raise ValueError(
+                    f"{self.source}: a Quantum match reaches {dist} bytes back "
+                    f"with only {len(out)} decoded -- a broken stream")
+            length = min(length, target - len(out))
+            src = len(out) - dist
+            if dist >= length:
+                out += out[src:src + length]
+            else:  # overlapping: the last `dist` bytes repeat
+                pattern = bytes(out[src:])
+                out += (pattern * ((length + dist - 1) // dist))[:length]
+
+
+def quantum_decompress(frames, window_bits, upto, source):
+    """A whole Quantum folder's first `upto` bytes, read here."""
+    return bytes(QuantumStream(frames, window_bits, source).extend(upto))
+
+
 # --- Cabinets ----------------------------------------------------------------------
 
 class Cabinet:
@@ -1134,10 +1320,17 @@ class Cabinet:
         if flags & 4:  # reserved area
             cb_cfheader, cb_cffolder, cb_cfdata = struct.unpack_from("<HBB", data, at)
             at += 4 + cb_cfheader
+        self.prev_name = self.next_name = None
         for bit in (1, 2):  # previous/next cabinet and disk names
             if flags & bit:
-                for _ in range(2):
-                    at = data.index(b"\x00", at) + 1
+                end = data.index(b"\x00", at)
+                name = data[at:end].decode("ascii", "replace")
+                if bit == 1:
+                    self.prev_name = name
+                else:
+                    self.next_name = name
+                at = end + 1
+                at = data.index(b"\x00", at) + 1  # the disk's name, not needed
         self.folders = []
         for _ in range(n_folders):
             coff, n_blocks, kind = struct.unpack_from("<IHH", data, at)
@@ -1196,8 +1389,8 @@ class Cabinet:
                 if len(out) >= upto:
                     break
             out = bytes(out)
-        elif form == 2:  # Quantum goes member by member through an external tool
-            raise ValueError(f"{self.source}: a Quantum folder is read member by member")
+        elif form == 2:  # Quantum, read here (the tool path stands in Medium)
+            out = quantum_decompress(frames, kind >> 8, upto, self.source)
         else:
             raise ValueError(f"{self.source}: cabinet compression {form} is not one this reads")
         self._streams[folder] = (out, upto)
@@ -1212,8 +1405,6 @@ class Cabinet:
             raise ValueError(
                 f"{self.source}!{name}: the member continues into another cabinet of "
                 "the set, which this extractor does not stitch")
-        if (self.folders[folder][2] & 0x0F) == 2:
-            return cabinet_external(self.data, self.source, member=name)
         return self.stream(folder, offset + size)[offset:offset + size]
 
     def only_member(self):
@@ -1273,36 +1464,52 @@ def _tool_missing(kind, source):
         f"{source} is {kind}-compressed; decompressing it needs {need} on this machine")
 
 
-def _run_tool(cmd):
+def _run_tool(cmd, cwd=None):
     """Run a decompression tool with no console to prompt on (expand.exe
     asks before overwriting when it has one; a prompt here would hang the
     pack build forever). Output is bytes decoded leniently: expand.exe
-    speaks the console code page, not necessarily UTF-8."""
-    run = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True)
+    speaks the console code page, not necessarily UTF-8. The working folder
+    is the cabinet set's own, so a tool looking for the set's continuations
+    by their bare header names finds the siblings standing there."""
+    run = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, cwd=cwd)
     words = (run.stdout + run.stderr).decode("utf-8", "replace").strip()
-    return run.returncode, " ".join(words.split())[:300]
+    return run.returncode, " ".join(words.split())[:160]
 
 
-def extract_with_tool(tool, cab, source, member, dest_dir):
+def extract_with_tool(tool, cab, source, member, dest_dir, set_first=None):
     """One member (or one KWAJ file) out of `cab` into `dest_dir`, through
     `tool`; returns the original bytes, untouched.
 
     expand.exe's destination must include a file name when -F selects a
     member, and for a single compressed file the destination is the file
     to write -- handing it an existing folder fails every time. That was
-    the owner's 2026-12-21 test: 95 extracted nothing and 3.11 failed,
-    while 98/XP (decompressed here, no tool) built fine. So expand gets
-    an explicit destination file; the documented -r form (rename into a
-    folder) stands as a second attempt, and both failures are reported."""
+    the owner's first 2026-12-21 test: 95 extracted nothing and 3.11
+    failed, while 98/XP (decompressed here, no tool) built fine. With the
+    destination fixed, 3.11 built on his PC but the 95 OSR 2.5 set still
+    refused every member: its folders continue across WIN95_*.CAB files
+    (the chain starts at PRECOPY2.CAB), and the real expand.exe does not
+    start in the middle of such a set the way cabextract does. So expand
+    is tried in a cascade -- this cabinet, then the set's first cabinet
+    (the tool then walks the chain by the header names, the siblings
+    standing beside it), the member name in the medium's own upper case,
+    and the documented -r form (rename into a folder) -- and every
+    failure is reported. If the whole cascade refuses, Medium reads the
+    Quantum folder itself; nothing here is the only road."""
     os.makedirs(dest_dir, exist_ok=True)
     dest_file = os.path.join(dest_dir, member if member is not None else "expanded.bin")
     attempts = []
     if tool == "expand":
-        attempts.append([tool, cab, f"-F:{member}", dest_file] if member is not None
-                        else [tool, cab, dest_file])
-        folder = dest_dir + os.sep
-        attempts.append([tool, "-r", cab, f"-F:{member}", folder] if member is not None
-                        else [tool, "-r", cab, folder])
+        starts = [cab] + ([set_first] if set_first and set_first != cab else [])
+        if member is not None:
+            for start in starts:
+                attempts.append([tool, start, f"-F:{member}", dest_file])
+            attempts.append([tool, starts[-1], f"-F:{member.upper()}", dest_file])
+            folder = dest_dir + os.sep
+            for start in starts:
+                attempts.append([tool, "-r", start, f"-F:{member}", folder])
+        else:
+            attempts.append([tool, cab, dest_file])
+            attempts.append([tool, "-r", cab, dest_dir + os.sep])
     elif tool == "cabextract":
         attempts.append([tool, "-d", dest_dir] + (["-F", member] if member is not None else []) + [cab])
     else:  # 7zz / 7z
@@ -1312,7 +1519,7 @@ def extract_with_tool(tool, cab, source, member, dest_dir):
     for cmd in attempts:
         if os.path.isfile(dest_file):
             os.remove(dest_file)
-        code, words = _run_tool(cmd)
+        code, words = _run_tool(cmd, cwd=os.path.dirname(cab) or None)
         found = [os.path.join(r, f) for r, _d, fs in os.walk(dest_dir) for f in fs]
         if member is not None:
             found = [f for f in found if os.path.basename(f).lower() == member.lower()]
@@ -1562,6 +1769,8 @@ class Medium:
         self._plain = {}
         self._external = {}
         self._quantum_set = None  # (TemporaryDirectory, {cab path: local path})
+        self._quantum_streams = {}  # (cab path, folder) -> QuantumStream
+        self._quantum_tool_refused = False  # the cascade failed once: read here
 
     def cabinet(self, path):
         if path not in self._cabinets:
@@ -1581,7 +1790,22 @@ class Medium:
             found = cab.members.get(member.lower())
             quantum = any((kind & 0x0F) == 2 for _o, _n, kind, _c in cab.folders)
             if quantum:
-                out = self._quantum(cab_path, member)
+                # The tool first (far faster), this script's own Quantum
+                # reader when the tool refuses or none stands -- the real
+                # expand.exe refused the whole 95 OSR 2.5 set on the
+                # owner's PC, 2026-12-21, while six eras built faithful.
+                if (self._quantum_tool_refused
+                        or os.environ.get("BEVEL_FRUTIVIA_INTERNAL_QUANTUM")
+                        or external_tool("Quantum") is None):
+                    out = self._quantum_internal(cab_path, member, found)
+                else:
+                    try:
+                        out = self._quantum(cab_path, member)
+                    except ValueError as error:
+                        print(f"  (external tool refused {source}: {error}; "
+                              "reading the Quantum folder here)", flush=True)
+                        self._quantum_tool_refused = True
+                        out = self._quantum_internal(cab_path, member, found)
             elif external_tool("Quantum") is not None:
                 # A native tool (expand.exe on Windows, cabextract/7-Zip
                 # elsewhere) decompresses LZX/MSZIP cabinets far faster
@@ -1650,9 +1874,59 @@ class Medium:
         tmp, local = self._quantum_set
         out_dir = os.path.join(
             tmp.name, "out-" + "".join(c if c.isalnum() else "-" for c in member.lower()))
+        # The set's first cabinet, following the headers' previous-cabinet
+        # names back to the start of the chain (95's: PRECOPY2.CAB): the
+        # real expand.exe will not start mid-set, but walks the chain from
+        # its first cabinet by those same names.
+        by_name = {os.path.basename(p).lower(): p for p in local}
+        first = cab_path
+        while True:
+            prev = self.cabinet(first).prev_name
+            if not prev or prev.lower() not in by_name or by_name[prev.lower()] == first:
+                break
+            first = by_name[prev.lower()]
         self._external[key] = extract_with_tool(
-            tool, local[cab_path], f"{cab_path}!{member}", member, out_dir)
+            tool, local[cab_path], f"{cab_path}!{member}", member, out_dir,
+            set_first=local[first])
         return self._external[key]
+
+    def _quantum_internal(self, cab_path, member, found):
+        """A Quantum member read here, stitching the folder across the
+        cabinet set: a folder that is its cabinet's last continues into the
+        next cabinet's first folder, the seam block split between them
+        (95's WIN95_03 folder 1 runs on into WIN95_04 folder 0). A member
+        marked continued-from-previous lives in the previous cabinet's last
+        folder's stream. The decoded stream is kept and only grows."""
+        if found is None:
+            raise ValueError(f"{cab_path}!{member}: the cabinet does not hold {member}")
+        size, offset, folder = found
+        folder_of = {os.path.basename(p).lower(): p
+                     for p in self.iso.files
+                     if p.rpartition("/")[0] == cab_path.rpartition("/")[0]}
+        start_cab, start_folder = cab_path, folder
+        if folder >= 0xFFFD or folder == 0 and self.cabinet(cab_path).prev_name:
+            prev = self.cabinet(cab_path).prev_name
+            if prev and prev.lower() in folder_of:
+                start_cab = folder_of[prev.lower()]
+                start_folder = len(self.cabinet(start_cab).folders) - 1
+        key = (start_cab, start_folder)
+        stream = self._quantum_streams.get(key)
+        if stream is None:
+            cab = self.cabinet(start_cab)
+            frames = list(cab._frames(start_folder))
+            if start_folder == len(cab.folders) - 1 and cab.next_name:
+                nxt = folder_of.get(cab.next_name.lower())
+                if nxt is not None:
+                    tail = self.cabinet(nxt)._frames(0)
+                    seam = (frames[-1][0] + tail[0][0], tail[0][1])
+                    frames = frames[:-1] + [seam] + tail[1:]
+            kind = cab.folders[start_folder][2]
+            stream = QuantumStream(frames, kind >> 8, f"{start_cab} folder {start_folder}")
+            self._quantum_streams[key] = stream
+        out = stream.extend(offset + size)
+        if len(out) < offset + size:
+            raise ValueError(f"{cab_path}!{member}: the Quantum stream ends early")
+        return bytes(out[offset:offset + size])
 
     def _stitched(self, cab_path, member, found):
         """A member whose LZX folder continues into the next cabinet of the
@@ -1712,9 +1986,10 @@ class Medium:
                 form = stored[:4].decode()
             else:
                 form = "plain"
-        if form in ("Quantum", "KWAJ") and external_tool(form) is None:
-            need = "expand.exe on Windows" if form == "KWAJ" else "expand.exe, cabextract or 7-Zip"
-            return f"{form} (needs {need}; not on this machine)"
+        if form == "Quantum":
+            return "Quantum (tool if present, else read here)"
+        if form == "KWAJ" and external_tool(form) is None:
+            return "KWAJ (needs expand.exe on Windows; not on this machine)"
         return form
 
 

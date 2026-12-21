@@ -1831,6 +1831,7 @@ pub fn sync_desktop() {
             // The XP desktop: XP's Display Properties' choice ((None), Bliss or the person's own
             // picture; `xp_desktop::ground_for`).
             background: if app.bar_style == theme::BarStyle::Xp { crate::display_window::xp_choice() } else { crate::display_window::choice(app.era) },
+            background_chosen: crate::display_window::chosen(app.era),
             picture: None,
             win31: app.bar_style.is_bar_less(),
         })
