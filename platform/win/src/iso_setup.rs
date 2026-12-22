@@ -26,7 +26,9 @@ use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_HIDEREADONLY, OPENFILENAMEW,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    IsIconic, IsZoomed, PostMessageW, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, ShowWindow,
+};
 
 use crate::bar::BAR_HWND;
 use crate::kit::{self, Hosted};
@@ -36,8 +38,6 @@ use crate::util::take_focus;
 /// The extractor, embedded so the pack builds with no other file.
 const EXTRACTOR: &str = include_str!("../../../tools/dev/extract-era-assets.py");
 
-const W: i32 = 900;
-const H: i32 = 640;
 
 pub fn ready_eras() -> Vec<PackEra> {
     iso_request::ERAS
@@ -88,6 +88,8 @@ pub enum Part {
     Activate(usize),
     Primary,
     WithoutAny,
+    TitleMinimize,
+    TitleMaximize,
     TitleClose,
 }
 
@@ -95,14 +97,35 @@ pub struct IsoForm {
     request: Request,
     focus: Part,
     pressed: Option<Part>,
+    /// The window's size now (it can be maximized and drag-resized;
+    /// the picture follows, `iso_request::layout`).
+    size: (i32, i32),
+    maximized: bool,
+    active: bool,
 }
 
 impl IsoForm {
     fn new() -> IsoForm {
-        IsoForm { request: Request::with_switched_off(&ready_eras(), &switched_off_eras()), focus: Part::Primary, pressed: None }
+        IsoForm {
+            request: Request::with_switched_off(&ready_eras(), &switched_off_eras()),
+            focus: Part::Primary,
+            pressed: None,
+            size: iso_request::DEFAULT_SIZE,
+            maximized: false,
+            active: true,
+        }
     }
     fn layout(&self) -> iso_request::Layout {
-        iso_request::layout(&self.request, Rect::new(0, 0, W, H))
+        iso_request::layout(&self.request, iso_request::content_rect(self.size, self.maximized))
+    }
+    fn title_button(&self, part: Part) -> Option<bevel_core::window::TitleButton> {
+        use bevel_core::window::TitleButton;
+        match part {
+            Part::TitleMinimize => Some(TitleButton::Minimize),
+            Part::TitleMaximize => Some(TitleButton::Maximize),
+            Part::TitleClose => Some(TitleButton::Close),
+            _ => None,
+        }
     }
 }
 
@@ -112,13 +135,28 @@ impl Form for IsoForm {
         "Bring your Windows ISOs"
     }
     fn size(&self) -> (i32, i32) {
-        (W, H)
+        self.size
     }
     fn layout(&mut self, _fonts: &Fonts) {}
-    fn paint(&self, fb: &mut Framebuffer, _theme: &Theme, fonts: &Fonts) {
-        iso_request::paint(fb, fonts, &self.request, &self.layout());
+    fn paint(&self, fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts) {
+        // The era frame with its caption buttons round the picture
+        // (Athrio, 2026-12-22): classic in the classic looks, Luna
+        // under XP, Aero glass under Vista/7 (the host composes
+        // those over this classic frame).
+        let pressed = self.pressed.and_then(|part| self.title_button(part));
+        iso_request::paint_window(fb, theme, fonts, &self.request, &self.layout(), self.active, pressed, self.maximized);
     }
     fn hit(&self, x: i32, y: i32) -> Option<Part> {
+        for (button, rect) in iso_request::title_buttons(self.size, self.maximized) {
+            if rect.contains(x, y) {
+                use bevel_core::window::TitleButton;
+                return Some(match button {
+                    TitleButton::Minimize => Part::TitleMinimize,
+                    TitleButton::Maximize => Part::TitleMaximize,
+                    _ => Part::TitleClose,
+                });
+            }
+        }
         match self.layout().hit(&self.request, x, y) {
             Action::Browse(era) => iso_request::ERAS.iter().position(|e| *e == era).map(Part::Browse),
             Action::Toggle(era) => iso_request::ERAS.iter().position(|e| *e == era).map(Part::Toggle),
@@ -129,7 +167,20 @@ impl Form for IsoForm {
         }
     }
     fn title_rows(&self) -> std::ops::Range<i32> {
-        0..28
+        let frame = bevel_core::window::sizable_border(self.maximized);
+        frame..frame + bevel_core::window::CAPTION_H
+    }
+    fn set_active(&mut self, active: bool) {
+        self.active = active;
+    }
+    fn double_click(&mut self, x: i32, y: i32) -> Option<Vec<Effect<Part>>> {
+        // A double-click on the caption (not on its buttons) maximizes
+        // or restores, as every Windows program window does.
+        if self.title_rows().contains(&y) && self.hit(x, y).is_none() {
+            Some(vec![Effect::Activate(Part::TitleMaximize)])
+        } else {
+            None
+        }
     }
     fn rect(&self, part: Part) -> Option<Rect> {
         let layout = self.layout();
@@ -139,7 +190,13 @@ impl Form for IsoForm {
             Part::Activate(i) => layout.rows.get(i).map(|(_, r, _, _)| *r),
             Part::Primary => Some(layout.primary),
             Part::WithoutAny => Some(layout.without_any),
-            Part::TitleClose => None,
+            Part::TitleMinimize | Part::TitleMaximize | Part::TitleClose => {
+                let want = self.title_button(part)?;
+                iso_request::title_buttons(self.size, self.maximized)
+                    .into_iter()
+                    .find(|(button, _)| *button == want)
+                    .map(|(_, rect)| rect)
+            }
         }
     }
     fn enabled(&self, _part: Part) -> bool {
@@ -210,11 +267,65 @@ impl Hosted for IsoHost {
             }
             Part::Primary => primary(),
             Part::WithoutAny => without_any(),
+            // The essential window buttons (Athrio, 2026-12-22).
+            // Minimize goes to the taskbar (the window is a program
+            // window now, with its task button); Maximize/Restore
+            // toggles, the picture following the size. Close is
+            // Cancel: nothing is applied -- no selection written, no
+            // pack switched off, the bar left as it stands.
+            Part::TitleMinimize => {
+                if let Some(hwnd) = kit::hwnd::<IsoHost>() {
+                    // SAFETY: our own window.
+                    unsafe { ShowWindow(hwnd, SW_MINIMIZE) };
+                }
+            }
+            Part::TitleMaximize => kit::toggle_maximize::<IsoHost>(),
             Part::TitleClose => finish(),
         }
     }
     fn request_close() {
         finish();
+    }
+    fn resized(&mut self, size: (i32, i32), maximized: bool) {
+        self.form.size = size;
+        self.form.maximized = maximized;
+    }
+    fn minimum_size(&self) -> (i32, i32) {
+        iso_request::MIN_SIZE
+    }
+}
+
+/// The bar's look changed while the selector stands open (the active
+/// era applying as its pack lands, a theme change): the frame takes
+/// the new era's dress at once, keeping the window's place, size and
+/// maximized/minimized state.
+pub fn look_changed() {
+    let Some(hwnd) = kit::hwnd::<IsoHost>() else { return };
+    // SAFETY: our own window; plain state queries.
+    let maximized = unsafe { IsZoomed(hwnd) } != 0;
+    let mut rect = windows_sys::Win32::Foundation::RECT::default();
+    // SAFETY: our own window and valid out-pointers. A minimized
+    // window stands far off the screen; its normal place is what
+    // must be kept.
+    unsafe {
+        if IsIconic(hwnd) != 0 {
+            let mut placement = windows_sys::Win32::UI::WindowsAndMessaging::WINDOWPLACEMENT {
+                length: size_of::<windows_sys::Win32::UI::WindowsAndMessaging::WINDOWPLACEMENT>() as u32,
+                ..Default::default()
+            };
+            windows_sys::Win32::UI::WindowsAndMessaging::GetWindowPlacement(hwnd, &mut placement);
+            rect = placement.rcNormalPosition;
+        } else {
+            windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut rect);
+        }
+    }
+    kit::retheme::<IsoHost>(|_, _| (rect.left, rect.top));
+    if maximized {
+        // Retheming moved the window to its form's size; put the
+        // maximized state back (the resize that follows tells the
+        // form its size again).
+        // SAFETY: our own window.
+        unsafe { ShowWindow(hwnd, SW_MAXIMIZE) };
     }
 }
 
@@ -232,10 +343,17 @@ pub fn maybe_open() {
 /// that era's pack. An open one comes forward.
 pub fn open_always() {
     if let Some(hwnd) = kit::hwnd::<IsoHost>() {
+        // Minimized to the taskbar: asking for it again brings it back.
+        // SAFETY: our own window.
+        unsafe {
+            if IsIconic(hwnd) != 0 {
+                ShowWindow(hwnd, SW_RESTORE);
+            }
+        }
         take_focus(hwnd);
         return;
     }
-    if let Some(hwnd) = kit::open(IsoHost { form: IsoForm::new() }, placed) {
+    if let Some(hwnd) = kit::open_resizable_program(IsoHost { form: IsoForm::new() }, placed) {
         take_focus(hwnd);
         log("ISO request: opened (add or replace an era's ISO; without its ISO that era runs reduced)");
     }

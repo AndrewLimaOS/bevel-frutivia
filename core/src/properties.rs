@@ -797,6 +797,14 @@ impl Properties {
         self.values.bar_style == BarStyle::Seven
     }
 
+    /// Vista or 7: both had Aero, so both show its option (Athrio,
+    /// 2026-12-22: "Ainda não está tendo a opção de Aero ... no
+    /// Vista" -- the Aero box, colour list and Transparency stood
+    /// only under the 7 style).
+    fn seven_like(&self) -> bool {
+        self.values.bar_style.is_seven_like()
+    }
+
     /// The Desktop page has its "Desktop Icons..." button (GitHub issue 18) in the 95 look (which
     /// had no Effects page); in the 98 and 2000 looks the icons are taken off and put back in Display
     /// Properties > Effects, their Windows' own place (the owner, 2026-12-02), and under the XP style
@@ -1029,10 +1037,11 @@ impl Properties {
             // The XP style's own choice, shown only under it (brief 123).
             Part::XpDrawn(_) => self.xp(),
             Part::Check(Check::QuarterSizes) if self.seven() => false,
-            Part::Check(Check::ThickLines | Check::Aero) => self.seven(),
+            Part::Check(Check::ThickLines) => self.seven(),
+            Part::Check(Check::Aero) => self.seven_like(),
             // Only Aero has glass: its colour and transparency are grey under Basic (the person,
             // 2026-12-12: "Yes gray out"), and keep what they hold.
-            Part::AeroList | Part::Check(Check::Transparency) => self.seven() && self.values.seven_aero,
+            Part::AeroList | Part::Check(Check::Transparency) => self.seven_like() && self.values.seven_aero,
             // Shown only in a portable copy (brief 128).
             Part::Check(Check::DesktopShortcuts) => self.values.portable,
             // Windows' accessibility pointers are never touched: the box is grey and says why.
@@ -1938,11 +1947,13 @@ pub fn layout(p: &Properties, fonts: &Fonts) -> PropertiesLayout {
                     let part = Part::XpDrawn(up);
                     parts.push((part, Rect::new(x, g.style_y + 16, 17 + label_w(part) + 1, 16)));
                 }
-            } else if p.seven() {
+            } else if p.seven_like() {
                 parts.push(check(Part::Check(Check::Aero), 36, g.style_y + AERO_CHECK_DY));
                 parts.push((Part::AeroList, aero_field(g)));
                 parts.push(check(Part::Check(Check::Transparency), TRANSPARENCY_X, g.style_y + AERO_FIELD_DY + 4));
-                parts.push(check(Part::Check(Check::ThickLines), 36, g.style_y + THICK_DY));
+                if p.seven() {
+                    parts.push(check(Part::Check(Check::ThickLines), 36, g.style_y + THICK_DY));
+                }
             }
         }
         Page::OwnTaskbar => {
@@ -2452,12 +2463,15 @@ pub fn paint(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, p: &Properties,
                     option(fb, Part::XpDrawn(up), p.values.xp_upscaled == up, x, g.style_y + 16);
                 }
                 lines(fb, 36, g.style_y + 37, &[XP_UPSCALED_NOTE]);
-            } else if p.seven() {
-                group_box(fb, c, font, Rect::new(24, g.style_y, 296, SEVEN_GROUP_H), "Windows 7", false);
+            } else if p.seven_like() {
+                let name = if p.seven() { "Windows 7" } else { "Windows Vista" };
+                group_box(fb, c, font, Rect::new(24, g.style_y, 296, SEVEN_GROUP_H), name, false);
                 check(fb, Part::Check(Check::Aero), 36, g.style_y + AERO_CHECK_DY);
                 labelled(fb, Part::AeroList, aero_field(g));
                 check(fb, Part::Check(Check::Transparency), TRANSPARENCY_X, g.style_y + AERO_FIELD_DY + 4);
-                check(fb, Part::Check(Check::ThickLines), 36, g.style_y + THICK_DY);
+                if p.seven() {
+                    check(fb, Part::Check(Check::ThickLines), 36, g.style_y + THICK_DY);
+                }
             }
         }        Page::OwnTaskbar => {
             group_box(fb, c, font, KEY_GROUP, "Windows key", false);
@@ -2791,7 +2805,7 @@ impl kit::Form for PropertiesWindow {
         let mut classic = Framebuffer::new(self.layout.width, self.layout.height, 0);
         let hot = crate::luna_controls::hot().map(|(x, y)| (x - dx, y - dy));
         let held = |part: Part| self.props.pressed == Some(part);
-        let close = crate::aero_controls::close_button(fb.width, glass.basic);
+        let close = crate::aero_controls::close_button_era(fb.width, glass.basic, glass.era);
         // The X's look: normal, hot, held (the frame's only part that follows the pointer).
         let x = if crate::luna_controls::is_hot(close) { 1 + i32::from(held(Part::TitleClose)) } else { 0 };
         let mut paint_all = || {
@@ -2860,8 +2874,14 @@ impl kit::Form for PropertiesWindow {
 
     fn hit(&self, x: i32, y: i32) -> Option<Part> {
         if let Some(glass) = &self.seven {
-            if crate::aero_controls::close_button(self.size().0, glass.basic).contains(x, y) {
+            if crate::aero_controls::close_button_era(self.size().0, glass.basic, glass.era).contains(x, y) {
                 return Some(Part::TitleClose);
+            }
+            if glass.era == crate::aero_frame::Era::Vista
+                && !glass.basic
+                && crate::aero_controls::help_button(self.size().0).contains(x, y)
+            {
+                return Some(Part::TitleHelp);
             }
             if y < crate::aero_controls::TOP {
                 return None;
@@ -2871,11 +2891,16 @@ impl kit::Form for PropertiesWindow {
         self.layout.hit(x, y)
     }
     fn rect(&self, part: Part) -> Option<Rect> {
-        if self.seven.is_some() {
+        if let Some(glass) = &self.seven {
             match part {
-                // Windows 7's sheet has no "?".
-                Part::TitleHelp => return None,
-                Part::TitleClose => return Some(crate::aero_controls::close_button(self.size().0, self.seven.as_ref().is_some_and(|g| g.basic))),
+                // Windows 7's sheet has no "?"; Vista's does, beside the X.
+                Part::TitleHelp => {
+                    return (glass.era == crate::aero_frame::Era::Vista && !glass.basic)
+                        .then(|| crate::aero_controls::help_button(self.size().0));
+                }
+                Part::TitleClose => {
+                    return Some(crate::aero_controls::close_button_era(self.size().0, glass.basic, glass.era));
+                }
                 _ => {}
             }
         }
@@ -3858,8 +3883,15 @@ mod tests {
         // Unticked again: the colour is kept.
         assert!(p.choose(Part::Check(Check::Aero)));
         assert_eq!((p.values.seven_aero, p.values.seven_color), (false, PRESETS[5].1));
-        // Not the 7 style: nothing of it can be used.
-        for style in [BarStyle::Classic, BarStyle::Xp, BarStyle::Vista] {
+        // Vista has Aero too (2026-12-22): its box, list and
+        // Transparency are usable there; Thicker lines stays 7's.
+        let vista = Properties::new(Sheet::Bevel95, Era::Win2000, Values { bar_style: BarStyle::Vista, seven_aero: true, ..v });
+        for part in [Part::Check(Check::Aero), Part::AeroList, Part::Check(Check::Transparency)] {
+            assert!(vista.enabled(part), "Vista {part:?}");
+        }
+        assert!(!vista.enabled(Part::Check(Check::ThickLines)), "Thicker lines is 7's");
+        // Not an Aero style: nothing of it can be used.
+        for style in [BarStyle::Classic, BarStyle::Xp] {
             let q = Properties::new(Sheet::Bevel95, Era::Win2000, Values { bar_style: style, seven_aero: true, ..v });
             for part in [Part::Check(Check::Aero), Part::AeroList, Part::Check(Check::Transparency)] {
                 assert!(!q.enabled(part), "{style:?} {part:?}");
@@ -4827,6 +4859,7 @@ mod tests {
                                     screen: (1920, 1080),
                                     basic: false,
                                     active: true,
+                                    era: crate::aero_frame::Era::Seven,
                                 }),
                                 Some(crate::aero_controls::Glass {
                                     glass: Framebuffer::new(800, 600, 0xFF20_4060),
@@ -4834,6 +4867,7 @@ mod tests {
                                     screen: (1920, 1080),
                                     basic: true,
                                     active: false,
+                                    era: crate::aero_frame::Era::Vista,
                                 }),
                             ] {
                                 w.seven = seven;

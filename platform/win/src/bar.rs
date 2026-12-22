@@ -3184,10 +3184,30 @@ pub fn xp_own_folder(item: bevel_core::xp_start::Item) -> Option<String> {
     }
 }
 
+/// Vista's/7's Start menu places in our own Explorer (never
+/// Windows 11's): Computer, Documents, Pictures, Music, the
+/// profile folder, Recent Items and Network.
+pub fn seven_own_folder(item: bevel_core::seven_start::Item) -> Option<String> {
+    use bevel_core::seven_start::{Item, Right};
+    use windows_sys::Win32::UI::Shell::{FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Recent};
+    let dir = |p: Option<std::path::PathBuf>| p.map(|p| p.display().to_string());
+    match item {
+        Item::Right(Right::Computer) => Some("::my-computer".into()),
+        Item::Right(Right::Documents) => dir(start_menu::documents_folder()),
+        Item::Right(Right::Pictures) => dir(start_menu::known_folder(&FOLDERID_Pictures)),
+        Item::Right(Right::Music) => dir(start_menu::known_folder(&FOLDERID_Music)),
+        Item::Right(Right::RecentItems) => dir(start_menu::known_folder(&FOLDERID_Recent)),
+        Item::User => dir(bevel_winkit::shell::profile_folder()),
+        _ => None,
+    }
+}
+
 /// Whether Windows key + E is Bevel95's (2026-12-09): the setting says classic and the look has
 /// Bevel95's own folder windows (the classic looks; XP with `xp_folders = own`; never 7 or Vista).
 pub fn explore_is_ours(win_e: WinE, style: bevel_core::theme::BarStyle, xp_own: bool) -> bool {
-    win_e == WinE::Classic && bevel_core::folder::shortcut::own_folder_windows(style, xp_own)
+    // Vista and 7: always our Explorer (never Windows 11's).
+    style.is_seven_like()
+        || (win_e == WinE::Classic && bevel_core::folder::shortcut::own_folder_windows(style, xp_own))
 }
 
 /// Windows key + E was taken by the keyboard hook (`keys::WM_EXPLORE`): Bevel95's own Windows
@@ -4333,7 +4353,7 @@ pub fn apply_properties(values: bevel_core::properties::Values, style_chosen: bo
         if was_clear != clear {
             save_setting("seven_transparency", if clear { "yes" } else { "no" });
         }
-        log(&format!("Windows 7: {}", if aero { "Aero" } else { "Basic" }));
+        log(&format!("Aero: {}", if aero { "on" } else { "off (Basic)" }));
         // SAFETY: our own window.
         unsafe { InvalidateRect(bar, null(), 0) };
         if was_aero != aero {
@@ -4341,6 +4361,7 @@ pub fn apply_properties(values: bevel_core::properties::Values, style_chosen: bo
             aero_check(true);
             // The open sheets take Windows 7's frame and look, or leave them.
             properties_window::look_changed();
+            crate::iso_setup::look_changed();
         }
     }
     if with_app(|app| app.clock_offset != values.clock_offset).unwrap_or(false) {
@@ -5953,6 +5974,7 @@ fn size_changed(bar: HWND) {
     about_window::look_changed();
     crate::display_window::look_changed();
     crate::welcome_window::look_changed();
+    crate::iso_setup::look_changed();
 }
 
 /// Theme menu: switches to another look at once (its colors, sizes and font) and remembers
@@ -6124,6 +6146,7 @@ fn set_era_saving(bar: HWND, era: Era, style: theme::BarStyle, save: bool) {
     about_window::look_changed();
     crate::display_window::look_changed();
     crate::welcome_window::look_changed();
+    crate::iso_setup::look_changed();
 }
 
 /// Asks the bar for colour mode `depth` the way the Colors menu does (`WM_BAR_COLORS`, posted):

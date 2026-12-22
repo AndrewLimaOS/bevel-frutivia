@@ -72,10 +72,26 @@ fn main() {
     let mut request = Request::new(&iso_request::ERAS);
     request.choose(PackEra::Vista, "/home/user/isos/windows-vista.iso".to_string());
     request.built(PackEra::Vista, Ok(()));
-    let mut fb = Framebuffer::new(900, 640, 0);
-    let layout = iso_request::layout(&request, Rect::new(0, 0, 900, 640));
-    iso_request::paint(&mut fb, &fonts, &request, &layout);
-    write_png(&format!("{dir}/iso-request-lote12.png"), &fb);
+    // With its era frame and caption buttons (2026-12-22), at the
+    // size it opens and maximized.
+    for (name, size, maximized) in [
+        ("iso-request-lote12.png", iso_request::DEFAULT_SIZE, false),
+        ("iso-request-maximized.png", (1280, 800), true),
+    ] {
+        let mut fb = Framebuffer::new(size.0, size.1, 0);
+        let layout = iso_request::layout(&request, iso_request::content_rect(size, maximized));
+        iso_request::paint_window(
+            &mut fb,
+            &bevel_core::theme::WIN2000,
+            &fonts,
+            &request,
+            &layout,
+            true,
+            None,
+            maximized,
+        );
+        write_png(&format!("{dir}/{name}"), &fb);
+    }
 
     // Vista and 7 glass over a busy backdrop.
     for (slug, era, pack_era) in [("vista", Era::Vista, PackEra::Vista), ("win7", Era::Seven, PackEra::Seven)] {

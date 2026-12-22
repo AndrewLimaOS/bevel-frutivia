@@ -21,7 +21,36 @@
 use crate::era_assets::PackEra;
 use crate::fb::{Framebuffer, Rect};
 use crate::text::Fonts;
-use crate::theme::rgb;
+use crate::theme::{rgb, Theme};
+use crate::window::{self, TitleButton};
+
+/// The selector window's size as it opens, and the smallest the person
+/// can drag it to (Athrio, 2026-12-22: "Tinha que ter os botões de
+/// janela essenciais para o seletor de ISOs, como fechar, minimizar e
+/// maximizar"). It was the one own window with no frame at all -- a
+/// full-bleed picture with no caption buttons; now it wears the
+/// sizable era frame every program window wears (classic caption in
+/// the classic looks, Luna under XP, Aero glass under Vista/7, the
+/// host composing those over this classic frame), with Minimize,
+/// Maximize/Restore and Close working for real.
+pub const DEFAULT_SIZE: (i32, i32) = (908, 672);
+pub const MIN_SIZE: (i32, i32) = (760, 700);
+
+/// Where the request's own picture stands inside a window of `size`:
+/// below the era caption, inside the sizable frame (no frame at all
+/// while maximized, as Windows puts it past the screen's edges).
+pub fn content_rect(size: (i32, i32), maximized: bool) -> Rect {
+    let frame = window::sizable_border(maximized);
+    let top = frame + window::CAPTION_H + 1;
+    Rect::new(frame, top, (size.0 - 2 * frame).max(0), (size.1 - top - frame).max(0))
+}
+
+/// The caption buttons of a selector window `size` wide, left to
+/// right: Minimize, Maximize (Restore while maximized), Close.
+pub fn title_buttons(size: (i32, i32), maximized: bool) -> [(TitleButton, Rect); 3] {
+    [TitleButton::Minimize, TitleButton::Maximize, TitleButton::Close]
+        .map(|button| (button, window::sizable_button_rect(size.0, maximized, button)))
+}
 
 /// The entry that opens this request at any time (Athrio, 2026-12-21), in the bar's
 /// right-click menu and in Bevel95 Settings: English first, Portuguese beside it.
@@ -295,32 +324,39 @@ impl Request {
     }
 }
 
-/// Where everything stands in a `w`×`h` window: one row per era with
-/// its tick box and Browse button, the primary button (continue with
-/// the ticked ISOs) and, beside it, the without-any-ISO button.
+/// Where everything stands in the request's picture (`window` is the
+/// picture's own rectangle inside the era frame): one row per era
+/// with its tick box and Browse button, the primary button (continue
+/// with the ticked ISOs) and, beside it, the without-any-ISO button.
+/// The picture follows the window's size (maximized, dragged smaller
+/// or bigger): the explanation stays at the top, the buttons at the
+/// bottom, and the era rows take the height between, growing taller
+/// in a taller window instead of leaving a hole.
 pub struct Layout {
+    pub window: Rect,
     pub rows: Vec<(PackEra, Rect, Rect, Rect)>, // era, row, browse button, tick box
     pub primary: Rect,
     pub without_any: Rect,
 }
 
 pub fn layout(request: &Request, window: Rect) -> Layout {
-    let row_h = 34;
+    let primary = Rect::new(window.x + 40, window.bottom() - 64, (window.w - 80 - 296).max(120), 40);
+    let without_any = Rect::new(primary.right() + 8, primary.y, 288, 40);
     let top = window.y + 292;
+    let room = (primary.y - 12 - top).max(7 * 39 - 5);
+    let row_h = ((room + 5) / 7 - 5).clamp(34, 72);
     let rows = request
         .eras
         .iter()
         .enumerate()
         .map(|(i, (era, _))| {
             let row = Rect::new(window.x + 40, top + i as i32 * (row_h + 5), window.w - 80, row_h);
-            let browse = Rect::new(row.right() - 118, row.y + 5, 110, 26);
-            let tick = Rect::new(row.x + 10, row.y + 8, 18, 18);
+            let browse = Rect::new(row.right() - 118, row.y + (row_h - 26) / 2, 110, 26);
+            let tick = Rect::new(row.x + 10, row.y + (row_h - 18) / 2, 18, 18);
             (*era, row, browse, tick)
         })
         .collect();
-    let primary = Rect::new(window.x + 40, window.bottom() - 64, window.w - 80 - 296, 40);
-    let without_any = Rect::new(primary.right() + 8, primary.y, 288, 40);
-    Layout { rows, primary, without_any }
+    Layout { window, rows, primary, without_any }
 }
 
 impl Layout {
@@ -376,16 +412,15 @@ fn state_words(state: &EraState) -> String {
 /// its own (it stands before any era is chosen), aqua glass in the
 /// Frutivia family without being the Frutivia flavor.
 pub fn paint(fb: &mut Framebuffer, fonts: &Fonts, request: &Request, layout: &Layout) {
-    let whole = Rect::new(0, 0, fb.width, fb.height);
-    for y in 0..fb.height {
-        let share = (y * 255 / fb.height.max(1)) as u32;
+    let whole = layout.window;
+    for y in whole.y..whole.bottom() {
+        let share = ((y - whole.y) * 255 / whole.h.max(1)) as u32;
         let mix = |a: i32, b: i32| (a + (b - a) * share as i32 / 255) as u32;
-        fb.hline(0, y, fb.width, rgb((mix(0x1D, 0x0E) << 16) | (mix(0x5A, 0x2E) << 8) | mix(0x7A, 0x4A)));
+        fb.hline(whole.x, y, whole.w, rgb((mix(0x1D, 0x0E) << 16) | (mix(0x5A, 0x2E) << 8) | mix(0x7A, 0x4A)));
     }
-    let _ = whole;
     let title = crate::text::segoe(22, true);
-    title.draw(fb, 41, 29, "Bring your Windows ISOs", rgb(0x0A2438));
-    title.draw(fb, 40, 28, "Bring your Windows ISOs", rgb(0xFFFFFF));
+    title.draw(fb, whole.x + 41, whole.y + 29, "Bring your Windows ISOs", rgb(0x0A2438));
+    title.draw(fb, whole.x + 40, whole.y + 28, "Bring your Windows ISOs", rgb(0xFFFFFF));
     // Explicit, EN + PT (Athrio, 2026-12-21): the best editions are
     // the tested ones, and perfect fidelity asks for them.
     let lines = [
@@ -404,7 +439,7 @@ pub fn paint(fb: &mut Framebuffer, fonts: &Fonts, request: &Request, layout: &La
         "na linha dela) assume na hora ao continuar: barra, desktop, papel e Aero.",
     ];
     for (i, line) in lines.iter().enumerate() {
-        fonts.regular.draw(fb, 40, 66 + i as i32 * (fonts.regular.height + 3), line, rgb(0xD8E6F2));
+        fonts.regular.draw(fb, whole.x + 40, whole.y + 66 + i as i32 * (fonts.regular.height + 3), line, rgb(0xD8E6F2));
     }
     for (i, (era, row, browse, tick)) in layout.rows.iter().enumerate() {
         let state = &request.eras[i].1;
@@ -423,14 +458,15 @@ pub fn paint(fb: &mut Framebuffer, fonts: &Fonts, request: &Request, layout: &La
             }
         }
         let ink = if included { rgb(0xFFFFFF) } else { rgb(0x8AA4B8) };
-        fonts.bold.draw(fb, row.x + 40, row.y + 4, era_title(*era), ink);
+        let text_y = row.y + ((row.h - (fonts.bold.height + 1 + fonts.regular.height)) / 2).max(4);
+        fonts.bold.draw(fb, row.x + 40, text_y, era_title(*era), ink);
         if is_active {
             let mark = "ACTIVE / ATIVA";
             let x = browse.x - 10 - fonts.bold.measure(mark);
-            fonts.bold.draw(fb, x, row.y + 4, mark, rgb(0xFFD75E));
+            fonts.bold.draw(fb, x, text_y, mark, rgb(0xFFD75E));
         }
         let words = fonts.regular.elide(&state_words(state), row.w - 176);
-        fonts.regular.draw(fb, row.x + 40, row.y + 4 + fonts.bold.height + 1, &words, rgb(0xB9D2E8));
+        fonts.regular.draw(fb, row.x + 40, text_y + fonts.bold.height + 1, &words, rgb(0xB9D2E8));
         // Every era keeps its button: a ready era's ISO can be replaced at any time
         // (Athrio, 2026-12-21), rebuilding only that era's pack.
         fb.fill(*browse, rgb(0x2E6DA8));
@@ -451,6 +487,39 @@ pub fn paint(fb: &mut Framebuffer, fonts: &Fonts, request: &Request, layout: &La
     let label = Request::without_any_label();
     let x = without.x + (without.w - fonts.bold.measure(label)) / 2;
     fonts.bold.draw(fb, x, without.y + (without.h - fonts.bold.height) / 2, label, rgb(0xD8E6F2));
+}
+
+/// The whole selector window: the sizable era frame (caption with
+/// Minimize, Maximize/Restore and Close, `title_buttons`) round the
+/// request's picture. Under XP's Luna and Vista/7's Aero the host
+/// composes that era's frame over this classic one, buttons and
+/// all, as it does for every program window; in the classic looks
+/// this caption is the era's own. `pressed` is the caption button
+/// held down, `active` whether the window is in front.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_window(
+    fb: &mut Framebuffer,
+    theme: &Theme,
+    fonts: &Fonts,
+    request: &Request,
+    layout: &Layout,
+    active: bool,
+    pressed: Option<TitleButton>,
+    maximized: bool,
+) {
+    let icon = crate::bevel_icon::icon(16);
+    window::paint_sizable_frame(
+        fb,
+        theme,
+        fonts,
+        theme.era,
+        "Bring your Windows ISOs",
+        &icon,
+        active,
+        pressed,
+        maximized,
+    );
+    paint(fb, fonts, request, layout);
 }
 
 #[cfg(test)]
@@ -545,5 +614,43 @@ mod tests {
         pick.toggle(PackEra::Win95);
         assert!(pick.chosen().is_empty());
         assert_eq!(pick.primary(), Action::ContinueReduced);
+    }
+    #[test]
+    fn window_buttons_and_layout_follow_the_window_size() {
+        // Athrio, 2026-12-22: the selector had no essential window
+        // buttons. Minimize, Maximize/Restore and Close stand in the
+        // caption at every size, and the rows/buttons stay inside
+        // the picture from the minimum size to a maximized window.
+        let request = Request::new(&ERAS);
+        for (size, maximized) in [(DEFAULT_SIZE, false), (MIN_SIZE, false), ((1920, 1040), true), ((1280, 800), false)] {
+            let buttons = title_buttons(size, maximized);
+            assert_eq!(
+                buttons.map(|(b, _)| b),
+                [TitleButton::Minimize, TitleButton::Maximize, TitleButton::Close]
+            );
+            for (_, r) in buttons {
+                assert!(r.x >= 0 && r.right() <= size.0 && r.y >= 0 && r.bottom() <= size.1, "{r:?} in {size:?}");
+            }
+            assert!(buttons[0].1.right() <= buttons[1].1.x && buttons[1].1.right() <= buttons[2].1.x);
+            let content = content_rect(size, maximized);
+            let lay = layout(&request, content);
+            assert_eq!(lay.rows.len(), 7);
+            for (_, row, browse, tick) in &lay.rows {
+                for r in [row, browse, tick] {
+                    assert!(r.x >= content.x && r.right() <= content.right(), "{r:?}");
+                    assert!(r.y >= content.y && r.bottom() <= lay.primary.y, "{r:?} above the buttons");
+                }
+            }
+            assert!(lay.primary.right() < lay.without_any.x);
+            assert!(lay.without_any.right() <= content.right() - 40 + 1);
+            assert!(lay.primary.bottom() <= content.bottom());
+        }
+        // A taller window gives taller rows, not a hole.
+        let small = layout(&request, content_rect(MIN_SIZE, false));
+        let tall = layout(&request, content_rect((1280, 1000), false));
+        assert!(tall.rows[0].1.h > small.rows[0].1.h);
+        // The default picture is the size the request always had.
+        let content = content_rect(DEFAULT_SIZE, false);
+        assert_eq!((content.w, content.h), (900, 645));
     }
 }

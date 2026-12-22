@@ -397,7 +397,7 @@ mod tests {
     #[test]
     fn the_dialog_paints_with_a_one_colour_glass() {
         for basic in [false, true] {
-            let glass = Glass { glass: Framebuffer::new(1, 1, 0xFF40_6080), at: (0, 0), screen: (1920, 1080), basic, active: true };
+            let glass = Glass { glass: Framebuffer::new(1, 1, 0xFF40_6080), at: (0, 0), screen: (1920, 1080), basic, active: true, era: crate::aero_frame::Era::Seven };
             let mut d = KeyDialog::new("Home", glass);
             let fonts = Fonts { regular: crate::text::segoe(12, false), bold: crate::text::segoe_bold(12) };
             d.layout(&fonts);
@@ -408,7 +408,7 @@ mod tests {
     }
 
     fn typed_dialog(key: &str) -> KeyDialog {
-        let glass = Glass { glass: Framebuffer::new(1, 1, 0xFF00_0000), at: (0, 0), screen: (1, 1), basic: false, active: true };
+        let glass = Glass { glass: Framebuffer::new(1, 1, 0xFF00_0000), at: (0, 0), screen: (1, 1), basic: false, active: true, era: crate::aero_frame::Era::Seven };
         let mut d = KeyDialog::new("Home", glass);
         for ch in key.chars() {
             d.typed(ch);

@@ -2457,6 +2457,14 @@ static XP_STYLE: AtomicBool = AtomicBool::new(false);
 
 /// Windows XP's folder window: the 2000 look's window under XP's bar style, whatever look is set
 /// (XP folder windows). The look's era to use, and whether it is XP's.
+fn later_of(style: bevel_core::theme::BarStyle) -> Option<bevel_core::folder::later::Later> {
+    match style {
+        bevel_core::theme::BarStyle::Vista => Some(bevel_core::folder::later::Later::Vista),
+        bevel_core::theme::BarStyle::Seven => Some(bevel_core::folder::later::Later::Seven),
+        _ => None,
+    }
+}
+
 fn xp_look(era: Era, look: &kit::Look) -> (Era, bool) {
     let xp = look.theme.bar_style == bevel_core::theme::BarStyle::Xp;
     XP_STYLE.store(xp, Ordering::SeqCst);
@@ -2494,10 +2502,13 @@ fn create_window(shows: Shows, exploring: bool, facts: Facts) -> Option<HWND> {
     let mut form = FolderWindow::new(era, &title, small_art(era, small), files, size);
     form.set_bin(shows == Shows::RecycleBin);
     form.set_xp(look.theme.bar_style == bevel_core::theme::BarStyle::Xp);
+    // Vista's and 7's own Explorer chrome (never the 2000 window
+    // under Vista, never Windows 11's under 7).
+    form.set_later(later_of(look.theme.bar_style));
     // XP's window has its own, off by default (XP folder windows).
     form.status_bar = SAVED.with(|s| if form.is_xp() { s.borrow().status_bar_xp } else { s.borrow().status_bar });
     // The tree: in an Explorer window; in 98's and 2000's own windows of folders closed with it.
-    let with_tree = exploring || (era != Era::Win95 && SAVED.with(|s| s.borrow().tree_folders.contains(&key)));
+    let with_tree = form.later.is_none() && (exploring || (era != Era::Win95 && SAVED.with(|s| s.borrow().tree_folders.contains(&key))));
     if with_tree {
         form.exploring = exploring;
         if let Some(w) = SAVED.with(|s| s.borrow().tree_width) {
@@ -4184,6 +4195,12 @@ impl Hosted for FolderHost {
             }
             Part::List | Part::VThumb | Part::HThumb | Part::TaskThumb | Part::Scroll(_) | Part::Address => {}
             Part::Tool(t) => tool(hwnd, t),
+            Part::LaterBack => tool(hwnd, Tool::Back),
+            Part::LaterForward => tool(hwnd, Tool::Forward),
+            Part::LaterViews => views_menu(hwnd),
+            Part::LaterOrganize => background_menu(hwnd),
+            Part::LaterSearch => {}
+            Part::LaterNav(i) => later_nav(hwnd, i),
             Part::ToolArrow(t) => places_menu(hwnd, t),
             Part::AddressButton => toggle_list(),
             Part::ListRow(i) => list_chosen(hwnd, i),
@@ -4323,6 +4340,7 @@ impl Hosted for FolderHost {
                     // and pictures (the review of 2026-11-30, finding 7).
                     let xp_changed = h.form.is_xp() != xp;
                     h.form.set_xp(xp);
+                    h.form.set_later(later_of(look.theme.bar_style));
                     if h.form.era == era && xp_changed {
                         // The same era (2000's look and XP's style): the caption, the task
                         // button's picture and the address follow at once.
@@ -4365,9 +4383,10 @@ impl Hosted for FolderHost {
                         }
                         s.form.set_font(&look.regular);
                         s.form.set_xp(xp);
+                        s.form.set_later(later_of(look.theme.bar_style));
                     }
                     h.form.set_xp(xp);
-                    h.form.status_bar = SAVED.with(|s| if h.form.is_xp() { s.borrow().status_bar_xp } else { s.borrow().status_bar });
+                    h.form.status_bar = h.form.later.is_none() && SAVED.with(|s| if h.form.is_xp() { s.borrow().status_bar_xp } else { s.borrow().status_bar });
                     show_row(h);
                     if relooked {
                         dropped_record |= load_places(h, Relaid::Reopened);
@@ -5516,6 +5535,38 @@ fn opening_state(era: Era, shows: &Shows, exploring: bool, count: usize, new_win
 // Windows 98's and 2000's toolbar and address bar.
 
 /// A toolbar button was let go on: what its menu entry does.
+/// A navigation-pane place in Vista's/7's Explorer: gone to in the
+/// same window, by its known folder.
+fn later_nav(hwnd: HWND, row: usize) {
+    use windows_sys::Win32::UI::Shell::*;
+    let Some((later, label)) = kit::with::<FolderHost, _>(|h| {
+        h.form.later.map(|l| (l, bevel_core::folder::later::nav_rows(l).get(row).map(|r| r.label).unwrap_or("")))
+    })
+    .flatten() else {
+        return;
+    };
+    let _ = later;
+    let shows = match label {
+        "Desktop" => Some(Shows::Desktop),
+        "Computer" => Some(Shows::MyComputer),
+        "Recycle Bin" => Some(Shows::RecycleBin),
+        "Documents" => shell::known_folder(&FOLDERID_Documents).map(Shows::Folder),
+        "Pictures" => shell::known_folder(&FOLDERID_Pictures).map(Shows::Folder),
+        "Music" => shell::known_folder(&FOLDERID_Music).map(Shows::Folder),
+        "Videos" => shell::known_folder(&FOLDERID_Videos).map(Shows::Folder),
+        "Downloads" => shell::known_folder(&FOLDERID_Downloads).map(Shows::Folder),
+        "Public" => shell::known_folder(&FOLDERID_Public).map(Shows::Folder),
+        "Searches" => shell::known_folder(&FOLDERID_SavedSearches).map(Shows::Folder),
+        "Recently Changed" | "Recent Places" => shell::known_folder(&FOLDERID_Recent).map(Shows::Folder),
+        "Network" => shell::known_folder(&FOLDERID_NetworkFolder).map(Shows::Folder),
+        _ => None,
+    };
+    match shows {
+        Some(shows) => navigate(hwnd, Some(shows), Go::New),
+        None => log(&format!("folders: navigation pane: {label} has no folder here")),
+    }
+}
+
 fn tool(hwnd: HWND, t: Tool) {
     let command = match t {
         Tool::Back => Command::Back,
@@ -5553,7 +5604,7 @@ fn tool(hwnd: HWND, t: Tool) {
 fn views_menu(hwnd: HWND) {
     let Some((_, look)) = the_look() else { return };
     let scale = look.scale;
-    let Some((rows, button)) = kit::with::<FolderHost, _>(|h| (menus::view_choices(&menu_state(h, false)), h.form.rect(Part::Tool(Tool::Views)))) else { return };
+    let Some((rows, button)) = kit::with::<FolderHost, _>(|h| (menus::view_choices(&menu_state(h, false)), h.form.rect(Part::Tool(Tool::Views)).or_else(|| h.form.rect(Part::LaterViews)))) else { return };
     let Some(button) = button else { return };
     kit::update::<FolderHost>(|h| h.form.bar.open_list = Some(Tool::Views));
     let at = to_screen(hwnd, (button.x, button.bottom()), scale);

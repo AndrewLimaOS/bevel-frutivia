@@ -106,7 +106,7 @@ impl<const OWN: bool> SheetHost<OWN> {
     fn frame_glass(&mut self, hwnd: windows_sys::Win32::Foundation::HWND) {
         let Some(old) = &self.form.seven else { return };
         let active = old.active;
-        let Some((monitor, color, aero, s)) = with_app(|app| (app.monitor, app.seven_color, app.aero_glass(), app.scale)) else {
+        let Some((monitor, color, aero, s)) = with_app(|app| (app.monitor, app.seven_color, sheet_aero(app), app.scale)) else {
             return;
         };
         let rect = window_rect(hwnd);
@@ -114,7 +114,7 @@ impl<const OWN: bool> SheetHost<OWN> {
         let at = (s.old(rect.x - monitor.left), s.old(rect.y - monitor.top));
         let screen = (s.old(monitor.right - monitor.left), s.old(monitor.bottom - monitor.top));
         // The frame keeps whether the window is in front (`set_active`) through a new glass.
-        self.form.seven = Some(Glass { glass, at, screen, basic: !aero, active });
+        self.form.seven = Some(Glass { glass, at, screen, basic: !aero, active, era: old.era });
     }
 }
 
@@ -183,7 +183,7 @@ impl<const OWN: bool> Hosted for SheetHost<OWN> {
             ask_glass::<OWN>(hwnd);
             return match (ready, &mut self.form.seven) {
                 (Some(glass), Some(now)) => {
-                    *now = Glass { active: now.active, ..glass };
+                    *now = Glass { active: now.active, era: now.era, ..glass };
                     true
                 }
                 _ => false,
@@ -337,9 +337,21 @@ fn open_sheet<const OWN: bool>() {
 /// size in force and their glass made at their 1x pixels, `made_glass`, as at sizes 1.25 to 2).
 fn seven_frame() -> Option<Glass> {
     with_app(|app| {
-        app.aero_glass().then(|| Glass { glass: Framebuffer::new(1, 1, app.seven_color.opaque()), at: (0, 0), screen: (1, 1), basic: false, active: true })
+        // Vista's Aero too (Athrio, 2026-12-22): its sheet wears
+        // Vista's glass frame, not the code-drawn classic caption.
+        let era = match app.bar_style {
+            bevel_core::theme::BarStyle::Seven if app.aero_glass() => bevel_core::aero_frame::Era::Seven,
+            bevel_core::theme::BarStyle::Vista if app.seven_aero => bevel_core::aero_frame::Era::Vista,
+            _ => return None,
+        };
+        Some(Glass { glass: Framebuffer::new(1, 1, app.seven_color.opaque()), at: (0, 0), screen: (1, 1), basic: false, active: true, era })
     })
     .flatten()
+}
+
+/// Whether the sheets' Aero glass is on (7's Aero, or Vista's).
+fn sheet_aero(app: &crate::bar::App) -> bool {
+    app.aero_glass() || (app.bar_style == bevel_core::theme::BarStyle::Vista && app.seven_aero)
 }
 
 /// Where the window `hwnd` is on the screen.
@@ -368,7 +380,7 @@ fn refresh_glass<const OWN: bool>() {
 /// Whether the sheets' glass shows the screen behind them: Aero with Enable transparency. Never
 /// read otherwise.
 fn live_glass() -> bool {
-    with_app(|app| app.aero_glass() && app.seven_transparency).unwrap_or(false)
+    with_app(|app| sheet_aero(app) && app.seven_transparency).unwrap_or(false)
 }
 
 /// Has the glass's thread read the screen behind the sheet `hwnd` (`glass::read_later`), never
@@ -506,7 +518,7 @@ fn made_glass(fb: &Framebuffer, at: Rect, rect: Rect, monitor: &windows_sys::Win
     let glass = Framebuffer { width: w, height: h, pixels: pixels.collect() };
     let at = (s.old(rect.x - monitor.left), s.old(rect.y - monitor.top));
     let screen = (s.old(monitor.right - monitor.left), s.old(monitor.bottom - monitor.top));
-    Glass { glass, at, screen, basic: false, active: true }
+    Glass { glass, at, screen, basic: false, active: true, era: bevel_core::aero_frame::Era::Seven }
 }
 
 /// Where a window goes. Taskbar Properties: as Windows put it, at the left just above the

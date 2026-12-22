@@ -79,6 +79,17 @@ pub fn open_program<H: Hosted>(hosted: H, small: bevel_core::fb::Icon, place: im
     open_as(Kind::Program { small: Some(small), big: None }, hosted, bar_look()?, place)
 }
 
+/// Opens a window of kind `H` as a resizable program's main window (a task
+/// button, Minimize/Maximize/Close in the era caption, drag-resize): the ISO
+/// selector, whose caption buttons Athrio asked for on 2026-12-22.
+pub fn open_resizable_program<H: Hosted>(hosted: H, place: impl FnOnce(i32, i32) -> (i32, i32)) -> Option<HWND> {
+    let kind = Kind::ResizableProgram {
+        small: Some(bevel_core::bevel_icon::icon(16)),
+        big: Some(bevel_core::bevel_icon::icon(32)),
+    };
+    open_as(kind, hosted, bar_look()?, place)
+}
+
 /// Opens a window of kind `H` as a dialog of `owner`, one of the bar's own windows: it stays
 /// above its owner, which cannot be used until the dialog is closed, and like its owner above
 /// every other window.

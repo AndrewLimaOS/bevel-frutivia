@@ -251,6 +251,12 @@ pub struct Glass {
     pub basic: bool,
     /// The window is the one in front (its frame and X lighter, the inactive X's picture, when not).
     pub active: bool,
+    /// Which era's Aero frame: Windows 7's, or Vista's (Athrio,
+    /// 2026-12-22: Vista's Settings still wore the code-drawn classic
+    /// caption and had no Aero option; Vista's sheet now wears its
+    /// own glass frame, darker, with Vista's shorter caption
+    /// buttons and its "?" beside the X).
+    pub era: crate::aero_frame::Era,
 }
 
 /// The frame's thickness left, right and below, and the rows above the client (frame and
@@ -278,7 +284,25 @@ pub const fn client(w: i32, h: i32) -> Rect {
 /// 10 down (the contributor's VM's sheet with DWM's frame off: 373 to 403, rows 10 to 26). Windows 7's sheet has
 /// no "?".
 pub const fn close_button(width: i32, basic: bool) -> Rect {
-    if basic { Rect::new(width - 41, 10, 31, 17) } else { Rect::new(width - 55, 0, 49, 21) }
+    close_button_era(width, basic, crate::aero_frame::Era::Seven)
+}
+
+/// The caption X of `era`'s sheet: 7's measured 49x21; Vista's
+/// 45x19 (`aero_frame`, provisional width), both 6 from the right.
+pub const fn close_button_era(width: i32, basic: bool, era: crate::aero_frame::Era) -> Rect {
+    if basic {
+        Rect::new(width - 41, 10, 31, 17)
+    } else {
+        let (w, h) = era.button_size(crate::aero_frame::Button::Close);
+        Rect::new(width - era.close_right() - w, 0, w, h)
+    }
+}
+
+/// Vista's sheet "?" (context help), touching the X's left as DWM
+/// lays caption buttons: 28x19, Vista's other caption buttons' size.
+pub const fn help_button(width: i32) -> Rect {
+    let close = close_button_era(width, false, crate::aero_frame::Era::Vista);
+    Rect::new(close.x - 28, 0, 28, 19)
 }
 
 const CLOSE: Row = Row { name: "close button", bytes: pic!("seven/dwm-close", 51, 88), width: 51, states: 4, margins: (20, 20, 6, 8), tile: false, premultiplied: false };
@@ -349,6 +373,19 @@ pub fn frame(fb: &mut Framebuffer, glass: &Glass, title: &str, close: (Rect, boo
     let row = if glass.active { &CLOSE } else { &CLOSE_INACTIVE };
     // DWM fades the X, its glow and all (`aero_motion`).
     crate::aero_motion::fade(fb, "caption close", state, Rect::new(r.x - 9, r.y - 8, r.w + 18, r.h + 15), None, |fb, s| close_x(fb, row, r, s));
+    if glass.era == crate::aero_frame::Era::Vista {
+        // Vista's "?" beside the X: the same glass button dress
+        // (the close row's picture laid over its rect, glyph cut
+        // away by the margins), a "?" in the caption letters.
+        let help = help_button(w);
+        let held_help = false;
+        let _ = held_help;
+        lay(fb, row, state, help);
+        let font = crate::text::segoe_caption();
+        let x = help.x + (help.w - font.measure("?")) / 2;
+        glow(fb, x, 2, "?");
+        caption_title(fb, font, "?", (x, 2));
+    }
 }
 
 /// The caption's X over `r` in `state` (normal, hot, pressed) with its glow while hot.

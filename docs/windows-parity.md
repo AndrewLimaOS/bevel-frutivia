@@ -1080,3 +1080,71 @@ look still takes starting the bar with `--era <slug>`, which
 `--setup-isos` now names -- live look switching there is not faked.
 Only the owner's PC proves the visible takeover (bar/desktop/Aero
 changing on Continue) and the SmartScreen behaviour.
+
+Essential window buttons on the ISO selector (2026-12-22, Athrio:
+"Tinha que ter os botoes de janela essenciais para o seletor de
+ISOs, como fechar, minimizar e maximizar"): the selector was the
+one own window with no frame at all -- a full-bleed picture, no
+caption buttons, fixed size, always on top with no task button
+(Settings and the other sheets already wore their era dialog frame
+with "?" and "X"; program windows already had the full caption).
+It is now a resizable program window wearing the sizable era frame:
+Minimize, Maximize/Restore and Close in the caption -- classic
+buttons in the classic looks, Luna under XP, Aero glass under
+Vista/7 (the host composes those over the classic frame, as for
+every program window) -- with a task button, drag-resize, caption
+drag and double-click to maximize/restore. Minimize goes to the
+taskbar and asking for Add ISOs again brings it back; Maximize
+fills the work area and the picture follows (rows grow taller,
+buttons stay at the bottom, nothing breaks from the 760x624
+minimum to maximized); Close is Cancel -- no selection applied, no
+pack switched off, the bar left as it stands, the answer remembered
+as Esc/Alt+F4 already did. A look change while it stands open
+(the active era applying as its pack lands) re-dresses the frame
+keeping place, size and maximized state. Only the owner's PC
+proves the buttons on the real Windows taskbar/Aero.
+
+Vista and 7 Explorer, Vista Aero (2026-12-22, Athrio's real test:
+"Ainda nao esta tendo a opcao de Aero e nem esta funcional o Aero
+no Vista. E ele so abre no Explorer do 2000 quando selecionado no
+Vista... O Windows 7 ainda abre o Explorer do 11. Corrija o Vista
+e o 7 para ficarem identicos as ISOs extraidas... Faca como o
+explorer7 no Windows 7 (e um pouco no Vista, so que com icones e
+comportamento do Vista) so que sem ter que mudar os arquivos do
+sistema"). explorer7 was studied read-only: it extracts the real
+Windows 7 explorer.exe from the user's install.wim, patches its
+imports and hooks it into the modern shell -- binary patching and
+injection, outside this project's rule, so no code or asset was
+taken from it; what is recreated is the window it produces, drawn
+by our own Explorer (`core/src/folder/later.rs`): navigation bar
+(round Back, Forward, breadcrumb address box, Search box that
+filters the folder by name), command bar (Organize, Views), the
+navigation pane (Vista: Favorite Links and Folders; 7: Favorites,
+Libraries, Computer, Network -- each place goes to its known
+folder in the same window), the file list and the details pane.
+Icons are the extracted era pack's when mounted. Routing: Vista
+and 7 folder windows, desktop folders, Start places and Win+E all
+open our Explorer (`own_folder_windows` true for both); Windows
+11's Explorer is never opened under 7 (only as the named fallback
+if folders.exe cannot start). Vista Settings now shows the Aero
+option (box, colour, Transparency; Thicker lines stays 7's) and
+Vista's sheets wear Vista's Aero glass frame with its "?" and X
+(45x19 close, measured geometry in `aero_frame`; the close width
+is still provisional), not the code-drawn classic caption.
+Approximations, named: the breadcrumb shows the place rather than
+every ancestor segment as a button; Organize opens the folder's
+menu rather than Vista/7's exact Organize menu; the details pane
+shows place, selection and count, not every property; caption
+button widths for Vista are provisional; a third-party window
+still cannot be re-glassed without injection. Only the owner's PC
+proves the Explorer opening under both styles and the glass.
+Measured on the reference ISOs (read-only, WIM SHA-1 checked, ISO
+SHA-256 unchanged): details pane 90rp Vista / 53rp in 7's library
+layouts, navigation pane 170rp both, Vista command bar teal
+gradient rgb(4,80,130)->(29,121,134) with white text vs 7's theme
+ground, 7 library pane 54rp (not yet drawn), navigation-bar
+geometry is code in browseui (Vista) / explorerframe (7) and stays
+an approximation until a VM capture. The pack does not yet carry
+the folder window's own pieces (back/forward bitmaps, Libraries/
+Favorites/drive icons); the extractor selectors exist, the entries
+are the next step.

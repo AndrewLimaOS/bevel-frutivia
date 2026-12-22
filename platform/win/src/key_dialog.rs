@@ -442,7 +442,7 @@ pub fn open(n: Available, auto: bool) {
         return;
     };
     // The frame's glass is one colour: the screen behind is never read for it.
-    let glass = Glass { glass: Framebuffer::new(1, 1, color.opaque()), at: (0, 0), screen: (1, 1), basic: !aero, active: true };
+    let glass = Glass { glass: Framebuffer::new(1, 1, color.opaque()), at: (0, 0), screen: (1, 1), basic: !aero, active: true, era: bevel_core::aero_frame::Era::Seven };
     let mut form = KeyDialog::new(&n.ssid, glass);
     // A WPA network's key is checked at OK (8 to 63 characters, or 64 hexadecimal digits).
     form.passphrase = crate::wifi::passphrase_rule(&n);
@@ -513,7 +513,7 @@ mod tests {
     }
 
     fn host(key: &str, passphrase: Option<bool>) -> KeyHost {
-        let glass = Glass { glass: Framebuffer::new(1, 1, 0xFF00_0000), at: (0, 0), screen: (1, 1), basic: false, active: true };
+        let glass = Glass { glass: Framebuffer::new(1, 1, 0xFF00_0000), at: (0, 0), screen: (1, 1), basic: false, active: true, era: bevel_core::aero_frame::Era::Seven };
         let mut form = KeyDialog::new("Made-up", glass);
         form.passphrase = passphrase;
         for ch in key.chars() {

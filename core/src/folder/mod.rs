@@ -26,6 +26,7 @@ pub mod explorer;
 pub mod explorer_art;
 mod geometry;
 pub mod history;
+pub mod later;
 pub mod menus;
 pub mod options;
 pub mod pane;
@@ -188,6 +189,14 @@ pub enum Part {
     /// drive's row of the tree: it opens in a new tab (brief 110), at once, in the same call.
     NewTabOfItem(usize),
     NewTabOfRow(usize),
+    /// Vista's and 7's Explorer (`later`): Back, Forward, the Search
+    /// box, Organize, Views, and a navigation-pane place (its row).
+    LaterBack,
+    LaterForward,
+    LaterSearch,
+    LaterOrganize,
+    LaterViews,
+    LaterNav(usize),
 }
 
 /// Where a drag of files over a folder window would drop (`FolderWindow::drop_at`).
@@ -346,6 +355,15 @@ pub struct FolderWindow {
     pub tasks: xp_tasks::Pane,
     /// The window shows the Recycle Bin (`set_bin`): its columns, its menus, its web view page.
     pub bin: bool,
+    /// Vista's or 7's Explorer chrome (`set_later`): navigation bar,
+    /// command bar, navigation pane and details pane instead of the
+    /// 98/2000 rebar, tree and status bar.
+    pub later: Option<later::Later>,
+    /// The Search box's text and whether it has the keyboard.
+    pub search: String,
+    pub search_focused: bool,
+    /// Items the Search box is hiding (restored when it clears).
+    search_hidden: Vec<Item>,
 }
 
 /// Where the web view puts its panel: beside the icons, 98's band above them, or nowhere.
@@ -435,6 +453,10 @@ impl FolderWindow {
             xp: false,
             tasks: xp_tasks::Pane::default(),
             bin: false,
+            later: None,
+            search: String::new(),
+            search_focused: false,
+            search_hidden: Vec::new(),
         };
         w.view.active = true;
         w.view.keep_order(!files);
@@ -822,6 +844,35 @@ impl FolderWindow {
         self.view.release(&font, x, y);
         self.first_press = hit.and_then(|i| self.view.items.get(i)).map(|item| item.id.clone());
         true
+    }
+
+    /// Vista's or 7's Explorer chrome on (or off): no tree, no
+    /// status bar -- the details pane stands there instead.
+    pub fn set_later(&mut self, later: Option<later::Later>) {
+        self.later = later;
+        if later.is_some() {
+            self.tree_shown = false;
+            self.tree_focus = false;
+            self.status_bar = false;
+            self.xp = false;
+        }
+        self.fit();
+    }
+
+    pub fn later_layout(&self) -> Option<later::Layout> {
+        self.later.map(|l| later::layout(l, self.size, self.frame(), window::CAPTION_H))
+    }
+
+    /// The Search box filters the folder by name, as Vista's and
+    /// 7's did: clearing it brings every item back.
+    pub fn search_filter(&mut self) {
+        let mut all = std::mem::take(&mut self.view.items);
+        all.append(&mut self.search_hidden);
+        let q = self.search.to_lowercase();
+        let (shown, hidden): (Vec<Item>, Vec<Item>) =
+            all.into_iter().partition(|i| q.is_empty() || i.name.to_lowercase().contains(&q));
+        self.search_hidden = hidden;
+        self.set_items_inner(shown, false);
     }
 
     pub fn explorer(&self) -> bool {
@@ -1350,6 +1401,8 @@ impl FolderWindow {
     /// empty). The first time they are put in rows as wide as the list; if they then need a scroll
     /// bar down, as wide as the list beside it.
     pub fn set_items(&mut self, items: Vec<Item>) {
+        self.search.clear();
+        self.search_hidden.clear();
         let first = self.view.items.is_empty() && !items.is_empty();
         self.set_items_inner(items, first);
     }
@@ -1414,6 +1467,10 @@ impl FolderWindow {
     /// the status bar.
     fn panes_area(&self) -> Rect {
         let f = self.frame();
+        if let Some(l) = self.later_layout() {
+            let top = l.command.bottom();
+            return Rect::new(f, top, self.size.0 - 2 * f, (l.details.y - top).max(0));
+        }
         let (above, after_menu, over_panes) = self.row_shifts();
         // 98 and 2000: the rebar already carries a row above or inside it (`fit`).
         let top = if self.explorer() { self.chrome.list_top() } else { f + window::CAPTION_H + 1 + window::MENU_BAR_H + 1 + above + after_menu } + over_panes;
@@ -1437,6 +1494,10 @@ impl FolderWindow {
 
     /// The list with its sunken edge.
     fn list(&self) -> Rect {
+        if let Some(l) = self.later_layout() {
+            let area = self.panes_area();
+            return Rect::new(l.navpane.right(), area.y, (area.right() - l.navpane.right()).max(0), area.h);
+        }
         match self.pane_layout() {
             Some(l) => l.list,
             None => self.panes_area(),
@@ -1692,7 +1753,7 @@ impl FolderWindow {
     /// The whole inside of the list's sunken edge (the web view's panel and the icons share it).
     fn whole_inside(&self) -> Rect {
         let l = self.list();
-        if self.xp {
+        if self.xp || self.later.is_some() {
             return l;
         }
         Rect::new(l.x + 2, l.y + 2, (l.w - 4).max(0), (l.h - 4).max(0))
@@ -2494,7 +2555,27 @@ impl Form for FolderWindow {
         let c = &theme.colors;
         let pressed = self.pressed.and_then(|p| self.title_button(p));
         window::paint_sizable_frame(fb, theme, fonts, self.era, &self.title, &self.icon, self.active, pressed, self.maximized);
-        if self.explorer() {
+        if let (Some(later), Some(l)) = (self.later, self.later_layout()) {
+            let selected = self.view.selection().first().map(|&i| self.view.items[i].name.as_str());
+            later::paint(
+                fb,
+                later,
+                &l,
+                &later::Look {
+                    place: &self.place_name,
+                    address: &self.field.text,
+                    address_focused: self.field.focused,
+                    search: &self.search,
+                    search_focused: self.search_focused,
+                    can_back: !self.bar.grayed.contains(&explorer::Tool::Back),
+                    can_forward: !self.bar.grayed.contains(&explorer::Tool::Forward),
+                    items: self.view.items.len(),
+                    selected,
+                    pressed_back: self.pressed == Some(Part::LaterBack),
+                    pressed_forward: self.pressed == Some(Part::LaterForward),
+                },
+            );
+        } else if self.explorer() {
             let mut bar = self.bar.clone();
             bar.chosen_title = self.chosen;
             if let Some(Part::Tool(t)) = self.pressed {
@@ -2568,8 +2649,8 @@ impl Form for FolderWindow {
         }
         let list = self.list();
         if list.w > 4 && list.h > 4 {
-            if self.xp {
-                // XP's file area: white, no edge.
+            if self.xp || self.later.is_some() {
+                // XP's (and Vista's/7's) file area: white, no edge.
                 fb.fill(list, crate::desktop_icons::WINDOW);
             } else {
                 fb.frame(list, c.shadow, c.highlight);
@@ -2664,7 +2745,37 @@ impl Form for FolderWindow {
                 tabs::Hit::Empty => Part::TabRow,
             });
         }
-        if self.explorer() {
+        if let (Some(later), Some(l)) = (self.later, self.later_layout()) {
+            if l.back.contains(x, y) {
+                return Some(Part::LaterBack);
+            }
+            if l.forward.contains(x, y) {
+                return Some(Part::LaterForward);
+            }
+            if l.address.contains(x, y) {
+                return Some(Part::Address);
+            }
+            if l.search.contains(x, y) {
+                return Some(Part::LaterSearch);
+            }
+            if l.organize.contains(x, y) {
+                return Some(Part::LaterOrganize);
+            }
+            if l.views.contains(x, y) {
+                return Some(Part::LaterViews);
+            }
+            if l.command.contains(x, y) || l.details.contains(x, y) {
+                return None;
+            }
+            if l.navpane.contains(x, y) {
+                for (i, row) in later::nav_rows(later).iter().enumerate() {
+                    if !row.heading && later::nav_row_rect(l.navpane, i, later).contains(x, y) {
+                        return Some(Part::LaterNav(i));
+                    }
+                }
+                return None;
+            }
+        } else if self.explorer() {
             if let (Some((frame, top, shown)), Some((rows, _))) = (self.list_shown(), &self.list)
                 && frame.contains(x, y)
             {
@@ -2766,6 +2877,12 @@ impl Form for FolderWindow {
                 }
             }
             Part::Tool(t) => self.chrome.buttons.iter().find(|b| b.tool == t).map(|b| b.main),
+            Part::LaterBack => self.later_layout().map(|l| l.back),
+            Part::LaterForward => self.later_layout().map(|l| l.forward),
+            Part::LaterSearch => self.later_layout().map(|l| l.search),
+            Part::LaterOrganize => self.later_layout().map(|l| l.organize),
+            Part::LaterViews => self.later_layout().map(|l| l.views),
+            Part::LaterNav(i) => self.later_layout().map(|l| later::nav_row_rect(l.navpane, i, self.later.unwrap_or(later::Later::Seven))),
             Part::Go => self.chrome.go,
             Part::TreeClose => self.pane_layout().and_then(|l| l.close),
             // The tabs' X, held by the mouse, acts when let go on it: the kit asks for its
@@ -2859,6 +2976,22 @@ impl Form for FolderWindow {
         let command = |c: Command| Some(vec![Effect::Activate(Part::Command(c))]);
         if let Some(effects) = self.list_key(key) {
             return Some(effects);
+        }
+        if self.search_focused {
+            match key {
+                Key::Escape => {
+                    self.search.clear();
+                    self.search_focused = false;
+                    self.search_filter();
+                }
+                Key::Other(VK_BACK) => {
+                    self.search.pop();
+                    self.search_filter();
+                }
+                Key::Enter => self.search_focused = false,
+                _ => {}
+            }
+            return Some(Vec::new());
         }
         if self.field.focused {
             match key {
@@ -2986,6 +3119,13 @@ impl Form for FolderWindow {
             }
             return Vec::new();
         }
+        if self.search_focused {
+            if !ch.is_control() {
+                self.search.push(ch);
+                self.search_filter();
+            }
+            return Vec::new();
+        }
         if self.tree_shown && self.tree_focus {
             if ch.is_control() || ch == ' ' || "+-*".contains(ch) {
                 return Vec::new();
@@ -3055,7 +3195,14 @@ impl Form for FolderWindow {
                 Press::Act(Part::AddressButton)
             }
             Some(Part::ListRow(i)) => Press::Act(Part::ListRow(i)),
+            Some(p @ (Part::LaterBack | Part::LaterForward | Part::LaterOrganize | Part::LaterViews | Part::LaterNav(_))) => Press::Hold(p),
+            Some(Part::LaterSearch) => {
+                self.field.focused = false;
+                self.search_focused = true;
+                Press::Done
+            }
             Some(Part::Address) => {
+                self.search_focused = false;
                 let Some(font) = self.font() else { return Press::Done };
                 self.list = None;
                 // The first click from elsewhere selects the whole text; with the keyboard a

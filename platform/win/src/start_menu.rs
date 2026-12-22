@@ -292,7 +292,7 @@ fn later_style() -> bevel_core::theme::BarStyle {
 /// XP's and 7's the ones `programs::later_place` names (Windows Explorer only while `xp_folders = own`).
 fn listed_now(file: &str) -> bool {
     own_programs_shown()
-        || (bevel_core::programs::later_place(later_style(), file).is_some() && (file != "folders.exe" || xp_own_folders()))
+        || (bevel_core::programs::later_place(later_style(), file).is_some() && (file != "folders.exe" || xp_own_folders() || later_style().is_seven_like()))
 }
 
 /// `xp_folders` (XP folder windows): under XP's bar style the desktop's and the XP Start menu's
