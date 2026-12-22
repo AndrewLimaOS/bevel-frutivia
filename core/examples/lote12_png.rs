@@ -67,9 +67,11 @@ fn main() {
     let bold = bevel_core::text::segoe_bold(12).clone();
     let fonts = Fonts { regular: &regular, bold: &bold };
 
-    // The ISO request, XP already faithful, 7 chosen.
-    let mut request = Request::new(&[PackEra::Xp]);
-    request.choose(PackEra::Seven, "/home/user/isos/windows-7.iso".to_string());
+    // The ISO request, every pack ready, Vista the active era (the
+    // last ISO picked applies on Continue, 2026-12-22).
+    let mut request = Request::new(&iso_request::ERAS);
+    request.choose(PackEra::Vista, "/home/user/isos/windows-vista.iso".to_string());
+    request.built(PackEra::Vista, Ok(()));
     let mut fb = Framebuffer::new(900, 640, 0);
     let layout = iso_request::layout(&request, Rect::new(0, 0, 900, 640));
     iso_request::paint(&mut fb, &fonts, &request, &layout);

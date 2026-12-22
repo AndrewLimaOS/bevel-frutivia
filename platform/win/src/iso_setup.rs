@@ -85,6 +85,7 @@ pub fn stands() -> bool {
 pub enum Part {
     Browse(usize),
     Toggle(usize),
+    Activate(usize),
     Primary,
     WithoutAny,
     TitleClose,
@@ -121,6 +122,7 @@ impl Form for IsoForm {
         match self.layout().hit(&self.request, x, y) {
             Action::Browse(era) => iso_request::ERAS.iter().position(|e| *e == era).map(Part::Browse),
             Action::Toggle(era) => iso_request::ERAS.iter().position(|e| *e == era).map(Part::Toggle),
+            Action::Activate(era) => iso_request::ERAS.iter().position(|e| *e == era).map(Part::Activate),
             Action::None => None,
             Action::ContinueReduced => Some(Part::WithoutAny),
             _ => Some(Part::Primary),
@@ -134,6 +136,7 @@ impl Form for IsoForm {
         match part {
             Part::Browse(i) => layout.rows.get(i).map(|(_, _, b, _)| *b),
             Part::Toggle(i) => layout.rows.get(i).map(|(_, _, _, t)| *t),
+            Part::Activate(i) => layout.rows.get(i).map(|(_, r, _, _)| *r),
             Part::Primary => Some(layout.primary),
             Part::WithoutAny => Some(layout.without_any),
             Part::TitleClose => None,
@@ -200,6 +203,10 @@ impl Hosted for IsoHost {
             Part::Toggle(i) => {
                 let era = iso_request::ERAS[i];
                 kit::update::<IsoHost>(|h| h.form.request.toggle(era));
+            }
+            Part::Activate(i) => {
+                let era = iso_request::ERAS[i];
+                kit::update::<IsoHost>(|h| h.form.request.activate(era));
             }
             Part::Primary => primary(),
             Part::WithoutAny => without_any(),
@@ -282,6 +289,34 @@ fn browse(era: PackEra) {
     kit::update::<IsoHost>(|h| h.form.request.choose(era, path));
 }
 
+/// What the bar must do after the selection: wear the active era at
+/// once, or just reload the current era (every pack switched off).
+/// Athrio, 2026-12-22: choosing ISOs and continuing changed nothing,
+/// because Continue only wrote `disabled` markers and closed, and a
+/// built pack only repainted whatever era already stood. Now the
+/// active era is handed to the bar, which switches the whole look.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Apply {
+    Era(PackEra),
+    Reload,
+}
+
+static PENDING_APPLY: Mutex<Option<Apply>> = Mutex::new(None);
+
+/// The bar takes the pending application (`WM_BAR_ISO`, wparam 2).
+pub fn take_apply() -> Option<Apply> {
+    PENDING_APPLY.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
+fn ask_apply(apply: Apply) {
+    *PENDING_APPLY.lock().unwrap_or_else(|e| e.into_inner()) = Some(apply);
+    let bar = BAR_HWND.load(std::sync::atomic::Ordering::SeqCst) as HWND;
+    if !bar.is_null() {
+        // SAFETY: posting to our own bar window.
+        unsafe { PostMessageW(bar, crate::bar::WM_BAR_ISO.id(), 2, 0) };
+    }
+}
+
 /// Build results from the worker thread, taken on the bar's thread
 /// (`poll`, posted as `WM_BAR_ISO`).
 static RESULTS: Mutex<Vec<(PackEra, Result<(), String>)>> = Mutex::new(Vec::new());
@@ -299,6 +334,13 @@ fn primary() {
                     "ISO request: continuing with {} selected ISO(s)",
                     request.selected_count()
                 ));
+                // The active era takes over the whole desktop at once:
+                // bar, menu, classic desktop with its wallpaper,
+                // windows, tray, sounds, cursors, Aero (Vista/7).
+                if let Some(era) = request.active_era() {
+                    log(&format!("ISO request: {} is the active era; applying it now", era.dir()));
+                    ask_apply(Apply::Era(era));
+                }
             }
             finish();
         }
@@ -317,6 +359,7 @@ fn without_any() {
     }
     apply_selection(&request);
     log("ISO request: continuing without any ISO (reduced mode in every era)");
+    ask_apply(Apply::Reload);
     finish();
 }
 
@@ -453,11 +496,24 @@ pub fn poll() -> Vec<PackEra> {
     let built: Vec<PackEra> = results.iter().filter(|(_, r)| r.is_ok()).map(|(era, _)| *era).collect();
     crate::era_assets::forget();
     bevel_winkit::era_pack::forget();
-    kit::update::<IsoHost>(|h| {
+    let settled_active = kit::with::<IsoHost, _>(|h| {
         for (era, outcome) in results {
             h.form.request.built(era, outcome);
         }
-    });
+        // As soon as the builds settle, the active era (the last ISO
+        // picked) takes over -- even before Continue is clicked.
+        (!h.form.request.building_any())
+            .then(|| h.form.request.active_era())
+            .flatten()
+            .filter(|era| h.form.request.included_ready().contains(era))
+    })
+    .flatten();
+    // `with` does not repaint: show the built/failed states.
+    kit::update::<IsoHost>(|_| {});
+    if let Some(era) = settled_active {
+        log(&format!("ISO request: {} pack built and active; applying it now", era.dir()));
+        ask_apply(Apply::Era(era));
+    }
     // Nothing left chosen or building: the primary button now reads
     // Continue (faithful where packs stand, reduced where they do
     // not) and the person closes it themselves.

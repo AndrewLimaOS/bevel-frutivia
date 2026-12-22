@@ -67,6 +67,14 @@ pub struct Request {
     /// era unticked is left out -- its pack is switched off, not
     /// deleted -- and a chosen ISO unticked is not built.
     pub included: Vec<bool>,
+    /// The era that applies when the person continues (Athrio,
+    /// 2026-12-22: "O seletor de ISOs não está fazendo mudar tudo do
+    /// Windows ao clicar em escolher as ISOs, nada" -- the selection
+    /// only built/switched packs and never wore the chosen era). The
+    /// last ISO picked, the last era ticked, or the row clicked to
+    /// activate; painted on its row so several ticked ISOs still name
+    /// the one that takes over the desktop.
+    pub active: Option<PackEra>,
     /// The keyboard's row.
     pub selected: usize,
 }
@@ -79,6 +87,9 @@ pub enum Action {
     Browse(PackEra),
     /// Tick or untick this era.
     Toggle(PackEra),
+    /// Make this era the active one: it applies on Continue (and as
+    /// soon as its pack finishes building).
+    Activate(PackEra),
     /// Build the packs for every chosen ISO.
     Build,
     /// Continue without any ISO at all: every pack switched off, the
@@ -105,15 +116,66 @@ impl Request {
                 .map(|&era| (era, if ready.contains(&era) { EraState::Ready } else { EraState::Missing }))
                 .collect(),
             included: ERAS.iter().map(|era| !off.contains(era)).collect(),
+            active: None,
             selected: 0,
         }
     }
 
-    /// Ticks or unticks an era.
+    /// Ticks or unticks an era. Ticking one makes it the active era
+    /// (the last one chosen is the one that applies); unticking the
+    /// active era hands active to the last era still ticked with a
+    /// pack or an ISO chosen.
     pub fn toggle(&mut self, era: PackEra) {
         if let Some(i) = ERAS.iter().position(|e| *e == era) {
             self.included[i] = !self.included[i];
+            if self.included[i] {
+                self.active = Some(era);
+            } else if self.active == Some(era) {
+                self.active = self.fallback_active();
+            }
         }
+    }
+
+    /// Clicking an era's row: tick it (if it was out) and make it the
+    /// active era, the one that applies on Continue.
+    pub fn activate(&mut self, era: PackEra) {
+        if let Some(i) = ERAS.iter().position(|e| *e == era) {
+            self.included[i] = true;
+            self.active = Some(era);
+            self.selected = i;
+        }
+    }
+
+    fn usable(&self, era: PackEra) -> bool {
+        self.is_included(era)
+            && self
+                .eras
+                .iter()
+                .any(|(e, state)| *e == era && matches!(state, EraState::Ready | EraState::Chosen(_)))
+    }
+
+    fn fallback_active(&self) -> Option<PackEra> {
+        ERAS.iter().rev().copied().find(|era| self.usable(*era))
+    }
+
+    /// The era that takes over on Continue / when its pack lands: the
+    /// active era while it stands ticked with a pack or ISO chosen,
+    /// else the last ticked era that does (so ticking several ready
+    /// packs and continuing still changes the desktop, to the newest
+    /// era ticked, named on its row).
+    pub fn active_era(&self) -> Option<PackEra> {
+        match self.active {
+            Some(era) if self.usable(era) => Some(era),
+            _ => self.fallback_active(),
+        }
+    }
+
+    /// Whether any ticked ISO is still chosen or building: the active
+    /// era applies only once the builds settle.
+    pub fn building_any(&self) -> bool {
+        self.eras.iter().zip(&self.included).any(|((_, state), included)| {
+            *included && matches!(state, EraState::Chosen(_) | EraState::Building)
+        })
     }
 
     /// Whether this era is ticked to go with.
@@ -163,9 +225,12 @@ impl Request {
         if let Some((_, state)) = self.eras.iter_mut().find(|(e, _)| *e == era) {
             *state = EraState::Chosen(path);
         }
-        // Picking an ISO is choosing to go with it.
+        // Picking an ISO is choosing to go with it -- and to wear it:
+        // the last ISO picked is the active era.
         if let Some(i) = ERAS.iter().position(|e| *e == era) {
             self.included[i] = true;
+            self.active = Some(era);
+            self.selected = i;
         }
     }
 
@@ -241,7 +306,7 @@ pub struct Layout {
 
 pub fn layout(request: &Request, window: Rect) -> Layout {
     let row_h = 34;
-    let top = window.y + 262;
+    let top = window.y + 292;
     let rows = request
         .eras
         .iter()
@@ -266,12 +331,15 @@ impl Layout {
         if self.without_any.contains(x, y) {
             return Action::ContinueReduced;
         }
-        for (era, _, browse, tick) in &self.rows {
+        for (era, row, browse, tick) in &self.rows {
             if tick.contains(x, y) {
                 return Action::Toggle(*era);
             }
             if browse.contains(x, y) {
                 return Action::Browse(*era);
+            }
+            if row.contains(x, y) {
+                return Action::Activate(*era);
             }
         }
         Action::None
@@ -322,17 +390,18 @@ pub fn paint(fb: &mut Framebuffer, fonts: &Fonts, request: &Request, layout: &La
     // the tested ones, and perfect fidelity asks for them.
     let lines = [
         "Bevel Frutivia is faithful to each era with the icons, sounds, wallpapers,",
-        "logon screens and window dress from your own Windows ISO, read only,",
-        "built on this computer, nothing sent anywhere. Without an ISO an era",
-        "still runs reduced, with drawn stand-ins instead of its own artwork.",
-        "For perfect fidelity use the best editions, the tested ones named in",
-        "each row below: 3.11 for Workgroups, 95 OSR 2.5, 98 SE, 2000 Pro SP4,",
-        "XP Pro SP3, Vista Ultimate SP2 x64, 7 Ultimate SP1 x64. Other editions",
-        "may build only a partial pack. / Para fidelidade perfeita, use as",
-        "melhores edições, as testadas nomeadas em cada linha abaixo; outras",
+        "logon screens and window dress from your own Windows ISO, read only, built",
+        "on this computer, nothing sent anywhere. Without an ISO an era runs reduced.",
+        "For perfect fidelity use the best editions, the tested ones named in each row:",
+        "3.11 for Workgroups, 95 OSR 2.5, 98 SE, 2000 Pro SP4, XP Pro SP3, Vista",
+        "Ultimate SP2 x64, 7 Ultimate SP1 x64. Other editions may build only partial.",
+        "Para fidelidade perfeita, use as melhores edições, as testadas acima; outras",
         "edições podem montar só um pacote parcial.",
         "Tick only the ISOs you want to go with -- all of them, or just one.",
         "Marque só as ISOs que quiser levar -- todas, ou nem que seja uma só.",
+        "The ACTIVE era (click its row) takes over at once on Continue: bar, desktop,",
+        "wallpaper, windows, sounds and Aero, all from its ISO. / A era ATIVA (clique",
+        "na linha dela) assume na hora ao continuar: barra, desktop, papel e Aero.",
     ];
     for (i, line) in lines.iter().enumerate() {
         fonts.regular.draw(fb, 40, 66 + i as i32 * (fonts.regular.height + 3), line, rgb(0xD8E6F2));
@@ -341,8 +410,9 @@ pub fn paint(fb: &mut Framebuffer, fonts: &Fonts, request: &Request, layout: &La
         let state = &request.eras[i].1;
         let ready = *state == EraState::Ready;
         let included = request.included[i];
+        let is_active = request.active_era() == Some(*era);
         fb.fill(*row, if ready && included { rgb(0x1E4A3A) } else { rgb(0x14324A) });
-        fb.frame(*row, rgb(0x7FB2D9), rgb(0x7FB2D9));
+        fb.frame(*row, if is_active { rgb(0xFFD75E) } else { rgb(0x7FB2D9) }, if is_active { rgb(0xFFD75E) } else { rgb(0x7FB2D9) });
         // The tick box: go with this era's ISO, or leave it out.
         fb.fill(*tick, rgb(0xFFFFFF));
         fb.frame(*tick, rgb(0x7FB2D9), rgb(0x7FB2D9));
@@ -354,6 +424,11 @@ pub fn paint(fb: &mut Framebuffer, fonts: &Fonts, request: &Request, layout: &La
         }
         let ink = if included { rgb(0xFFFFFF) } else { rgb(0x8AA4B8) };
         fonts.bold.draw(fb, row.x + 40, row.y + 4, era_title(*era), ink);
+        if is_active {
+            let mark = "ACTIVE / ATIVA";
+            let x = browse.x - 10 - fonts.bold.measure(mark);
+            fonts.bold.draw(fb, x, row.y + 4, mark, rgb(0xFFD75E));
+        }
         let words = fonts.regular.elide(&state_words(state), row.w - 176);
         fonts.regular.draw(fb, row.x + 40, row.y + 4 + fonts.bold.height + 1, &words, rgb(0xB9D2E8));
         // Every era keeps its button: a ready era's ISO can be replaced at any time
@@ -425,14 +500,45 @@ mod tests {
         let all = Request::new(&ERAS);
         assert!(!all.needed());
         assert_eq!(all.primary(), Action::Continue);
-        let layout = layout(&request, Rect::new(0, 0, 900, 640));
-        let (_, _, browse, _) = layout.rows[0];
-        assert_eq!(layout.hit(&request, browse.x + 2, browse.y + 2), Action::Browse(PackEra::Win31));
-        assert_eq!(layout.hit(&request, layout.primary.x + 2, layout.primary.y + 2), request.primary());
+        let lay0 = layout(&request, Rect::new(0, 0, 900, 640));
+        let (_, _, browse, _) = lay0.rows[0];
+        assert_eq!(lay0.hit(&request, browse.x + 2, browse.y + 2), Action::Browse(PackEra::Win31));
+        assert_eq!(lay0.hit(&request, lay0.primary.x + 2, lay0.primary.y + 2), request.primary());
         // A pack switched off last time stands ready but unticked.
         let off = Request::with_switched_off(&ERAS, &[PackEra::Win95]);
         assert_eq!(off.selected_count(), 6);
         assert_eq!(off.excluded_ready(), vec![PackEra::Win95]);
+        // The active era (Athrio, 2026-12-22: choosing ISOs changed
+        // nothing): the last ISO picked applies, ticking hands it
+        // over, clicking a row activates, unticking the active era
+        // falls back to the last ticked era that stands.
+        let mut wear = Request::new(&ERAS);
+        assert_eq!(wear.active_era(), Some(PackEra::Seven), "all ticked: newest applies, named on its row");
+        wear.choose(PackEra::Vista, "/isos/vista.iso".into());
+        assert_eq!(wear.active_era(), Some(PackEra::Vista), "last ISO picked is active");
+        wear.choose(PackEra::Xp, "/isos/xp.iso".into());
+        assert_eq!(wear.active_era(), Some(PackEra::Xp));
+        wear.activate(PackEra::Win98);
+        assert_eq!(wear.active_era(), Some(PackEra::Win98), "row click activates");
+        let lay = layout(&wear, Rect::new(0, 0, 900, 640));
+        let (_, row, _, _) = lay.rows[4];
+        assert_eq!(lay.hit(&wear, row.x + 60, row.y + 2), Action::Activate(PackEra::Xp));
+        wear.toggle(PackEra::Win98);
+        assert_eq!(wear.active_era(), Some(PackEra::Seven), "unticked active falls back");
+        wear.toggle(PackEra::Win95);
+        wear.toggle(PackEra::Win95);
+        assert_eq!(wear.active_era(), Some(PackEra::Win95), "last ticked applies");
+        // One ticked ISO alone is the active era.
+        let mut one = Request::with_switched_off(&ERAS, &ERAS[..6]);
+        assert_eq!(one.active_era(), Some(PackEra::Seven));
+        one.activate(PackEra::Win31);
+        assert_eq!(one.active_era(), Some(PackEra::Win31));
+        assert!(one.is_included(PackEra::Win31), "activating ticks it back on");
+        // Every pack era wears its own look, and back.
+        for era in ERAS {
+            let (look_era, style) = era.look();
+            assert_eq!(PackEra::of(look_era, style), era);
+        }
         // An unticked chosen ISO is not built.
         let mut pick = Request::new(&[]);
         pick.choose(PackEra::Win95, "/isos/win95.iso".into());

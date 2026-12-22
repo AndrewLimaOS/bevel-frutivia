@@ -196,5 +196,24 @@ pub fn run() -> Result<(), String> {
         request.selected_count(),
         if ready.is_empty() { "none yet (reduced mode)".into() } else { ready.join(", ") }
     );
+    // The last ISO picked is the active era. The running bar reloads
+    // its pack live; wearing a different look on Linux still takes
+    // starting the bar in that era (named, not faked).
+    if let Some(active) = request.active_era() {
+        let slug = match active {
+            PackEra::Win31 => "win95",
+            PackEra::Win95 => "win95",
+            PackEra::Win98 => "win98",
+            PackEra::Win2000 => "win2000",
+            PackEra::Xp => "winxp",
+            PackEra::Vista => "vista",
+            PackEra::Seven => "win7",
+        };
+        println!(
+            "Active era: {} -- start the bar with `bevel-linux --era {slug}` to wear it; \
+             a running bar reloads its pack at once.",
+            era_title(active)
+        );
+    }
     Ok(())
 }

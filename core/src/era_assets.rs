@@ -85,6 +85,21 @@ impl PackEra {
         }
     }
 
+    /// The look this pack era is worn as: choosing the era's ISO applies
+    /// this look at once (Athrio, 2026-12-22: picking ISOs changed
+    /// nothing). The inverse of `of`.
+    pub const fn look(self) -> (Era, BarStyle) {
+        match self {
+            PackEra::Win31 => (Era::Win95, BarStyle::Win31),
+            PackEra::Win95 => (Era::Win95, BarStyle::Classic),
+            PackEra::Win98 => (Era::Win98, BarStyle::Classic),
+            PackEra::Win2000 => (Era::Win2000, BarStyle::Classic),
+            PackEra::Xp => (Era::Win2000, BarStyle::Xp),
+            PackEra::Vista => (Era::Win2000, BarStyle::Vista),
+            PackEra::Seven => (Era::Win2000, BarStyle::Seven),
+        }
+    }
+
     /// The pack era of a look (the bar style over its era, as `theme::era_under`).
     pub fn of(era: Era, style: BarStyle) -> PackEra {
         match style {

@@ -5486,6 +5486,53 @@ fn enable_aero() {
     aero_check(true);
 }
 
+/// The ISO selection applies (Athrio, 2026-12-22: "O seletor de ISOs
+/// não está fazendo mudar tudo do Windows ao clicar em escolher as
+/// ISOs, nada"): the active era takes over the whole desktop at once
+/// -- its look (bar, Start menu, windows, tray, clock, Alt-Tab,
+/// gadgets follow the look), the classic desktop switched on with the
+/// era's classic wallpaper from its pack, Aero on for Vista/7, the
+/// era's startup sound, and every program told to read the look
+/// again. Saved in settings.txt, so the next start wears it too. No
+/// system file is touched. Even when that era already stood, the
+/// desktop/Aero/reload still happen, so choosing its ISO again is
+/// never a no-op.
+fn apply_iso_era(bar: HWND, pack_era: bevel_core::era_assets::PackEra) {
+    let (era, style) = pack_era.look();
+    crate::era_assets::forget();
+    bevel_winkit::era_pack::forget();
+    bevel_winkit::era_pack::refresh_desktop_pack(pack_era);
+    if matches!(pack_era, bevel_core::era_assets::PackEra::Vista | bevel_core::era_assets::PackEra::Seven) {
+        enable_aero();
+    }
+    set_era(bar, era, style);
+    set_desktop(true);
+    sync_desktop();
+    repaint();
+    kit::tell_programs_look_changed();
+    properties_window::look_changed();
+    crate::era_assets::play(pack_era, bevel_core::era_assets::SOUND_STARTUP);
+    log(&format!(
+        "ISO request: {} applied -- bar, desktop, wallpaper, windows and sounds from its ISO",
+        pack_era.dir()
+    ));
+}
+
+/// Every pack switched off ("Without any ISO"): the era that stands
+/// reloads reduced at once, instead of keeping pack art until restart.
+fn reload_iso_era() {
+    crate::era_assets::forget();
+    bevel_winkit::era_pack::forget();
+    if let Some((era, style)) = with_app(|app| (app.era, app.bar_style)) {
+        bevel_winkit::era_pack::refresh_desktop_pack(bevel_core::era_assets::PackEra::of(era, style));
+    }
+    repaint();
+    sync_desktop();
+    kit::tell_programs_look_changed();
+    properties_window::look_changed();
+    log("ISO request: no ISO; the era reloads reduced");
+}
+
 /// Paints the bar again (a choice of notification icons changed: GitHub issue 13).
 pub fn repaint() {
     let bar = BAR_HWND.load(Ordering::SeqCst) as HWND;
@@ -7088,7 +7135,14 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
             return 0;
         }
         m if m == WM_BAR_ISO.id() => {
-            if wparam == 1 {
+            if wparam == 2 {
+                // The selection applies: wear the active era now.
+                match crate::iso_setup::take_apply() {
+                    Some(crate::iso_setup::Apply::Era(era)) => apply_iso_era(bar, era),
+                    Some(crate::iso_setup::Apply::Reload) => reload_iso_era(),
+                    None => {}
+                }
+            } else if wparam == 1 {
                 let built = crate::iso_setup::poll();
                 if !built.is_empty() {
                     // A pack was built from the person's ISO: the active era

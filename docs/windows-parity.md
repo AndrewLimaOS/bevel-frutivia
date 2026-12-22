@@ -1053,3 +1053,30 @@ failed, first failure wallpaper/default in WIN95_03.CAB):
   always win, and no system file or setting is touched. The 2000
   catalog in the core now mirrors the measured extractor list
   (39 names, wallpapers included; it had lagged at 19).
+
+Choosing ISOs changed nothing; the active era applies
+(2026-12-22, Athrio: "O seletor de ISOs nao esta fazendo mudar tudo
+do Windows ao clicar em escolher as ISOs, nada"): root cause was
+that Continue only wrote the `disabled` markers and closed the
+window, and a built pack only repainted whatever era already stood
+-- the selection never wore the chosen era. Now the request names
+an ACTIVE era on its row (gold frame, "ACTIVE / ATIVA"): the last
+ISO picked, the last era ticked, or the row clicked to activate;
+with several ticked and none picked, the newest ticked era applies,
+named on its row. Continue hands the active era to the bar, which
+switches the whole look at once (bar, Start menu, windows, tray,
+Alt-Tab and gadgets follow the look), switches the classic desktop
+on with the era's classic wallpaper from its pack, turns Aero on
+for Vista/7, plays the era's startup sound, tells every program to
+read the look again, and saves the look in settings.txt so the next
+start wears it too. The same application fires as soon as the
+builds settle (before Continue), from the bar's right-click Add
+ISOs and from Settings' ISOs page (picking there makes that era
+active); choosing an era whose pack already stands applies it too,
+even if it already stood. "Without any ISO" reloads the standing
+era reduced at once. No system file is touched. On Linux the
+running bar reloads the active era's pack live; wearing a different
+look still takes starting the bar with `--era <slug>`, which
+`--setup-isos` now names -- live look switching there is not faked.
+Only the owner's PC proves the visible takeover (bar/desktop/Aero
+changing on Continue) and the SmartScreen behaviour.

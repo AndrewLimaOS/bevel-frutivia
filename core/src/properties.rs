@@ -1793,8 +1793,8 @@ const ISOS_GROUP: Rect = Rect::new(24, 68, 296, 283);
 const ISOS_TEXT: [&str; 4] = [
     "Each era is faithful with the artwork from your",
     "own Windows ISO, read only, built on this PC.",
-    "Go with all of them, or tick just one, in the",
-    "window; without one, that era runs reduced.",
+    "Picking an era's ISO applies that era at once:",
+    "bar, desktop, wallpaper, sounds and Aero.",
 ];
 const ISO_ROW_Y: i32 = 138;
 const ISO_ROW_H: i32 = 30;
