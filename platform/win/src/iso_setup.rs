@@ -329,9 +329,90 @@ pub fn look_changed() {
     }
 }
 
+/// Eras whose pack predates what the real components need: Vista/7
+/// without the DUI70 import rename (the real Explorer then dies in
+/// InitProcessPriv and falls back recreated -- Athrio's 2026-12-23
+/// test), or XP/Vista/7 without tray-real (the real tray components
+/// cannot open). A pack that stands but is stale is not faithful.
+pub fn stale_eras() -> Vec<PackEra> {
+    ready_eras()
+        .into_iter()
+        .filter(|era| {
+            let dir = crate::era_assets::pack_root().join(era.dir());
+            let tray_stale = matches!(era, PackEra::Xp | PackEra::Vista | PackEra::Seven)
+                && !dir.join("tray-real").join("tray-manifest.txt").is_file();
+            let explorer_stale = matches!(era, PackEra::Vista | PackEra::Seven)
+                && std::fs::read_to_string(
+                    dir.join("explorer-real").join("explorer-manifest.txt"),
+                )
+                .map(|m| {
+                    !m.lines()
+                        .find(|l| l.starts_with("@renamed-imports"))
+                        .unwrap_or("")
+                        .to_ascii_lowercase()
+                        .contains("dui70")
+                })
+                .unwrap_or(true);
+            tray_stale || explorer_stale
+        })
+        .collect()
+}
+
+/// The ISO path remembered for an era, when the file still stands.
+fn remembered_iso(era: PackEra) -> Option<String> {
+    let path = std::fs::read_to_string(
+        data_dir().join(format!("iso-path-{}.txt", era.dir())),
+    )
+    .ok()?;
+    let path = path.trim().to_string();
+    std::path::Path::new(&path).is_file().then_some(path)
+}
+
 /// Opens the request when it stands (the bar's start, after the
-/// welcome). An open one comes forward.
+/// welcome). An open one comes forward. A stale pack (above) is
+/// re-mounted by itself from the remembered ISO when possible;
+/// when the ISO is not remembered, the request opens impossible to
+/// miss, naming the reason -- never a silent recreated fallback.
 pub fn maybe_open() {
+    let stale = stale_eras();
+    if !stale.is_empty() {
+        let mut rebuilt = Vec::new();
+        let mut ask = Vec::new();
+        for era in stale {
+            match remembered_iso(era) {
+                Some(iso) => rebuilt.push((era, iso)),
+                None => ask.push(era),
+            }
+        }
+        if !rebuilt.is_empty() {
+            log(&format!(
+                "ISO request: stale pack(s) {} predate the real Explorer/tray                  extraction; re-mounting automatically from the remembered ISO",
+                rebuilt.iter().map(|(e, _)| e.dir()).collect::<Vec<_>>().join(", ")
+            ));
+            let spawned = bevel_winkit::worker::spawn("iso-packs-stale", move || {
+                for (era, iso) in rebuilt {
+                    let outcome = build_one(era, &iso);
+                    RESULTS.lock().unwrap_or_else(|e| e.into_inner()).push((era, outcome));
+                    let bar = BAR_HWND.load(std::sync::atomic::Ordering::SeqCst) as HWND;
+                    if !bar.is_null() {
+                        // SAFETY: posting to our own bar window.
+                        unsafe { PostMessageW(bar, crate::bar::WM_BAR_ISO.id(), 1, 0) };
+                    }
+                }
+            });
+            if let Err(e) = spawned {
+                log(&format!("ISO request: the stale-pack builder could not start ({e})"));
+            }
+        }
+        if !ask.is_empty() {
+            log(&format!(
+                "ISO request: stale pack(s) {} predate the real Explorer/tray                  extraction and their ISO is not remembered; opening Add ISOs                  so the era ISO is picked again -- until then the real                  Explorer/tray cannot stand and any recreated window is a                  named fallback, not the real thing",
+                ask.iter().map(|e| e.dir()).collect::<Vec<_>>().join(", ")
+            ));
+            open_always();
+            return;
+        }
+    }
     if stands() {
         open_always();
     }
@@ -562,6 +643,13 @@ fn build_one(era: PackEra, iso: &str) -> Result<(), String> {
                 let _ = std::fs::write(&log_path, &record);
                 if out.status.success() {
                     log(&format!("ISO request: {} pack built from the person's ISO", era.dir()));
+                    // Remember where this era's ISO lives, so a later
+                    // Bevel can re-mount a stale pack by itself instead
+                    // of asking again (Athrio, 2026-12-23).
+                    let _ = std::fs::write(
+                        data_dir().join(format!("iso-path-{}.txt", era.dir())),
+                        iso,
+                    );
                     return Ok(());
                 }
                 // The extractor's own clear sentence, when it ran.

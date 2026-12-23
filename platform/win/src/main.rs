@@ -73,6 +73,7 @@ mod pointers;
 mod language;
 mod progress;
 mod real_explorer;
+mod real_tray;
 mod tray_drag;
 mod destinations;
 mod start_search;

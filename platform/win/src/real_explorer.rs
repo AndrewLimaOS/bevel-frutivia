@@ -273,6 +273,32 @@ fn preflight_notes(dir: &Path) -> Vec<String> {
     notes
 }
 
+/// A visible warning when a real component falls back recreated
+/// (Athrio, 2026-12-23): never silent. Names the cause and asks for
+/// DIAGNOSTICO.bat's output, which captures wrp64.log and the exit
+/// code. Runs on the watcher thread; MessageBoxW pumps its own loop.
+pub fn warn_fallback(what: &str, cause: &str) {
+    let text = format!(
+        "O componente real da era nao ficou de pe e a janela recriada          abriu como reserva nomeada -- nao e o componente real.\n\n         {what}\nCausa provavel: {cause}\n\n         Rode o DIAGNOSTICO.bat e devolva o arquivo que ele gerar: ele          captura o wrp64.log, o codigo de saida e os imports faltantes.\n\n         The era's real component did not stay up and the recreated          window opened as the named fallback. Run DIAGNOSTICO.bat and          send back the file it makes."
+    );
+    let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    let title: Vec<u16> = "Bevel Frutivia -- componente real / real component"
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    // SAFETY: NUL-terminated buffers outlive the call; no owner window.
+    unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW(
+            std::ptr::null_mut(),
+            wide.as_ptr(),
+            title.as_ptr(),
+            windows_sys::Win32::UI::WindowsAndMessaging::MB_OK
+                | windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONWARNING
+                | windows_sys::Win32::UI::WindowsAndMessaging::MB_SETFOREGROUND,
+        );
+    }
+}
+
 /// Opens `id` in the real Explorer of the look's era. True when the
 /// process was started (a watcher thread opens the recreated folder
 /// window instead if it dies at once); false when no real Explorer
@@ -364,6 +390,14 @@ pub fn open(style: BarStyle, id: &str) -> bool {
                                 era.dir(),
                                 probable_cause(code, &tail)
                             ));
+                            warn_fallback(
+                                &format!(
+                                    "Explorer real {} / real Explorer {}",
+                                    era.dir(),
+                                    era.dir()
+                                ),
+                                &probable_cause(code, &tail),
+                            );
                             crate::desktop::open_in_recreated_folder_window(&fallback_id);
                             return;
                         }

@@ -8,7 +8,10 @@
 ; DUI70 InitProcessPriv (four arguments then, five now), and the
 ; ordinals whose signature/semantics changed after 7 -- 110/111
 ; WinListInit/Uninit, 176 IUnknown_QueryService, 559 SHGetSignature,
-; 571 SHInvokeCommandWithFlagsAndSite.
+; 571 SHInvokeCommandWithFlagsAndSite. Second pass 2026-12-23:
+; CoRegisterClassObject/CoRevokeClassObject and SHOpenRegStream2W
+; are also ours (log + forward; see wrp64.c). Export names and
+; ordinals are unchanged.
 LIBRARY wrp64
 EXPORTS
     AssocCreate = SHLWAPI.AssocCreate
@@ -26,9 +29,9 @@ EXPORTS
     CoInitialize = OLE32.CoInitialize
     CoInitializeEx = OLE32.CoInitializeEx
     CoMarshalInterThreadInterfaceInStream = OLE32.CoMarshalInterThreadInterfaceInStream
-    CoRegisterClassObject = OLE32.CoRegisterClassObject
+    CoRegisterClassObject = wrp64_CoRegisterClassObject
     CoRegisterMessageFilter = OLE32.CoRegisterMessageFilter
-    CoRevokeClassObject = OLE32.CoRevokeClassObject
+    CoRevokeClassObject = wrp64_CoRevokeClassObject
     CoTaskMemAlloc = OLE32.CoTaskMemAlloc
     CoTaskMemFree = OLE32.CoTaskMemFree
     CoUninitialize = OLE32.CoUninitialize
@@ -68,7 +71,7 @@ EXPORTS
     SHDeleteKeyW = SHLWAPI.SHDeleteKeyW
     SHDeleteValueW = SHLWAPI.SHDeleteValueW
     SHGetValueW = SHLWAPI.SHGetValueW
-    SHOpenRegStream2W = SHLWAPI.SHOpenRegStream2W
+    SHOpenRegStream2W = wrp64_SHOpenRegStream2W
     SHQueryInfoKeyW = SHLWAPI.SHQueryInfoKeyW
     SHQueryValueExW = SHLWAPI.SHQueryValueExW
     SHRegGetBoolUSValueW = SHLWAPI.SHRegGetBoolUSValueW

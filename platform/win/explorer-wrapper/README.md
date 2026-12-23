@@ -20,9 +20,10 @@ x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -shared -o wrp64.dll \
 x86_64-w64-mingw32-objdump -p wrp64.dll   # check the exports
 ```
 
-Expected exports: 78 explicit ordinals, 87 named exports, 85 of
-them forwarders to the system DLLs; `CoCreateInstance` and
-`InitProcessPriv` are our own code, as are ordinals 110/111
+Expected exports: 78 explicit ordinals, 87 named exports, 82 of
+them forwarders to the system DLLs; `CoCreateInstance`,
+`CoRegisterClassObject`, `CoRevokeClassObject`, `SHOpenRegStream2W`
+and `InitProcessPriv` are our own code, as are ordinals 110/111
 (WinListInit/Uninit), 176 (IUnknown_QueryService), 559
 (SHGetSignature) and 571 (SHInvokeCommandWithFlagsAndSite).
 
@@ -51,9 +52,46 @@ copied, GUIDs and byte patterns credited in `wrp64.c`:
   (Vista 6.0.6002 SP2, 7 6.1.7601 SP1; `WRP64_ERA` set by the
   bar, `WRP64_VERSION_SPOOF=0` disables);
 - local `theme/aero.msstyles` loaded through uxtheme's
-  inactive-theme loader and served to the folder-window modules'
-  OpenThemeData/Ex/ForDpi IAT entries, host theme as per-class
-  fallback; no HKCU theme value touched.
+  inactive-theme loader and served through OpenThemeData/Ex/ForDpi:
+  IAT entries (normal and delay-import) of the folder-window
+  modules, plus a process-wide inline hook with our own minimal
+  x64 trampoline (no MinHook; bails to the IAT hooks on any doubt,
+  `WRP64_INLINE_THEME=0` disables), host theme as per-class
+  fallback; no HKCU theme value touched;
+- pattern patches: uxtheme GetClassIdForShellTarget (msstyles
+  load), CanApplyOwnerDrawToMenu in shell32/explorerframe
+  (immersive context menus), SHIsFileExplorerInTabletMode and
+  appresolver StartDocked_IsPinnedToStart on Windows 11;
+- explorer.exe IAT: SHCoCreateInstance (ShellURL old IID -> new
+  IID wrapper), ILIsEqual via desktop-folder CompareIDs, shell32
+  @902 IsSearchEnabled -> TRUE, SetErrorMode setting the
+  Microsoft.Windows.Explorer AUMID, SHCreateDesktop/
+  SHDesktopMessageLoop log-only (a shell-mode attempt names
+  itself in the log);
+- shell32 IAT: SystemParametersInfoW answering
+  SPI_GETSCREENREADER=TRUE, ResolveDelayLoadedAPI routing
+  shell32's delay-loaded CoCreateInstance through our fixes and
+  SHGetValueW through the pin-to-start verb filter;
+- CoCreateInstance also: Auto/CustomDestList old IIDs -> 10 IIDs
+  behind forwarding wrappers, IShellTaskScheduler wrapped for the
+  Settings7 -> Settings8 QI remap, ShellURL retry;
+- CoRegisterClassObject/CoRevokeClassObject and SHOpenRegStream2W
+  log and forward (TrayNotify registration = shell-mode attempt);
+- an unhandled-exception filter logs code/address/module and
+  chains the previous filter;
+- BROWSEUI ordinals resolve lazily from ensure_hooks, never by
+  LoadLibrary inside DllMain (loader lock).
+
+Deliberately not ported from explorer7 (shell/Start/tray/logoff
+only, Bevel keeps its own bar and Start menu): immersive/UWP
+stack and CreateWindowInBand hooks, TrayNotify/SysTray wrappers,
+AppResolver/StartMenuResolver, PinnedList, AuthUI shutdown
+choices, TrayClock, ProgramsFolder merged shell folder,
+CreateShellFolder/EnsureWindowColorization registry writes,
+taskbar/thumbnail/orb/flyout/Alt-Tab/TaskView/Win+X hooks.
+explorer7's SHOpenRegStream2WNEW body is in a UTF-16 source file
+we could not read as plain text, so ours logs its arguments
+instead of guessing a redirect.
 
 ## Reading a failure
 

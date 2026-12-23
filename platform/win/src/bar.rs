@@ -235,6 +235,10 @@ pub const WM_PLACES_READ: u32 = WM_APP + 61;
 /// started (the look's message). Registered by name like the bar's other private messages (the
 /// review of 2026-12-06, finding 12; it was `WM_APP + 62`); posted by the bar's own threads only.
 pub static WM_APPWIZ: Private = Private::new("Bevel95.Bar.AddRemovePrograms");
+/// A real tray component (real_tray) died at once: wParam 0 volume, 1 network,
+/// 2 battery -- open the recreated panel as the named fallback, on the bar's
+/// own thread. Posted by the bar's own watcher thread only.
+pub static WM_TRAY_FALLBACK: Private = Private::new("Bevel95.Bar.TrayFallback");
 /// The colors were chosen (the Colors submenu, Quick Search, a live test): wParam = its index
 /// in `Depth::ALL` (0: 16 Colors, 1: 256 Colors, 2: True Color; before 256 Colors came, 1 was
 /// True Color).
@@ -2998,15 +3002,57 @@ fn release_tray(bar: HWND, button: tray::Button, x: i32, y: i32) -> bool {
 /// waited a double-click time before opening the volume control (to tell a click from a
 /// double-click); ours opens it at once and leaves it for the mixer if a second click follows.
 /// Windows 11's own panel for its volume icon is not opened.
+/// The named fallback for a real tray component that died at once:
+/// posts back to the bar so the recreated panel opens on its thread.
+fn tray_fallback(code: usize) -> impl FnOnce() + Send + 'static {
+    move || {
+        let bar = BAR_HWND.load(Ordering::SeqCst) as HWND;
+        if !bar.is_null() {
+            // SAFETY: a plain post to our own bar window.
+            unsafe {
+                windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(
+                    bar,
+                    WM_TRAY_FALLBACK.id(),
+                    code,
+                    0,
+                )
+            };
+        }
+    }
+}
+
 fn speaker_click(bar: HWND, button: tray::Button) {
     match button {
         tray::Button::Left => {
+            // XP/Vista/7: the era's own SndVol/sndvol32 from the ISO
+            // (Athrio, 2026-12-23), recreated only as named fallback.
+            let style = with_app(|app| app.bar_style);
             if speaker_double_click() {
                 volume_popup::close(false);
                 crate::seven_network::close(false);
+                if let Some(style) = style
+                    && crate::real_tray::open(
+                        style,
+                        crate::real_tray::Component::Volume,
+                        true,
+                        tray_fallback(0),
+                    )
+                {
+                    return;
+                }
                 volume_popup::open_mixer();
             } else {
                 with_app(|app| app.speaker_clicked = Some(press_time()));
+                if let Some(style) = style
+                    && crate::real_tray::open(
+                        style,
+                        crate::real_tray::Component::Volume,
+                        false,
+                        tray_fallback(0),
+                    )
+                {
+                    return;
+                }
                 volume_popup::open(bar, cursor());
             }
         }
@@ -3041,26 +3087,50 @@ fn status_click(bar: HWND, key: tray::Key, button: tray::Button) {
                 // Under Aero, Windows 7's network flyout; Shift+click always Windows' own list.
                 // Windows 7 Basic and the other looks as main: Windows' own list.
                 (true, false) => {
-                    // Vista/7 Aero: the era network flyout; XP: the era
-                    // network panel; Shift+click is the named escape to
-                    // Windows' own list. Never Windows 11 by default.
+                    // XP/Vista/7: the era's own network component from
+                    // the ISO (van.dll / ncpa.cpl); Shift+click is the
+                    // named escape to Windows' own list. Recreated
+                    // panel only as named fallback, never Windows 11
+                    // by default.
                     if shift_held() {
                         window_list::launch(status::WIFI_LIST);
-                    } else if tray_aero_now() && crate::seven_network::open(bar) {
+                    } else if with_app(|app| app.bar_style).is_some_and(|style| {
+                        crate::real_tray::open(
+                            style,
+                            crate::real_tray::Component::Network,
+                            false,
+                            tray_fallback(1),
+                        )
+                    }) {
                     } else if !crate::era_flyout::open(bar, crate::era_flyout::Kind::Network) {
                         window_list::launch(status::WIFI_LIST);
                     }
                 }
                 (true, true) => {
-                    if !crate::era_flyout::open(bar, crate::era_flyout::Kind::Network) {
+                    if with_app(|app| app.bar_style).is_some_and(|style| {
+                        crate::real_tray::open(
+                            style,
+                            crate::real_tray::Component::Network,
+                            true,
+                            tray_fallback(1),
+                        )
+                    }) {
+                    } else if !crate::era_flyout::open(bar, crate::era_flyout::Kind::Network) {
                         window_list::launch(status::NETWORK_STATUS);
                     }
                 }
-                // Battery (XP/Vista/7): the era panel on a click, the
-                // host's power settings only from its named link or a
-                // double-click on classic looks.
+                // Battery (XP/Vista/7): the era's own powercfg.cpl from
+                // the ISO; recreated panel only as named fallback.
                 (false, _) => {
-                    if !crate::era_flyout::open(bar, crate::era_flyout::Kind::Battery) && double {
+                    if with_app(|app| app.bar_style).is_some_and(|style| {
+                        crate::real_tray::open(
+                            style,
+                            crate::real_tray::Component::Battery,
+                            double,
+                            tray_fallback(2),
+                        )
+                    }) {
+                    } else if !crate::era_flyout::open(bar, crate::era_flyout::Kind::Battery) && double {
                         window_list::launch(status::POWER_METER);
                     }
                 }
@@ -7283,6 +7353,19 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         m if m == WM_APPWIZ.id() => {
             crate::appwiz_window::message(wparam);
+            return 0;
+        }
+        m if m == WM_TRAY_FALLBACK.id() => {
+            log("real tray: recreated panel opens as the named fallback");
+            match wparam {
+                0 => volume_popup::open(bar, cursor()),
+                1 => {
+                    crate::era_flyout::open(bar, crate::era_flyout::Kind::Network);
+                }
+                _ => {
+                    crate::era_flyout::open(bar, crate::era_flyout::Kind::Battery);
+                }
+            }
             return 0;
         }
         // Program Manager's Notification Area group (2026-12-10, `notify_group`): its asking for the

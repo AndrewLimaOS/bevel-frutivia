@@ -60,12 +60,66 @@
  *    outside the list keeps the host theme -- named limit. The DWM
  *    window frame itself is the host's either way.
  *
+ * 2026-12-23, second pass after the real test still fell back in
+ * both eras: function-by-function comparison against explorer7
+ * (dllmain.cpp, MinhookImports.h, PatternImports.cpp,
+ * AddressImports.h, shell32_wrappers.cpp, forwards.h) added the
+ * folder-window-relevant hooks we were missing, all written here
+ * in C, behaviour/GUIDs/patterns credited to explorer7 (GPL-3.0):
+ *
+ *  - uxtheme OpenThemeData/Ex/ForDpi are now also inline-hooked
+ *    process-wide (our own minimal x64 trampoline, no MinHook:
+ *    length decoder for common prologues, near stub, other threads
+ *    suspended while patching, bail to the IAT hooks on any doubt;
+ *    WRP64_INLINE_THEME=0 disables). explorer7 gates the local
+ *    theme to the tray thread so its file windows keep the host
+ *    theme; we have no tray and the folder window is the point, so
+ *    no gate. IAT patching also covers delay-import tables now.
+ *  - Pattern patches: uxtheme GetClassIdForShellTarget (msstyles
+ *    load), CanApplyOwnerDrawToMenu in shell32/explorerframe
+ *    (immersive context-menu leftovers), SHIsFileExplorerInTablet
+ *    Mode in explorerframe on 11 (search box), StartDocked_Is
+ *    PinnedToStart in appresolver on 11 (context-menu freeze).
+ *  - explorer.exe IAT: SHCoCreateInstance (ShellURL old IID ->
+ *    new IID behind a forwarding wrapper; address-bar/search
+ *    parsing), ILIsEqual (desktop-folder CompareIDs), shell32
+ *    @902 IsSearchEnabled -> TRUE (search box), SetErrorMode
+ *    (sets the Microsoft.Windows.Explorer AUMID first), and
+ *    SHCreateDesktop/SHDesktopMessageLoop (@200/@201) wrapped
+ *    log-only: if this Explorer tries to become the shell, the
+ *    log says so -- that is a named probable cause of a fall.
+ *  - shell32 IAT: SystemParametersInfoW answering SPI_GETSCREEN
+ *    READER=TRUE (immersive menus off), and ResolveDelayLoadedAPI
+ *    so shell32's delay-loaded CoCreateInstance routes through
+ *    our CoCreateInstance fixes and its delay-loaded SHGetValueW
+ *    drops the pin-to-start verb, as explorer7 does.
+ *  - CoCreateInstance: AutoDestinationList and CustomDestList
+ *    old IIDs -> 10 IIDs behind forwarding wrappers (GetList
+ *    gains an argument), IShellTaskScheduler wrapped so its
+ *    Settings7 QI answers with Settings8 remapped, ShellURL
+ *    retry as above. Start/tray/logoff-only classes (AppResolver,
+ *    PinnedList, AuthUI shutdown, TrayClock, SysTray factory,
+ *    immersive/UWP stack) are deliberately not ported: Bevel
+ *    keeps its own bar and Start menu.
+ *  - CoRegisterClassObject/CoRevokeClassObject and SHOpenReg
+ *    Stream2W are our exports now (log + forward; TrayNotify
+ *    registration is logged loudly as a shell-mode attempt).
+ *    explorer7's SHOpenRegStream2WNEW body lives in a UTF-16
+ *    source file we could not read as plain text, so we log its
+ *    arguments instead of guessing its redirect.
+ *  - An unhandled-exception filter logs code/address/module and
+ *    chains the previous filter, so a crash names its module.
+ *  - Ordinals: BROWSEUI is no longer LoadLibrary'd inside DllMain
+ *    (loader lock); unresolved ordinals re-resolve from
+ *    ensure_hooks, outside the lock. See wrp64_ordinals.c.
+ *
  * Build (mingw-w64, from this folder):
  *   x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -shared -o wrp64.dll \
  *       wrp64.c wrp64_ordinals.c wrp64.def -luser32 -lgdi32
  * Check exports with: x86_64-w64-mingw32-objdump -p wrp64.dll
  */
 #include <windows.h>
+#include <tlhelp32.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -141,6 +195,13 @@ void wrp64_log_unresolved(const char *dll, int ordinal)
 {
     log_line("ordinal UNRESOLVED: %s @%d has no target on this host; "
              "calls to it return E_NOTIMPL instead of jumping to NULL",
+             dll, ordinal);
+}
+
+void wrp64_log_reresolved(const char *dll, int ordinal)
+{
+    log_line("ordinal RESOLVED late: %s @%d now points at the host "
+             "function (was E_NOTIMPL until ensure_hooks)",
              dll, ordinal);
 }
 
@@ -353,60 +414,154 @@ static void patch_uxtheme_amap(HMODULE uxtheme)
 /* IAT patching                                                        */
 /* ------------------------------------------------------------------ */
 
-/* Points every IAT slot of `module` importing `func` (from `dll`, or
- * any DLL when dll is NULL) at `replacement`. Returns slots patched. */
-static int patch_iat(HMODULE module, const char *dll, const char *func,
-                     void *replacement)
+/* Delay-load descriptor (winnt.h shape, spelled out so mingw header
+ * vintage does not matter). RVAs, not VAs, in modern images. */
+typedef struct {
+    DWORD attributes;
+    DWORD name_rva;
+    DWORD module_handle_rva;
+    DWORD import_address_table_rva;
+    DWORD import_name_table_rva;
+    DWORD bound_import_address_table_rva;
+    DWORD unload_information_table_rva;
+    DWORD time_date_stamp;
+} WrpDelayDescriptor;
+
+static int write_iat_slot(IMAGE_THUNK_DATA *iat, void *replacement)
+{
+    DWORD old;
+    if ((void *)iat->u1.Function == replacement)
+        return 0;
+    if (!VirtualProtect(&iat->u1.Function, sizeof(void *),
+                        PAGE_READWRITE, &old))
+        return 0;
+    iat->u1.Function = (ULONG_PTR)replacement;
+    VirtualProtect(&iat->u1.Function, sizeof(void *), old, &old);
+    return 1;
+}
+
+static IMAGE_NT_HEADERS *nt_headers(HMODULE module)
 {
     IMAGE_DOS_HEADER *dos;
     IMAGE_NT_HEADERS *nt;
-    IMAGE_IMPORT_DESCRIPTOR *desc;
-    DWORD import_rva;
-    int patched = 0;
-
     if (!module)
-        return 0;
+        return NULL;
     dos = (IMAGE_DOS_HEADER *)module;
     if (dos->e_magic != IMAGE_DOS_SIGNATURE)
-        return 0;
+        return NULL;
     nt = (IMAGE_NT_HEADERS *)((unsigned char *)module + dos->e_lfanew);
     if (nt->Signature != IMAGE_NT_SIGNATURE)
+        return NULL;
+    return nt;
+}
+
+/* Points every IAT slot of `module` importing `func` (from `dll`, or
+ * any DLL when dll is NULL) at `replacement`, in both the normal
+ * import table and the delay-import table. A delay slot we claim
+ * never runs the delay-load helper for that function; our hook
+ * calls the real function through a GetProcAddress pointer, so
+ * nothing is lost. Returns slots patched. */
+static int patch_iat(HMODULE module, const char *dll, const char *func,
+                     void *replacement)
+{
+    IMAGE_NT_HEADERS *nt = nt_headers(module);
+    IMAGE_IMPORT_DESCRIPTOR *desc;
+    WrpDelayDescriptor *delay;
+    DWORD rva;
+    int patched = 0;
+
+    if (!nt)
         return 0;
-    import_rva = nt->OptionalHeader
-                     .DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT]
-                     .VirtualAddress;
-    if (!import_rva)
+    rva = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT]
+              .VirtualAddress;
+    if (rva) {
+        desc = (IMAGE_IMPORT_DESCRIPTOR *)((unsigned char *)module + rva);
+        for (; desc->Name; desc++) {
+            const char *name = (const char *)module + desc->Name;
+            IMAGE_THUNK_DATA *ilt, *iat;
+            if (dll && _stricmp(name, dll) != 0)
+                continue;
+            if (!desc->OriginalFirstThunk)
+                continue; /* no lookup table: names unreadable */
+            ilt = (IMAGE_THUNK_DATA *)((unsigned char *)module +
+                                       desc->OriginalFirstThunk);
+            iat = (IMAGE_THUNK_DATA *)((unsigned char *)module +
+                                       desc->FirstThunk);
+            for (; ilt->u1.AddressOfData; ilt++, iat++) {
+                IMAGE_IMPORT_BY_NAME *by_name;
+                if (ilt->u1.Ordinal & IMAGE_ORDINAL_FLAG)
+                    continue;
+                by_name = (IMAGE_IMPORT_BY_NAME *)((unsigned char *)module +
+                                                   ilt->u1.AddressOfData);
+                if (strcmp((const char *)by_name->Name, func) != 0)
+                    continue;
+                patched += write_iat_slot(iat, replacement);
+            }
+        }
+    }
+    rva = nt->OptionalHeader
+              .DataDirectory[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT]
+              .VirtualAddress;
+    if (rva) {
+        delay = (WrpDelayDescriptor *)((unsigned char *)module + rva);
+        for (; delay->name_rva; delay++) {
+            const char *name = (const char *)module + delay->name_rva;
+            IMAGE_THUNK_DATA *ilt, *iat;
+            if (dll && _stricmp(name, dll) != 0)
+                continue;
+            if (!delay->import_name_table_rva ||
+                !delay->import_address_table_rva)
+                continue;
+            ilt = (IMAGE_THUNK_DATA *)((unsigned char *)module +
+                                       delay->import_name_table_rva);
+            iat = (IMAGE_THUNK_DATA *)((unsigned char *)module +
+                                       delay->import_address_table_rva);
+            for (; ilt->u1.AddressOfData; ilt++, iat++) {
+                IMAGE_IMPORT_BY_NAME *by_name;
+                if (ilt->u1.Ordinal & IMAGE_ORDINAL_FLAG)
+                    continue;
+                by_name = (IMAGE_IMPORT_BY_NAME *)((unsigned char *)module +
+                                                   ilt->u1.AddressOfData);
+                if (strcmp((const char *)by_name->Name, func) != 0)
+                    continue;
+                patched += write_iat_slot(iat, replacement);
+            }
+        }
+    }
+    return patched;
+}
+
+/* explorer7's ChangeImportedAddress, widened: every normal-IAT slot
+ * of `module` (importing from `dll`, or any DLL when NULL) whose
+ * resolved address equals `original` is pointed at `replacement`.
+ * This is how ordinal imports (shell32 @200/@201/@902) and the
+ * delay-load resolver itself are hooked. Delay slots are skipped:
+ * unresolved ones hold a stub address, not the real function. */
+static int patch_iat_by_address(HMODULE module, const char *dll,
+                                void *original, void *replacement)
+{
+    IMAGE_NT_HEADERS *nt = nt_headers(module);
+    IMAGE_IMPORT_DESCRIPTOR *desc;
+    DWORD rva;
+    int patched = 0;
+
+    if (!nt || !original)
         return 0;
-    desc = (IMAGE_IMPORT_DESCRIPTOR *)((unsigned char *)module + import_rva);
+    rva = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT]
+              .VirtualAddress;
+    if (!rva)
+        return 0;
+    desc = (IMAGE_IMPORT_DESCRIPTOR *)((unsigned char *)module + rva);
     for (; desc->Name; desc++) {
         const char *name = (const char *)module + desc->Name;
-        IMAGE_THUNK_DATA *ilt, *iat;
+        IMAGE_THUNK_DATA *iat;
         if (dll && _stricmp(name, dll) != 0)
             continue;
-        if (!desc->OriginalFirstThunk)
-            continue; /* no lookup table: names cannot be read safely */
-        ilt = (IMAGE_THUNK_DATA *)((unsigned char *)module +
-                                   desc->OriginalFirstThunk);
         iat = (IMAGE_THUNK_DATA *)((unsigned char *)module +
                                    desc->FirstThunk);
-        for (; ilt->u1.AddressOfData; ilt++, iat++) {
-            IMAGE_IMPORT_BY_NAME *by_name;
-            DWORD old;
-            if (ilt->u1.Ordinal & IMAGE_ORDINAL_FLAG)
-                continue;
-            by_name = (IMAGE_IMPORT_BY_NAME *)((unsigned char *)module +
-                                               ilt->u1.AddressOfData);
-            if (strcmp((const char *)by_name->Name, func) != 0)
-                continue;
-            if ((void *)iat->u1.Function == replacement)
-                continue;
-            if (VirtualProtect(&iat->u1.Function, sizeof(void *),
-                               PAGE_READWRITE, &old)) {
-                iat->u1.Function = (ULONG_PTR)replacement;
-                VirtualProtect(&iat->u1.Function, sizeof(void *), old,
-                               &old);
-                patched++;
-            }
+        for (; iat->u1.Function; iat++) {
+            if ((void *)iat->u1.Function == original)
+                patched += write_iat_slot(iat, replacement);
         }
     }
     return patched;
@@ -769,8 +924,10 @@ static const WCHAR *const g_theme_modules[] = {
     NULL, /* explorer.exe itself */
     L"explorerframe.dll", L"browseui.dll", L"shell32.dll",
     L"dui70.dll",         L"shlwapi.dll",  L"comctl32.dll",
+    L"duser.dll",         L"propsys.dll",  L"comdlg32.dll",
+    L"shcore.dll",        L"windows.storage.dll",
 };
-static HMODULE g_theme_patched[16];
+static HMODULE g_theme_patched[24];
 static int g_theme_patched_count;
 
 static void install_theme_iat_hooks(void)
@@ -797,7 +954,7 @@ static void install_theme_iat_hooks(void)
                            (void *)hook_open_theme_ex);
         slots += patch_iat(module, "uxtheme.dll", "OpenThemeDataForDpi",
                            (void *)hook_open_theme_for_dpi);
-        if (g_theme_patched_count < 16)
+        if (g_theme_patched_count < 24)
             g_theme_patched[g_theme_patched_count++] = module;
         log_line("hook theme: %ls IAT OpenThemeData* -> local aero "
                  "(%d slot(s))",
@@ -807,13 +964,1072 @@ static void install_theme_iat_hooks(void)
     }
 }
 
+/* ------------------------------------------------------------------ */
+/* Minimal x64 inline hook (our own trampoline, no MinHook)            */
+/*                                                                     */
+/* explorer7 MinHooks uxtheme's OpenThemeData* process-wide; IAT       */
+/* patching alone misses callers outside our module list, callers      */
+/* that resolved the address with GetProcAddress, and modules that     */
+/* load after our last retry. This steals >=5 prologue bytes (whole    */
+/* instructions only, via the length decoder below), writes a rel32    */
+/* jmp to a near stub that absolute-jmps to our hook, and builds a     */
+/* trampoline (stolen bytes + absolute jmp back) the hook calls as     */
+/* the real function. Any doubt -- unknown opcode, relative branch     */
+/* in the stolen bytes, no near allocation, a thread executing inside  */
+/* the stolen range -- bails out and the IAT hooks remain the cover.   */
+/* Other threads are suspended while the 5 bytes change, the way       */
+/* MinHook does it. Installed from ensure_hooks, never in DllMain.     */
+/* ------------------------------------------------------------------ */
+
+/* Length of one instruction at p, or 0 if we do not trust our decode.
+ * Covers the prologue shapes MSVC emits; RIP-relative operands are
+ * reported through *rip_disp_off (offset of the disp32 in the
+ * instruction, -1 when none) so the trampoline copy can be fixed up. */
+static int insn_length(const unsigned char *p, int *rip_disp_off)
+{
+    int i = 0, rex = 0, opcode;
+    *rip_disp_off = -1;
+    for (;;) {
+        unsigned char b = p[i];
+        if (b >= 0x40 && b <= 0x4F) { rex = b; i++; }
+        else if (b == 0x66 || b == 0x67 || b == 0xF2 || b == 0xF3 ||
+                 b == 0x2E || b == 0x3E)
+            i++;
+        else
+            break;
+        if (i > 4)
+            return 0;
+    }
+    opcode = p[i++];
+    if (opcode >= 0x50 && opcode <= 0x57) /* push r64 */
+        return i;
+    if (opcode >= 0x58 && opcode <= 0x5F) /* pop r64 */
+        return i;
+    if (opcode == 0x90 || opcode == 0xCC) /* nop / int3 pad */
+        return i;
+    if (opcode == 0x33 || opcode == 0x85 || opcode == 0x84 ||
+        opcode == 0x39 || opcode == 0x3B || opcode == 0x38 ||
+        opcode == 0x3A || opcode == 0x2B || opcode == 0x03 ||
+        opcode == 0x01 || opcode == 0x29 || opcode == 0x21 ||
+        opcode == 0x23 || opcode == 0x09 || opcode == 0x0B ||
+        opcode == 0x87 || opcode == 0x8B || opcode == 0x89 ||
+        opcode == 0x88 || opcode == 0x8A || opcode == 0x8D ||
+        opcode == 0x63 || opcode == 0xFF || opcode == 0x8F ||
+        opcode == 0x83 || opcode == 0x81 || opcode == 0xC7 ||
+        opcode == 0xC6 || opcode == 0x80 || opcode == 0xF6 ||
+        opcode == 0xF7 || opcode == 0x69 || opcode == 0x6B ||
+        opcode == 0xC1 || opcode == 0xD1 || opcode == 0xD3) {
+        unsigned char modrm = p[i++];
+        int mod = modrm >> 6, rm = modrm & 7, reg = (modrm >> 3) & 7;
+        if (mod != 3 && rm == 4) { /* SIB */
+            unsigned char sib = p[i++];
+            if (mod == 0 && (sib & 7) == 5)
+                i += 4; /* disp32, no base (absolute, not RIP-rel) */
+            else if (mod == 1)
+                i += 1;
+            else if (mod == 2)
+                i += 4;
+        } else if (mod == 0 && rm == 5) {
+            *rip_disp_off = i;
+            i += 4; /* RIP-relative disp32 */
+        } else if (mod == 1)
+            i += 1;
+        else if (mod == 2)
+            i += 4;
+        if (opcode == 0x83 || opcode == 0x80 || opcode == 0x6B ||
+            opcode == 0xC1)
+            i += 1; /* imm8 */
+        else if (opcode == 0x81 || opcode == 0x69)
+            i += 4; /* imm32 */
+        else if (opcode == 0xC7)
+            i += 4;
+        else if (opcode == 0xC6)
+            i += 1;
+        else if ((opcode == 0xF6 && reg == 0) ||
+                 (opcode == 0xF7 && reg == 0))
+            i += (opcode == 0xF6) ? 1 : 4; /* TEST imm */
+        (void)rex;
+        return i;
+    }
+    if (opcode == 0x0F) {
+        int op2 = p[i++];
+        if (op2 == 0x1F || op2 == 0xB6 || op2 == 0xB7 ||
+            op2 == 0xBE || op2 == 0xBF || op2 == 0xAF) {
+            unsigned char modrm = p[i++];
+            int mod = modrm >> 6, rm = modrm & 7;
+            if (mod != 3 && rm == 4) {
+                unsigned char sib = p[i++];
+                if (mod == 0 && (sib & 7) == 5)
+                    i += 4;
+                else if (mod == 1)
+                    i += 1;
+                else if (mod == 2)
+                    i += 4;
+            } else if (mod == 0 && rm == 5) {
+                *rip_disp_off = i;
+                i += 4;
+            } else if (mod == 1)
+                i += 1;
+            else if (mod == 2)
+                i += 4;
+            return i;
+        }
+        return 0;
+    }
+    if (opcode == 0xB8) /* mov eax, imm32 (not REX.W here) */
+        return rex & 8 ? 0 : i + 4;
+    return 0;
+}
+
+/* Allocate one executable page within rel32 reach of `near`. */
+static unsigned char *alloc_near(void *near_addr)
+{
+    SYSTEM_INFO si;
+    ULONG_PTR base = (ULONG_PTR)near_addr & ~(ULONG_PTR)0xFFFF;
+    ULONG_PTR step;
+    GetSystemInfo(&si);
+    for (step = 0x10000; step < 0x70000000; step += 0x10000) {
+        unsigned char *p;
+        p = (unsigned char *)VirtualAlloc(
+            (void *)(base + step), si.dwPageSize,
+            MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+        if (p)
+            return p;
+        if (base > step) {
+            p = (unsigned char *)VirtualAlloc(
+                (void *)(base - step), si.dwPageSize,
+                MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+            if (p)
+                return p;
+        }
+    }
+    return NULL;
+}
+
+static void write_abs_jmp(unsigned char *at, void *target)
+{
+    at[0] = 0xFF;
+    at[1] = 0x25;
+    at[2] = at[3] = at[4] = at[5] = 0;
+    memcpy(at + 6, &target, sizeof(target));
+}
+
+/* Suspend every other thread; returns count, handles in `out`.
+ * If a suspended thread is executing inside [lo,hi), *busy is set
+ * and the caller must resume and bail. */
+static int suspend_others(HANDLE *out, int max_out, const void *lo,
+                          const void *hi, int *busy)
+{
+    HANDLE snap;
+    THREADENTRY32 te;
+    DWORD self = GetCurrentThreadId(), pid = GetCurrentProcessId();
+    int count = 0;
+    *busy = 0;
+    snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (snap == INVALID_HANDLE_VALUE)
+        return -1;
+    te.dwSize = sizeof(te);
+    if (Thread32First(snap, &te)) {
+        do {
+            HANDLE thread;
+            if (te.th32OwnerProcessID != pid ||
+                te.th32ThreadID == self || count >= max_out)
+                continue;
+            thread = OpenThread(THREAD_SUSPEND_RESUME |
+                                    THREAD_GET_CONTEXT,
+                                FALSE, te.th32ThreadID);
+            if (!thread)
+                continue;
+            if (SuspendThread(thread) == (DWORD)-1) {
+                CloseHandle(thread);
+                continue;
+            }
+            out[count++] = thread;
+            {
+                CONTEXT ctx;
+                memset(&ctx, 0, sizeof(ctx));
+                ctx.ContextFlags = CONTEXT_CONTROL;
+                if (GetThreadContext(thread, &ctx) &&
+                    ctx.Rip >= (ULONG_PTR)lo && ctx.Rip < (ULONG_PTR)hi)
+                    *busy = 1;
+            }
+        } while (Thread32Next(snap, &te));
+    }
+    CloseHandle(snap);
+    return count;
+}
+
+static void resume_others(HANDLE *threads, int count)
+{
+    int i;
+    for (i = 0; i < count; i++) {
+        ResumeThread(threads[i]);
+        CloseHandle(threads[i]);
+    }
+}
+
+/* Inline-hook `target` to `replacement`; on success *trampoline is
+ * the callable original. Returns 1 installed, 0 bailed (logged). */
+static int install_inline_hook(const char *name, void *target,
+                               void *replacement, void **trampoline)
+{
+    unsigned char *code = (unsigned char *)target;
+    unsigned char *page, *stub, *tramp;
+    int stolen = 0, rip_offs[8], rip_at[8], rip_count = 0;
+    HANDLE threads[128];
+    int suspended, busy, i;
+    DWORD old;
+
+    if (!target || !replacement)
+        return 0;
+    if (code[0] == 0xE9 || (code[0] == 0xFF && code[1] == 0x25)) {
+        log_line("hook inline %s: already hooked by someone else, "
+                 "left alone", name);
+        return 0;
+    }
+    while (stolen < 5) {
+        int rip = -1;
+        int len = insn_length(code + stolen, &rip);
+        if (len <= 0 || stolen + len > 16) {
+            log_line("hook inline %s: FAILED, prologue byte 0x%02x at "
+                     "+%d not in our decoder; IAT hooks remain",
+                     name, code[stolen], stolen);
+            return 0;
+        }
+        if (rip >= 0 && rip_count < 8) {
+            rip_at[rip_count] = stolen;
+            rip_offs[rip_count] = rip;
+            rip_count++;
+        }
+        stolen += len;
+    }
+    page = alloc_near(target);
+    if (!page) {
+        log_line("hook inline %s: FAILED, no page within rel32 "
+                 "reach; IAT hooks remain", name);
+        return 0;
+    }
+    stub = page;
+    tramp = page + 32;
+    write_abs_jmp(stub, replacement);
+    memcpy(tramp, code, stolen);
+    for (i = 0; i < rip_count; i++) {
+        /* Recompute the RIP-relative disp32 for the trampoline copy. */
+        int at = rip_at[i] + rip_offs[i];
+        LONG_PTR dest = (LONG_PTR)(code + rip_at[i] +
+                                   (rip_offs[i] + 4) +
+                                   *(int *)(code + at));
+        LONG_PTR disp = dest - (LONG_PTR)(tramp + at + 4);
+        if (disp != (int)disp) {
+            log_line("hook inline %s: FAILED, RIP-relative operand "
+                     "out of range from trampoline", name);
+            VirtualFree(page, 0, MEM_RELEASE);
+            return 0;
+        }
+        *(int *)(tramp + at) = (int)disp;
+    }
+    write_abs_jmp(tramp + stolen, code + stolen);
+    FlushInstructionCache(GetCurrentProcess(), page, 64);
+
+    suspended = suspend_others(threads, 128, code, code + stolen,
+                               &busy);
+    if (suspended < 0 || busy) {
+        if (suspended > 0)
+            resume_others(threads, suspended);
+        log_line("hook inline %s: FAILED, %s; IAT hooks remain", name,
+                 busy ? "a thread is executing in the prologue"
+                      : "thread snapshot failed");
+        VirtualFree(page, 0, MEM_RELEASE);
+        return 0;
+    }
+    *trampoline = tramp;
+    if (!VirtualProtect(code, stolen, PAGE_EXECUTE_READWRITE, &old)) {
+        resume_others(threads, suspended);
+        log_line("hook inline %s: FAILED, VirtualProtect refused",
+                 name);
+        VirtualFree(page, 0, MEM_RELEASE);
+        return 0;
+    }
+    code[0] = 0xE9;
+    *(int *)(code + 1) = (int)(stub - (code + 5));
+    for (i = 5; i < stolen; i++)
+        code[i] = 0x90;
+    VirtualProtect(code, stolen, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), code, stolen);
+    resume_others(threads, suspended);
+    log_line("hook inline %s: installed (stole %d byte(s), "
+             "trampoline %p)", name, stolen, (void *)tramp);
+    return 1;
+}
+
+static int g_inline_theme_state; /* 0 untried, 1 done, 2 disabled */
+static void install_inline_theme_hooks(void)
+{
+    WCHAR env[8];
+    void *tramp = NULL;
+    if (g_inline_theme_state != 0 || g_theme_state != 1)
+        return;
+    if (GetEnvironmentVariableW(L"WRP64_INLINE_THEME", env, 8) > 0 &&
+        env[0] == L'0') {
+        g_inline_theme_state = 2;
+        log_line("hook inline theme: disabled by "
+                 "WRP64_INLINE_THEME=0, IAT hooks only");
+        return;
+    }
+    g_inline_theme_state = 1;
+    /* Point the real-function pointers at the trampolines before
+     * patching, so a hook entered mid-install still reaches the
+     * original code. */
+    if (g_real_open_theme &&
+        install_inline_hook("uxtheme.OpenThemeData",
+                            (void *)g_real_open_theme,
+                            (void *)hook_open_theme, &tramp))
+        g_real_open_theme = (OpenThemeDataFn)tramp;
+    tramp = NULL;
+    if (g_real_open_theme_ex &&
+        install_inline_hook("uxtheme.OpenThemeDataEx",
+                            (void *)g_real_open_theme_ex,
+                            (void *)hook_open_theme_ex, &tramp))
+        g_real_open_theme_ex = (OpenThemeDataExFn)tramp;
+    tramp = NULL;
+    if (g_real_open_theme_for_dpi &&
+        install_inline_hook("uxtheme.OpenThemeDataForDpi",
+                            (void *)g_real_open_theme_for_dpi,
+                            (void *)hook_open_theme_for_dpi, &tramp))
+        g_real_open_theme_for_dpi = (OpenThemeDataForDpiFn)tramp;
+}
+
+/* ------------------------------------------------------------------ */
+/* Generic forwarding COM wrapper                                      */
+/*                                                                     */
+/* One shape for every old-IID -> new-IID fix whose method slots line  */
+/* up (ShellURL, Auto/CustomDestList, ShellTaskScheduler): our vtable  */
+/* forwards slot N to the inner object's slot N with up to five        */
+/* arguments (every method here fits; x64 register/stack layout makes  */
+/* the extra slots harmless). QueryInterface answers IUnknown and the  */
+/* requested old IID with the wrapper itself, everything else from     */
+/* the inner object -- except the task scheduler, whose Settings7 QI   */
+/* is answered with a remapped Settings8 wrapper, as explorer7 does.   */
+/* ------------------------------------------------------------------ */
+
+static int guid_eq(const GUID *a, const GUID *b);
+HRESULT WINAPI wrp64_CoCreateInstance(const GUID *, IUnknown *, DWORD,
+                                      const GUID *, void **);
+void wrp64_reresolve_ordinals(void);
+
+static const GUID IID_IUNKNOWN_GUID2 = {
+    0x00000000, 0x0000, 0x0000,
+    { 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46 }
+};
+static const GUID IID_SHELL_URL_OLD = { /* asked by Vista/7 Explorer */
+    0x88df9332, 0x6adb, 0x4604,
+    { 0x82, 0x18, 0x50, 0x86, 0x73, 0xef, 0x7f, 0x8a }
+};
+static const GUID IID_SHELL_URL_NEW = { /* provided by the host */
+    0x4f33718d, 0xbae1, 0x4f9b,
+    { 0x96, 0xf2, 0xd2, 0xa1, 0x6e, 0x68, 0x33, 0x46 }
+};
+static const GUID IID_AUTO_DEST_LIST_OLD = {
+    0xBC10DCE3, 0x62F2, 0x4BC6,
+    { 0xAF, 0x37, 0xDB, 0x46, 0xED, 0x78, 0x73, 0xC4 }
+};
+static const GUID IID_AUTO_DEST_LIST_NEW = {
+    0xE9C5EF8D, 0xFD41, 0x4F72,
+    { 0xBA, 0x87, 0xEB, 0x03, 0xBA, 0xD5, 0x81, 0x7C }
+};
+static const GUID IID_CUSTOM_DEST_LIST_OLD = {
+    0x03f1eed2, 0x8676, 0x430b,
+    { 0xab, 0xe1, 0x76, 0x5c, 0x1d, 0x8f, 0xe1, 0x47 }
+};
+static const GUID IID_CUSTOM_DEST_LIST_NEW = {
+    0x507101cd, 0xf6ad, 0x46c8,
+    { 0x8e, 0x20, 0xee, 0xb9, 0xe6, 0xba, 0xc4, 0x7f }
+};
+static const GUID IID_CUSTOM_DEST_LIST_1507 = {
+    0xfebd543d, 0x1f7b, 0x4b38,
+    { 0x94, 0x0b, 0x59, 0x33, 0xbd, 0x2c, 0xb2, 0x1b }
+};
+static const GUID IID_TASK_SCHEDULER = {
+    0x6CCB7BE0, 0x6807, 0x11D0,
+    { 0xB8, 0x10, 0x00, 0xC0, 0x4F, 0xD7, 0x06, 0xEC }
+};
+static const GUID IID_TASK_SETTINGS_OLD = {
+    0x4BC6CE0A, 0x2B39, 0x4F63,
+    { 0x89, 0xC1, 0x3B, 0xEA, 0xA7, 0xBD, 0xE0, 0x2A }
+};
+static const GUID IID_TASK_SETTINGS_NEW = {
+    0xA8272E00, 0xA569, 0x40D2,
+    { 0x9D, 0xAC, 0xB7, 0x75, 0x6F, 0xA0, 0x92, 0xC4 }
+};
+static const GUID CLSID_TRAY_NOTIFY = { /* explorer7 TrayNotify.h */
+    0x25DEAD04, 0x1EAC, 0x4911,
+    { 0x9E, 0x3A, 0xAD, 0x0A, 0x4A, 0xB5, 0x60, 0xFD }
+};
+
+enum { GEN_PLAIN = 0, GEN_SCHEDULER = 1, GEN_SETTINGS = 2 };
+typedef struct GenWrapper {
+    void **vtbl;
+    LONG ref;
+    IUnknown *inner;
+    const GUID *self_iid;
+    int kind;
+} GenWrapper;
+
+static void **gen_vtbl(IUnknown *inner)
+{
+    return *(void ***)inner;
+}
+
+static GenWrapper *gen_wrap(void **vtbl, IUnknown *inner,
+                            const GUID *self_iid, int kind)
+{
+    GenWrapper *w = (GenWrapper *)calloc(1, sizeof(GenWrapper));
+    if (!w)
+        return NULL;
+    w->vtbl = vtbl;
+    w->ref = 1;
+    w->inner = inner;
+    w->self_iid = self_iid;
+    w->kind = kind;
+    return w;
+}
+
+static void *g_settings_vtbl[]; /* defined below, used by scheduler QI */
+
+static HRESULT WINAPI gen_qi(GenWrapper *self, const GUID *riid,
+                             void **ppv)
+{
+    if (!ppv)
+        return E_POINTER;
+    *ppv = NULL;
+    if (guid_eq(riid, &IID_IUNKNOWN_GUID2) ||
+        (self->self_iid && guid_eq(riid, self->self_iid))) {
+        *ppv = self;
+        InterlockedIncrement(&self->ref);
+        return S_OK;
+    }
+    if (self->kind == GEN_SCHEDULER &&
+        guid_eq(riid, &IID_TASK_SETTINGS_OLD)) {
+        void *settings = NULL;
+        HRESULT hr = self->inner->lpVtbl->QueryInterface(
+            self->inner, &IID_TASK_SETTINGS_NEW, &settings);
+        if (hr == S_OK && settings) {
+            GenWrapper *w = gen_wrap(g_settings_vtbl,
+                                     (IUnknown *)settings,
+                                     &IID_TASK_SETTINGS_OLD,
+                                     GEN_SETTINGS);
+            if (w) {
+                *ppv = w;
+                log_line("TaskScheduler: Settings7 QI answered with "
+                         "remapped Settings8");
+                return S_OK;
+            }
+            ((IUnknown *)settings)->lpVtbl->Release((IUnknown *)settings);
+        }
+        log_line("TaskScheduler: Settings8 QI failed hr=0x%08lx",
+                 (unsigned long)hr);
+        return hr;
+    }
+    return self->inner->lpVtbl->QueryInterface(self->inner, riid, ppv);
+}
+static ULONG WINAPI gen_addref(GenWrapper *self)
+{
+    return (ULONG)InterlockedIncrement(&self->ref);
+}
+static ULONG WINAPI gen_release(GenWrapper *self)
+{
+    LONG ref = InterlockedDecrement(&self->ref);
+    if (ref == 0) {
+        self->inner->lpVtbl->Release(self->inner);
+        free(self);
+        return 0;
+    }
+    return (ULONG)ref;
+}
+
+typedef HRESULT(WINAPI *GenFn)(void *, void *, void *, void *, void *,
+                               void *);
+#define GEN_FWD(n)                                                     \
+    static HRESULT WINAPI gen_fwd_##n(GenWrapper *s, void *a, void *b, \
+                                      void *c, void *d, void *e)       \
+    {                                                                  \
+        return ((GenFn)gen_vtbl(s->inner)[n])(s->inner, a, b, c, d,    \
+                                              e);                      \
+    }
+GEN_FWD(3) GEN_FWD(4) GEN_FWD(5) GEN_FWD(6) GEN_FWD(7) GEN_FWD(8)
+GEN_FWD(9) GEN_FWD(10) GEN_FWD(11) GEN_FWD(12) GEN_FWD(13) GEN_FWD(14)
+GEN_FWD(15) GEN_FWD(16) GEN_FWD(17) GEN_FWD(18) GEN_FWD(19) GEN_FWD(20)
+GEN_FWD(21) GEN_FWD(22) GEN_FWD(23)
+
+/* IShellURL: 21 methods after IUnknown; Set/GetUsnSource slots land
+ * on the host's Set/GetRequestID, which is explorer7's mapping. */
+static void *g_shellurl_vtbl[] = {
+    (void *)gen_qi, (void *)gen_addref, (void *)gen_release,
+    (void *)gen_fwd_3,  (void *)gen_fwd_4,  (void *)gen_fwd_5,
+    (void *)gen_fwd_6,  (void *)gen_fwd_7,  (void *)gen_fwd_8,
+    (void *)gen_fwd_9,  (void *)gen_fwd_10, (void *)gen_fwd_11,
+    (void *)gen_fwd_12, (void *)gen_fwd_13, (void *)gen_fwd_14,
+    (void *)gen_fwd_15, (void *)gen_fwd_16, (void *)gen_fwd_17,
+    (void *)gen_fwd_18, (void *)gen_fwd_19, (void *)gen_fwd_20,
+    (void *)gen_fwd_21, (void *)gen_fwd_22, (void *)gen_fwd_23,
+};
+
+/* IAutoDestinationList: GetList (slot 5) gained an int argument. */
+static HRESULT WINAPI autodest_get_list(GenWrapper *s, void *a, void *b,
+                                        void *c, void *d)
+{
+    typedef HRESULT(WINAPI *GetListFn)(void *, void *, void *, int,
+                                       void *, void *);
+    return ((GetListFn)gen_vtbl(s->inner)[5])(s->inner, a, b, 0, c, d);
+}
+static void *g_autodest_vtbl[] = {
+    (void *)gen_qi, (void *)gen_addref, (void *)gen_release,
+    (void *)gen_fwd_3, (void *)gen_fwd_4, (void *)autodest_get_list,
+    (void *)gen_fwd_6, (void *)gen_fwd_7, (void *)gen_fwd_8,
+    (void *)gen_fwd_9, (void *)gen_fwd_10, (void *)gen_fwd_11,
+    (void *)gen_fwd_12, (void *)gen_fwd_13,
+};
+
+/* IInternalCustomDestList: 9 methods, slots line up. */
+static void *g_customdest_vtbl[] = {
+    (void *)gen_qi, (void *)gen_addref, (void *)gen_release,
+    (void *)gen_fwd_3, (void *)gen_fwd_4, (void *)gen_fwd_5,
+    (void *)gen_fwd_6, (void *)gen_fwd_7, (void *)gen_fwd_8,
+    (void *)gen_fwd_9, (void *)gen_fwd_10, (void *)gen_fwd_11,
+};
+
+/* IShellTaskScheduler: 6 methods, slots line up. */
+static void *g_scheduler_vtbl[] = {
+    (void *)gen_qi, (void *)gen_addref, (void *)gen_release,
+    (void *)gen_fwd_3, (void *)gen_fwd_4, (void *)gen_fwd_5,
+    (void *)gen_fwd_6, (void *)gen_fwd_7, (void *)gen_fwd_8,
+};
+
+/* Settings7 slots 3..6 -> Settings8 slots 3,5,6,7 (the host inserted
+ * GetWorkerThreadCountMax at slot 4). */
+static HRESULT WINAPI settings_fwd_3(GenWrapper *s, void *a)
+{
+    return ((GenFn)gen_vtbl(s->inner)[3])(s->inner, a, NULL, NULL,
+                                           NULL, NULL);
+}
+static HRESULT WINAPI settings_fwd_4(GenWrapper *s, void *a)
+{
+    return ((GenFn)gen_vtbl(s->inner)[5])(s->inner, a, NULL, NULL,
+                                           NULL, NULL);
+}
+static HRESULT WINAPI settings_fwd_5(GenWrapper *s, void *a, void *b)
+{
+    return ((GenFn)gen_vtbl(s->inner)[6])(s->inner, a, b, NULL, NULL,
+                                           NULL);
+}
+static HRESULT WINAPI settings_fwd_6(GenWrapper *s, void *a)
+{
+    return ((GenFn)gen_vtbl(s->inner)[7])(s->inner, a, NULL, NULL,
+                                           NULL, NULL);
+}
+static void *g_settings_vtbl[] = {
+    (void *)gen_qi, (void *)gen_addref, (void *)gen_release,
+    (void *)settings_fwd_3, (void *)settings_fwd_4,
+    (void *)settings_fwd_5, (void *)settings_fwd_6,
+};
+
+/* ------------------------------------------------------------------ */
+/* Pattern patches a folder window needs (explorer7 PatternImports)    */
+/* ------------------------------------------------------------------ */
+
+static struct {
+    HMODULE module;
+    const char *name;
+} g_pattern_attempted[32];
+static int g_pattern_attempted_count;
+
+static int pattern_attempted(HMODULE module, const char *name)
+{
+    int i;
+    for (i = 0; i < g_pattern_attempted_count; i++)
+        if (g_pattern_attempted[i].module == module &&
+            strcmp(g_pattern_attempted[i].name, name) == 0)
+            return 1;
+    if (g_pattern_attempted_count < 32) {
+        g_pattern_attempted[g_pattern_attempted_count].module = module;
+        g_pattern_attempted[g_pattern_attempted_count].name = name;
+        g_pattern_attempted_count++;
+    }
+    return 0;
+}
+
+/* Try each pattern in `module`; patch the first hit with `bytes`.
+ * Retried from ensure_hooks until the module appears; once the
+ * module is present the attempt is final and logged either way. */
+static void pattern_patch(const WCHAR *module_name, const char *name,
+                          const char *const *patterns, int count,
+                          const unsigned char *bytes, size_t byte_count)
+{
+    HMODULE module = GetModuleHandleW(module_name);
+    int i;
+    if (!module || pattern_attempted(module, name))
+        return;
+    for (i = 0; i < count; i++) {
+        unsigned char *at = find_pattern(module, patterns[i]);
+        if (at) {
+            if (patch_bytes(at, bytes, byte_count))
+                log_line("hook pattern %s: installed in %ls at %p "
+                         "(variant %d)", name, module_name, (void *)at,
+                         i);
+            else
+                log_line("hook pattern %s: FAILED, VirtualProtect "
+                         "refused in %ls", name, module_name);
+            return;
+        }
+    }
+    log_line("hook pattern %s: FAILED, no pattern matched in %ls "
+             "(host build %lu)", name, module_name,
+             (unsigned long)g_host_build);
+}
+
+static void install_pattern_patches(void)
+{
+    static const unsigned char ret_false[3] = { 0xB0, 0x00, 0xC3 };
+    static const unsigned char ret_zero[3] = { 0x31, 0xC0, 0xC3 };
+    static const unsigned char ret_only[1] = { 0xC3 };
+    /* uxtheme GetClassIdForShellTarget: another msstyles-load gate
+     * explorer7 removes unconditionally. */
+    static const char *const gcid[] = {
+        "4C 8B DC 4D 89 43 18 49 89 4B 08 53 48 83 EC 30",
+    };
+    /* CanApplyOwnerDrawToMenu: immersive context-menu leftovers.
+     * shell32 variants: 24H2+, then TH1-23H2. explorerframe: 24H2+,
+     * 21H2-23H2 (long form first), TH1-VB. */
+    static const char *const owner_draw_new[] = {
+        "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC "
+        "70 33 DB 48 8B F2 33 FF 48 8B E9",
+        "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC "
+        "70 48 8B F2 48 8B E9 33 FF 33 D2",
+    };
+    static const char *const owner_draw_frame[] = {
+        "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC "
+        "70 33 DB 48 8B F2 33 FF 48 8B E9",
+        "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC "
+        "70 48 8B F2 48 8B E9 33 FF 33 D2 ?? ?? ?? ?? ?? ?? ?? ?? "
+        "?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? C7 44 24 20 50 00 00 00",
+        "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC "
+        "70 48 8B F2 48 8B E9 33 FF 33 D2",
+    };
+    /* SHIsFileExplorerInTabletMode (11): mangles the search icon. */
+    static const char *const tablet[] = {
+        "40 55 48 8B EC 48 83 EC 40",
+        "48 89 5C 24 20 55 48 8B EC",
+    };
+    /* StartDocked_IsPinnedToStart in appresolver (11): context menu
+     * on an exe/shortcut freezes into startmenu.dll. Only patched
+     * if appresolver is already loaded; we do not load it ourselves. */
+    static const char *const start_docked[] = {
+        "48 89 5C 24 18 48 89 54 24 10 48 89 4C 24 08 55 56 57 41 56",
+    };
+
+    pattern_patch(L"uxtheme.dll", "uxtheme GetClassIdForShellTarget",
+                  gcid, 1, ret_zero, sizeof(ret_zero));
+    pattern_patch(L"shell32.dll", "shell32 CanApplyOwnerDrawToMenu",
+                  owner_draw_new, 2, ret_false, sizeof(ret_false));
+    pattern_patch(L"explorerframe.dll",
+                  "explorerframe CanApplyOwnerDrawToMenu",
+                  owner_draw_frame, 3, ret_false, sizeof(ret_false));
+    if (g_host_build >= 21996) {
+        pattern_patch(L"explorerframe.dll",
+                      "explorerframe SHIsFileExplorerInTabletMode",
+                      tablet, 2, ret_false, sizeof(ret_false));
+        pattern_patch(L"appresolver.dll",
+                      "appresolver StartDocked_IsPinnedToStart",
+                      start_docked, 1, ret_only, sizeof(ret_only));
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* explorer.exe / shell32 IAT hooks (explorer7 AddressImports +        */
+/* shell32_wrappers, folder-window subset)                             */
+/* ------------------------------------------------------------------ */
+
+typedef HRESULT(WINAPI *SHCoCreateFn)(LPCWSTR, const GUID *, IUnknown *,
+                                      const GUID *, void **);
+static SHCoCreateFn g_real_sh_co_create;
+
+static HRESULT WINAPI hook_sh_co_create(LPCWSTR clsid_text,
+                                        const GUID *clsid,
+                                        IUnknown *outer,
+                                        const GUID *riid, void **ppv)
+{
+    HRESULT hr;
+    if (!g_real_sh_co_create)
+        return E_NOTIMPL;
+    hr = g_real_sh_co_create(clsid_text, clsid, outer, riid, ppv);
+    if (hr != S_OK && guid_eq(riid, &IID_SHELL_URL_OLD)) {
+        void *inner = NULL;
+        HRESULT retry = g_real_sh_co_create(clsid_text, clsid, outer,
+                                            &IID_SHELL_URL_NEW, &inner);
+        if (retry == S_OK && inner) {
+            GenWrapper *w = gen_wrap(g_shellurl_vtbl,
+                                     (IUnknown *)inner,
+                                     &IID_SHELL_URL_OLD, GEN_PLAIN);
+            if (w) {
+                *ppv = w;
+                log_line("SHCoCreateInstance: ShellURL old IID "
+                         "answered with the new IID behind our "
+                         "wrapper");
+                return S_OK;
+            }
+            ((IUnknown *)inner)->lpVtbl->Release((IUnknown *)inner);
+        }
+        log_line("SHCoCreateInstance: ShellURL retry failed "
+                 "hr=0x%08lx", (unsigned long)retry);
+    }
+    return hr;
+}
+
+typedef BOOL(WINAPI *ILIsEqualFn)(const void *, const void *);
+static ILIsEqualFn g_real_il_is_equal;
+
+/* Host ILIsEqual semantics changed; explorer7 compares through the
+ * desktop folder with lParam 0x10000000 instead. */
+static BOOL WINAPI hook_il_is_equal(const void *pidl1, const void *pidl2)
+{
+    typedef HRESULT(WINAPI *GetDesktopFn)(IUnknown **);
+    typedef HRESULT(WINAPI *CompareIDsFn)(IUnknown *, LPARAM,
+                                          const void *, const void *);
+    static GetDesktopFn get_desktop;
+    IUnknown *desktop = NULL;
+    HRESULT hr;
+    if (!get_desktop) {
+        HMODULE shell32 = GetModuleHandleW(L"shell32.dll");
+        if (shell32)
+            get_desktop = (GetDesktopFn)(void *)GetProcAddress(
+                shell32, "SHGetDesktopFolder");
+    }
+    if (get_desktop && get_desktop(&desktop) == S_OK && desktop) {
+        CompareIDsFn compare =
+            (CompareIDsFn)gen_vtbl(desktop)[7]; /* IShellFolder */
+        hr = compare(desktop, 0x10000000, pidl1, pidl2);
+        desktop->lpVtbl->Release(desktop);
+        return hr == 0;
+    }
+    return g_real_il_is_equal ? g_real_il_is_equal(pidl1, pidl2) : FALSE;
+}
+
+/* shell32 @902 IsSearchEnabled: the folder window's search box. */
+static BOOL WINAPI hook_is_search_enabled(void)
+{
+    static LONG logged;
+    if (InterlockedIncrement(&logged) == 1)
+        log_line("IsSearchEnabled @902: answered TRUE locally");
+    return TRUE;
+}
+
+typedef void *(WINAPI *DesktopFn)(void *);
+static DesktopFn g_real_create_desktop, g_real_desktop_loop;
+
+/* Log-only: /separate folder windows must never reach these. If
+ * they do, this Explorer decided to be the shell, the host shell
+ * already owns the desktop, and delegation/exit is the fall. */
+static void *WINAPI hook_create_desktop(void *arg)
+{
+    log_line("SHCreateDesktop @200 CALLED: this Explorer is trying "
+             "to become the shell, not open a folder window; the "
+             "host shell owning the desktop is the likely fall");
+    return g_real_create_desktop ? g_real_create_desktop(arg) : NULL;
+}
+static void *WINAPI hook_desktop_loop(void *arg)
+{
+    log_line("SHDesktopMessageLoop @201 CALLED: shell desktop loop "
+             "entered (see SHCreateDesktop note)");
+    return g_real_desktop_loop ? g_real_desktop_loop(arg) : NULL;
+}
+
+typedef UINT(WINAPI *SetErrorModeFn)(UINT);
+static SetErrorModeFn g_real_set_error_mode;
+
+/* explorer7 sets the Explorer AUMID here; without it the folder
+ * window groups/jumplists under the wrong identity. */
+static UINT WINAPI hook_set_error_mode(UINT mode)
+{
+    typedef HRESULT(WINAPI *SetAumidFn)(LPCWSTR);
+    static LONG done;
+    if (InterlockedExchange(&done, 1) == 0) {
+        HMODULE shell32 = GetModuleHandleW(L"shell32.dll");
+        SetAumidFn set_aumid = shell32
+            ? (SetAumidFn)(void *)GetProcAddress(
+                  shell32, "SetCurrentProcessExplicitAppUserModelID")
+            : NULL;
+        if (set_aumid) {
+            HRESULT hr = set_aumid(L"Microsoft.Windows.Explorer");
+            log_line("SetErrorMode: AUMID set to "
+                     "Microsoft.Windows.Explorer, hr=0x%08lx",
+                     (unsigned long)hr);
+        } else {
+            log_line("SetErrorMode: shell32 AUMID setter absent");
+        }
+    }
+    return g_real_set_error_mode ? g_real_set_error_mode(mode) : 0;
+}
+
+typedef BOOL(WINAPI *SysParamsFn)(UINT, UINT, void *, UINT);
+static SysParamsFn g_real_sys_params;
+
+/* Answering SPI_GETSCREENREADER=TRUE in shell32 keeps immersive
+ * context menus out of the folder window (explorer7). */
+static BOOL WINAPI hook_sys_params(UINT action, UINT param, void *pv,
+                                   UINT winini)
+{
+    if (action == 0x0046 /* SPI_GETSCREENREADER */ && pv) {
+        *(BOOL *)pv = TRUE;
+        return TRUE;
+    }
+    return g_real_sys_params
+               ? g_real_sys_params(action, param, pv, winini)
+               : FALSE;
+}
+
+typedef LONG(WINAPI *SHGetValueFn)(HKEY, LPCWSTR, LPCWSTR, DWORD *,
+                                   void *, DWORD *);
+static SHGetValueFn g_real_sh_get_value;
+
+/* Drop the pin-to-start verb from folder context menus: when the
+ * LegacyDisable value of the @shell32.dll,-51201 verb is queried,
+ * answer success without data, as explorer7 does. */
+static LONG WINAPI hook_sh_get_value(HKEY key, LPCWSTR subkey,
+                                     LPCWSTR value, DWORD *type,
+                                     void *data, DWORD *size)
+{
+    typedef LONG(WINAPI *RegQueryFn)(HKEY, LPCWSTR, DWORD *, DWORD *,
+                                     BYTE *, DWORD *);
+    static RegQueryFn reg_query;
+    if (value && lstrcmpW(value, L"LegacyDisable") == 0) {
+        WCHAR buf[100];
+        DWORD buf_size = sizeof(buf);
+        if (!reg_query) {
+            HMODULE advapi = GetModuleHandleW(L"advapi32.dll");
+            if (!advapi)
+                advapi = LoadLibraryW(L"advapi32.dll");
+            if (advapi)
+                reg_query = (RegQueryFn)(void *)GetProcAddress(
+                    advapi, "RegQueryValueExW");
+        }
+        if (reg_query &&
+            reg_query(key, L"MUIVerb", NULL, NULL, (BYTE *)buf,
+                      &buf_size) == ERROR_SUCCESS &&
+            lstrcmpiW(buf, L"@shell32.dll,-51201") == 0) {
+            static LONG logged;
+            if (InterlockedIncrement(&logged) == 1)
+                log_line("SHGetValueW: pin-to-start verb hidden "
+                         "(LegacyDisable answered locally)");
+            return ERROR_SUCCESS;
+        }
+    }
+    return g_real_sh_get_value
+               ? g_real_sh_get_value(key, subkey, value, type, data,
+                                     size)
+               : ERROR_PROC_NOT_FOUND;
+}
+
+typedef void *(WINAPI *ResolveDelayFn)(void *, void *, void *, void *,
+                                       void *, ULONG);
+static ResolveDelayFn g_real_resolve_delay;
+
+/* shell32 delay-loads CoCreateInstance and SHGetValueW; route the
+ * first through our CoCreateInstance fixes (shell extensions and
+ * context-menu handlers creating old-IID classes) and the second
+ * through the pin-verb filter. Delay failures are logged by name
+ * of the descriptor DLL when we can read it. */
+static void *WINAPI hook_resolve_delay(void *parent, void *descriptor,
+                                       void *fail_dll, void *fail_sys,
+                                       void *thunk, ULONG flags)
+{
+    void *resolved;
+    if (!g_real_resolve_delay)
+        return NULL;
+    resolved = g_real_resolve_delay(parent, descriptor, fail_dll,
+                                    fail_sys, thunk, flags);
+    if (!resolved) {
+        const char *dll = "(unknown)";
+        if (descriptor && parent) {
+            DWORD name_rva = ((WrpDelayDescriptor *)descriptor)->name_rva;
+            if (name_rva)
+                dll = (const char *)parent + name_rva;
+        }
+        log_line("ResolveDelayLoadedAPI: FAILED to resolve a delay "
+                 "import from %s in shell32; the caller gets NULL",
+                 dll);
+        return NULL;
+    }
+    {
+        HMODULE combase = GetModuleHandleW(L"combase.dll");
+        HMODULE ole32 = GetModuleHandleW(L"ole32.dll");
+        void *co_create = combase ? (void *)GetProcAddress(
+                                        combase, "CoCreateInstance")
+                                  : NULL;
+        void *co_create_ole = ole32 ? (void *)GetProcAddress(
+                                          ole32, "CoCreateInstance")
+                                    : NULL;
+        if (resolved == co_create || resolved == co_create_ole) {
+            static LONG logged;
+            if (InterlockedIncrement(&logged) == 1)
+                log_line("ResolveDelayLoadedAPI: shell32 delay-loaded "
+                         "CoCreateInstance routed through wrp64");
+            if (thunk)
+                *(void **)thunk = (void *)wrp64_CoCreateInstance;
+            return (void *)wrp64_CoCreateInstance;
+        }
+    }
+    if (g_real_sh_get_value && resolved == (void *)g_real_sh_get_value) {
+        static LONG logged;
+        if (InterlockedIncrement(&logged) == 1)
+            log_line("ResolveDelayLoadedAPI: shell32 delay-loaded "
+                     "SHGetValueW routed through wrp64");
+        if (thunk)
+            *(void **)thunk = (void *)hook_sh_get_value;
+        return (void *)hook_sh_get_value;
+    }
+    return resolved;
+}
+
+static int g_explorer_iat_done, g_shell32_iat_done;
+
+static void install_explorer_iat_hooks(void)
+{
+    HMODULE exe = GetModuleHandleW(NULL);
+    HMODULE shell32 = GetModuleHandleW(L"shell32.dll");
+    HMODULE kernel32 = GetModuleHandleW(L"kernel32.dll");
+    int slots;
+
+    if (!g_explorer_iat_done && shell32 && kernel32) {
+        g_explorer_iat_done = 1;
+        g_real_sh_co_create = (SHCoCreateFn)(void *)GetProcAddress(
+            shell32, "SHCoCreateInstance");
+        slots = patch_iat(exe, "shell32.dll", "SHCoCreateInstance",
+                          (void *)hook_sh_co_create);
+        log_line("hook explorer IAT SHCoCreateInstance: %d slot(s)",
+                 slots);
+        g_real_il_is_equal = (ILIsEqualFn)(void *)GetProcAddress(
+            shell32, "ILIsEqual");
+        slots = patch_iat(exe, "shell32.dll", "ILIsEqual",
+                          (void *)hook_il_is_equal);
+        log_line("hook explorer IAT ILIsEqual: %d slot(s)", slots);
+        slots = patch_iat_by_address(
+            exe, "shell32.dll",
+            (void *)GetProcAddress(shell32, MAKEINTRESOURCEA(902)),
+            (void *)hook_is_search_enabled);
+        log_line("hook explorer IAT shell32 @902 IsSearchEnabled: "
+                 "%d slot(s)", slots);
+        g_real_create_desktop = (DesktopFn)(void *)GetProcAddress(
+            shell32, MAKEINTRESOURCEA(200));
+        slots = patch_iat_by_address(exe, "shell32.dll",
+                                     (void *)g_real_create_desktop,
+                                     (void *)hook_create_desktop);
+        log_line("hook explorer IAT shell32 @200 SHCreateDesktop "
+                 "(log-only): %d slot(s)", slots);
+        g_real_desktop_loop = (DesktopFn)(void *)GetProcAddress(
+            shell32, MAKEINTRESOURCEA(201));
+        slots = patch_iat_by_address(exe, "shell32.dll",
+                                     (void *)g_real_desktop_loop,
+                                     (void *)hook_desktop_loop);
+        log_line("hook explorer IAT shell32 @201 "
+                 "SHDesktopMessageLoop (log-only): %d slot(s)", slots);
+        g_real_set_error_mode = (SetErrorModeFn)(void *)GetProcAddress(
+            kernel32, "SetErrorMode");
+        slots = patch_iat(exe, NULL, "SetErrorMode",
+                          (void *)hook_set_error_mode);
+        log_line("hook explorer IAT SetErrorMode (AUMID): %d slot(s)",
+                 slots);
+    }
+
+    if (!g_shell32_iat_done && shell32 && kernel32) {
+        HMODULE user32 = GetModuleHandleW(L"user32.dll");
+        HMODULE shcore = GetModuleHandleW(L"shcore.dll");
+        g_shell32_iat_done = 1;
+        if (g_host_build >= 10074 && user32) {
+            g_real_sys_params = (SysParamsFn)(void *)GetProcAddress(
+                user32, "SystemParametersInfoW");
+            slots = patch_iat(shell32, "user32.dll",
+                              "SystemParametersInfoW",
+                              (void *)hook_sys_params);
+            log_line("hook shell32 IAT SystemParametersInfoW "
+                     "(SPI_GETSCREENREADER): %d slot(s)", slots);
+        }
+        if (!shcore)
+            shcore = LoadLibraryW(L"shcore.dll");
+        if (shcore)
+            g_real_sh_get_value = (SHGetValueFn)(void *)GetProcAddress(
+                shcore, "SHGetValueW");
+        g_real_resolve_delay = (ResolveDelayFn)(void *)GetProcAddress(
+            kernel32, "ResolveDelayLoadedAPI");
+        slots = patch_iat_by_address(shell32, NULL,
+                                     (void *)g_real_resolve_delay,
+                                     (void *)hook_resolve_delay);
+        log_line("hook shell32 IAT ResolveDelayLoadedAPI: %d slot(s)",
+                 slots);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Crash diagnostics                                                   */
+/* ------------------------------------------------------------------ */
+
+static LPTOP_LEVEL_EXCEPTION_FILTER g_prev_exception_filter;
+
+static LONG WINAPI wrp64_exception_filter(EXCEPTION_POINTERS *info)
+{
+    if (info && info->ExceptionRecord) {
+        void *at = info->ExceptionRecord->ExceptionAddress;
+        HMODULE module = NULL;
+        char path[MAX_PATH];
+        path[0] = '\0';
+        if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                   GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               (LPCSTR)at, &module) &&
+            module)
+            GetModuleFileNameA(module, path, MAX_PATH);
+        log_line("UNHANDLED EXCEPTION code=0x%08lx at %p in %s "
+                 "(module base %p, offset 0x%lx); this crash is the "
+                 "fall if the folder window never appeared",
+                 (unsigned long)info->ExceptionRecord->ExceptionCode,
+                 at, path[0] ? path : "(unknown module)",
+                 (void *)module,
+                 (unsigned long)((unsigned char *)at -
+                                 (unsigned char *)module));
+    }
+    if (g_prev_exception_filter &&
+        g_prev_exception_filter != wrp64_exception_filter)
+        return g_prev_exception_filter(info);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+static void install_exception_filter(void)
+{
+    static LONG done;
+    if (InterlockedExchange(&done, 1) != 0)
+        return;
+    g_prev_exception_filter =
+        SetUnhandledExceptionFilter(wrp64_exception_filter);
+    log_line("hook exception filter: installed (previous %p, chained)",
+             (void *)g_prev_exception_filter);
+}
+
 /* Retried from entry points the old Explorer reaches early, so hooks
- * that need a module loaded after our attach still land. */
+ * that need a module loaded after our attach still land. Guarded
+ * against re-entry: several hooks below can call back into our
+ * CoCreateInstance, which calls ensure_hooks again. */
 static void ensure_hooks(void)
 {
+    static LONG in_ensure;
+    if (InterlockedExchange(&in_ensure, 1) != 0)
+        return;
     patch_shunimpl();
+    wrp64_reresolve_ordinals();
     load_local_theme();
     install_theme_iat_hooks();
+    install_inline_theme_hooks();
+    install_pattern_patches();
+    install_explorer_iat_hooks();
+    install_exception_filter();
+    InterlockedExchange(&in_ensure, 0);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1218,6 +2434,20 @@ HRESULT WINAPI wrp64_CoCreateInstance(
             log_line("CoCreateInstance: SysTray created -- this "
                      "Explorer is trying to be the shell, not only a "
                      "folder window");
+        if (guid_eq(riid, &IID_TASK_SCHEDULER) && ppv && *ppv) {
+            /* Wrap so the Settings7 QI can be remapped to
+             * Settings8; background thumbnail/search tasks in the
+             * folder window go through this scheduler. */
+            GenWrapper *w = gen_wrap(g_scheduler_vtbl,
+                                     (IUnknown *)*ppv,
+                                     &IID_TASK_SCHEDULER,
+                                     GEN_SCHEDULER);
+            if (w) {
+                *ppv = w;
+                log_line("CoCreateInstance: IShellTaskScheduler "
+                         "wrapped (Settings7 QI remap armed)");
+            }
+        }
         return hr;
     }
 
@@ -1280,6 +2510,75 @@ HRESULT WINAPI wrp64_CoCreateInstance(
         }
     }
 
+    if (guid_eq(riid, &IID_AUTO_DEST_LIST_OLD)) {
+        void *inner = NULL;
+        HRESULT retry = real(rclsid, outer, context,
+                             &IID_AUTO_DEST_LIST_NEW, &inner);
+        if (retry == S_OK && inner) {
+            GenWrapper *w = gen_wrap(g_autodest_vtbl,
+                                     (IUnknown *)inner,
+                                     &IID_AUTO_DEST_LIST_OLD,
+                                     GEN_PLAIN);
+            if (w) {
+                *ppv = w;
+                log_line("CoCreateInstance: AutoDestinationList old "
+                         "IID answered with the 10 IID behind our "
+                         "wrapper (GetList argument inserted)");
+                return S_OK;
+            }
+            ((IUnknown *)inner)->lpVtbl->Release((IUnknown *)inner);
+        }
+        log_line("CoCreateInstance: AutoDestinationList retry "
+                 "failed hr=0x%08lx", (unsigned long)retry);
+        return hr;
+    }
+    if (guid_eq(riid, &IID_CUSTOM_DEST_LIST_OLD)) {
+        void *inner = NULL;
+        HRESULT retry = real(rclsid, outer, context,
+                             &IID_CUSTOM_DEST_LIST_NEW, &inner);
+        if (retry != S_OK || !inner)
+            retry = real(rclsid, outer, context,
+                         &IID_CUSTOM_DEST_LIST_1507, &inner);
+        if (retry == S_OK && inner) {
+            GenWrapper *w = gen_wrap(g_customdest_vtbl,
+                                     (IUnknown *)inner,
+                                     &IID_CUSTOM_DEST_LIST_OLD,
+                                     GEN_PLAIN);
+            if (w) {
+                *ppv = w;
+                log_line("CoCreateInstance: CustomDestList old IID "
+                         "answered with the 10/1507 IID behind our "
+                         "wrapper");
+                return S_OK;
+            }
+            ((IUnknown *)inner)->lpVtbl->Release((IUnknown *)inner);
+        }
+        log_line("CoCreateInstance: CustomDestList retry failed "
+                 "hr=0x%08lx", (unsigned long)retry);
+        return hr;
+    }
+    if (guid_eq(riid, &IID_SHELL_URL_OLD)) {
+        void *inner = NULL;
+        HRESULT retry = real(rclsid, outer, context,
+                             &IID_SHELL_URL_NEW, &inner);
+        if (retry == S_OK && inner) {
+            GenWrapper *w = gen_wrap(g_shellurl_vtbl,
+                                     (IUnknown *)inner,
+                                     &IID_SHELL_URL_OLD, GEN_PLAIN);
+            if (w) {
+                *ppv = w;
+                log_line("CoCreateInstance: ShellURL old IID "
+                         "answered with the new IID behind our "
+                         "wrapper");
+                return S_OK;
+            }
+            ((IUnknown *)inner)->lpVtbl->Release((IUnknown *)inner);
+        }
+        log_line("CoCreateInstance: ShellURL retry failed "
+                 "hr=0x%08lx", (unsigned long)retry);
+        return hr;
+    }
+
     if (InterlockedIncrement(&failure_logs) <= 100) {
         char clsid[64], iid[64];
         guid_text(rclsid, clsid, sizeof(clsid));
@@ -1289,6 +2588,105 @@ HRESULT WINAPI wrp64_CoCreateInstance(
                  (unsigned long)hr, clsid, iid, (unsigned long)context);
     }
     return hr;
+}
+
+/* Exported as CoRegisterClassObject by wrp64.def. explorer7 wraps
+ * the TrayNotify factory (tray/immersive); we only log and forward,
+ * but a TrayNotify registration is a shell-mode attempt and is
+ * logged as such. */
+HRESULT WINAPI wrp64_CoRegisterClassObject(const GUID *rclsid,
+                                           IUnknown *unknown,
+                                           DWORD context, DWORD flags,
+                                           DWORD *cookie)
+{
+    typedef HRESULT(WINAPI *RegisterFn)(const GUID *, IUnknown *,
+                                        DWORD, DWORD, DWORD *);
+    static RegisterFn real;
+    static LONG logs;
+    HRESULT hr;
+    ensure_hooks();
+    if (guid_eq(rclsid, &CLSID_TRAY_NOTIFY))
+        log_line("CoRegisterClassObject: TrayNotify factory "
+                 "registered -- this Explorer is trying to be the "
+                 "shell (tray), not only a folder window");
+    else if (InterlockedIncrement(&logs) <= 50) {
+        char clsid[64];
+        guid_text(rclsid, clsid, sizeof(clsid));
+        log_line("CoRegisterClassObject: clsid=%s context=0x%lx "
+                 "flags=0x%lx", clsid, (unsigned long)context,
+                 (unsigned long)flags);
+    }
+    if (!real) {
+        HMODULE ole32 = GetModuleHandleW(L"ole32.dll");
+        if (!ole32)
+            ole32 = LoadLibraryW(L"ole32.dll");
+        if (ole32)
+            real = (RegisterFn)(void *)GetProcAddress(
+                ole32, "CoRegisterClassObject");
+    }
+    if (!real)
+        return E_NOTIMPL;
+    hr = real(rclsid, unknown, context, flags, cookie);
+    if (hr != S_OK)
+        log_line("CoRegisterClassObject FAILED hr=0x%08lx",
+                 (unsigned long)hr);
+    return hr;
+}
+
+/* Exported as CoRevokeClassObject by wrp64.def: log + forward. */
+HRESULT WINAPI wrp64_CoRevokeClassObject(DWORD cookie)
+{
+    typedef HRESULT(WINAPI *RevokeFn)(DWORD);
+    static RevokeFn real;
+    if (!real) {
+        HMODULE ole32 = GetModuleHandleW(L"ole32.dll");
+        if (!ole32)
+            ole32 = LoadLibraryW(L"ole32.dll");
+        if (ole32)
+            real = (RevokeFn)(void *)GetProcAddress(
+                ole32, "CoRevokeClassObject");
+    }
+    if (!real)
+        return E_NOTIMPL;
+    return real(cookie);
+}
+
+/* Exported as SHOpenRegStream2W by wrp64.def. explorer7 replaces
+ * this export too, but its SHOpenRegStream2WNEW body is in a
+ * UTF-16 source file we could not read as plain text; rather than
+ * guess a redirect, log the arguments (first 50) and forward, so
+ * the log shows exactly which streams the old Explorer opens. */
+void *WINAPI wrp64_SHOpenRegStream2W(HKEY key, LPCWSTR subkey,
+                                     LPCWSTR value, DWORD mode)
+{
+    typedef void *(WINAPI *OpenStreamFn)(HKEY, LPCWSTR, LPCWSTR,
+                                         DWORD);
+    static OpenStreamFn real;
+    static LONG logs;
+    void *stream;
+    ensure_hooks();
+    if (InterlockedIncrement(&logs) <= 50)
+        log_line("SHOpenRegStream2W: key=%p subkey=%ls value=%ls "
+                 "mode=0x%lx", (void *)key,
+                 subkey ? subkey : L"(null)",
+                 value ? value : L"(null)", (unsigned long)mode);
+    if (!real) {
+        HMODULE shlwapi = GetModuleHandleW(L"shlwapi.dll");
+        if (!shlwapi)
+            shlwapi = LoadLibraryW(L"shlwapi.dll");
+        if (shlwapi)
+            real = (OpenStreamFn)(void *)GetProcAddress(
+                shlwapi, "SHOpenRegStream2W");
+    }
+    if (!real)
+        return NULL;
+    stream = real(key, subkey, value, mode);
+    if (!stream && InterlockedIncrement(&logs) <= 50)
+        log_line("SHOpenRegStream2W: host returned NULL for "
+                 "subkey=%ls value=%ls",
+                 subkey ? subkey : L"(null)",
+                 value ? value : L"(null)");
+    return stream;
 }
 
 /* ------------------------------------------------------------------ */

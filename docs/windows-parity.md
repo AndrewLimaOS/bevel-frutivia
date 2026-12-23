@@ -1298,3 +1298,60 @@ folder and restored byte for byte when the Settings > Theme >
 "Era sounds replace Windows sounds" box is unticked (default
 ticked, `host_sounds = yes`) or "Without any ISO" is applied.
 Only the owner's PC proves hearing the host events change.
+
+## Real tray components, not recreated (2026-12-23, Athrio)
+
+"Eu nao quero coisa recriada na bandeja. Eu quero extraido da ISO e
+portado para o Windows 11 sem mudar os arquivos." And, same day,
+"Ainda esta rodando a janela recriada no Vista e 7" -- the real
+Explorer was still falling back. Both fronts landed together:
+
+- **Tray, real**: the extractor now also pulls `<era>/tray-real/`
+  from the person's ISO (originals byte for byte, running copies
+  with SHLWAPI/OLE32/DUI70-gated imports renamed to wrp64.dll on
+  Vista/7, manifest with SHA-256, ISO intact, nothing Microsoft in
+  repo/package). Volume = SndVol.exe (Vista/7, `-f` flyout, plain
+  mixer) / sndvol32.exe (XP, `/t`); network = van.dll RunVANW with
+  pnidui.dll beside it (Vista/7) / ncpa.cpl with netshell+wzcdlg
+  (XP); battery = powercfg.cpl, the era Power Options applet in all
+  three eras, batmeter/powercpl beside it. DLL-hosted components run
+  through the host rundll32 (SysWOW64 for XP) with the extracted
+  folder first on the child's PATH; no system file changed, nothing
+  registered. XP is x86 under WOW64 and wrp64.dll is x64, so XP
+  copies keep host imports except BatMeter.dll renamed to the
+  extracted batmetr.dll -- named in the manifest. The recreated
+  panels remain only as the named fallback, with a visible warning
+  naming the cause; never Windows 11's flyout in silence. Era volume
+  ding on adjust stands.
+- **Stale packs**: a Vista/7 pack without the DUI70 rename, or an
+  XP/Vista/7 pack without tray-real, is detected at bar start and
+  re-mounted automatically from the remembered ISO path
+  (`iso-path-<era>.txt`, written on every successful build); when
+  the ISO is not remembered, Add ISOs opens naming the reason.
+  Fallback recreated is never silent: a warning box names the
+  probable cause and asks for DIAGNOSTICO.bat's output, which now
+  captures wrp64.log, the manifests and the renamed-imports lines.
+- **Wrapper deepened** against explorer7 (GPL-3.0, read-only,
+  behaviour/GUIDs/patterns ported in our C with attribution):
+  BROWSEUI no longer loads inside DllMain (loader lock -- a classic
+  0xC0000142/deadlock cause in both eras; ordinals resolve lazily),
+  an own x64 inline theme hook beside the IAT (12 modules, delay
+  imports too, `WRP64_INLINE_THEME=0` disables), pattern patches
+  for GetClassIdForShellTarget, CanApplyOwnerDrawToMenu,
+  SHIsFileExplorerInTabletMode and StartDocked pin, explorer.exe
+  IAT fixes (SHCoCreateInstance/ShellURL, ILIsEqual, @902 search,
+  AUMID, @200/@201 log-only shell-attempt naming), shell32 IAT
+  (SPI_GETSCREENREADER, ResolveDelayLoadedAPI routing), more
+  CoCreateInstance class fixes (Auto/CustomDestList,
+  IShellTaskScheduler), own CoRegister/RevokeClassObject and
+  SHOpenRegStream2W (log+forward; explorer7's redirect body was
+  not legible as plain text and was not guessed), and an unhandled
+  exception filter logging code/address/module. Start-menu/tray/
+  logoff-only hooks of explorer7 are named not ported: Bevel keeps
+  its own bar and Start menu.
+
+Named limits, honestly: whether SndVol/van/powercfg and the real
+Explorer stay up on the owner's Windows 11 is only his PC's proof.
+If one falls, the warning box and DIAGNOSTICO output distinguish
+delegation (exit 0, shell-attempt lines), crash (exception filter)
+and missing import/ordinal (exit code + wrp64.log tail).

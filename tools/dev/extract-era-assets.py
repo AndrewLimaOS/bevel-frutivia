@@ -2488,7 +2488,69 @@ EXPLORER_IMPORT_RENAMES = (b"SHLWAPI.dll", b"ole32.dll",
 DUI70_WRAPPER_EXPORTS = {b"InitProcessPriv", b"UnInitProcessPriv",
                          b"InitThread", b"UnInitThread"}
 
-def patch_explorer_imports(data):
+# --- The real tray components (Athrio, 2026-12-23) ---------------------------
+# "Eu nao quero coisa recriada na bandeja. Eu quero extraido da ISO e
+# portado para o Windows 11 sem mudar os arquivos." Same arrangement as
+# the real Explorer: the era's own tray binaries are extracted locally
+# from the person's ISO into <era>/tray-real/, originals byte for byte
+# (*-original.*), and the copies that run differ only in import names
+# renamed to our wrp64.dll (Vista/7 x64). Nothing Microsoft is committed
+# or shipped; no system file is touched.
+#   volume:  SndVol.exe (Vista/7, flyout with -f, mixer with -r/plain)
+#            sndvol32.exe (XP x86, tray volume with /t, mixer plain)
+#   network: van.dll RunVANW/RunVANUI (Vista/7 View Available Networks,
+#            the flyout the tray icon opened), pnidui.dll beside it;
+#            ncpa.cpl + netshell.dll + wzcdlg.dll (XP Network Connections)
+#   battery: powercfg.cpl (the era Power Options applet, CPlApplet in
+#            all three eras) + batmeter.dll/powercpl.dll beside it.
+# XP's binaries are x86 and run under WOW64; wrp64.dll is x64 and cannot
+# wrap them, so XP copies keep their host imports and only BatMeter.dll
+# is renamed to the extracted local copy (batmetr.dll) so powercfg.cpl
+# loads the era's own battery meter, not the host's. That limit is named
+# in the manifest (@xp-note) and docs/windows-parity.md.
+TRAY_REAL_WIM = {
+    "Windows/System32/SndVol.exe": "SndVol-original.exe",
+    "Windows/System32/en-US/SndVol.exe.mui": "en-US/SndVol.exe.mui",
+    "Windows/System32/van.dll": "van-original.dll",
+    "Windows/System32/en-US/van.dll.mui": "en-US/van.dll.mui",
+    "Windows/System32/pnidui.dll": "pnidui-original.dll",
+    "Windows/System32/en-US/pnidui.dll.mui": "en-US/pnidui.dll.mui",
+    "Windows/System32/batmeter.dll": "batmeter.dll",
+    "Windows/System32/en-US/batmeter.dll.mui": "en-US/batmeter.dll.mui",
+    "Windows/System32/powercfg.cpl": "powercfg-original.cpl",
+    "Windows/System32/en-US/powercfg.cpl.mui": "en-US/powercfg.cpl.mui",
+    "Windows/System32/powercpl.dll": "powercpl-original.dll",
+    "Windows/System32/en-US/powercpl.dll.mui": "en-US/powercpl.dll.mui",
+    "Windows/System32/mmsys.cpl": "mmsys-original.cpl",
+    "Windows/System32/en-US/mmsys.cpl.mui": "en-US/mmsys.cpl.mui",
+}
+# Running copies for Vista/7: stored original -> copy that runs, imports
+# renamed to wrp64.dll by patch_explorer_imports (DUI70 gated as there).
+TRAY_REAL_WIM_RUNNING = {
+    "SndVol-original.exe": "SndVol.exe",
+    "van-original.dll": "van.dll",
+    "pnidui-original.dll": "pnidui.dll",
+    "powercfg-original.cpl": "powercfg.cpl",
+    "powercpl-original.dll": "powercpl.dll",
+    "mmsys-original.cpl": "mmsys.cpl",
+}
+TRAY_REAL_XP = {
+    "I386/SNDVOL32.EX_": "sndvol32-original.exe",
+    "I386/POWERCFG.CP_": "powercfg-original.cpl",
+    "I386/BATMETER.DL_": "batmeter-original.dll",
+    "I386/NCPA.CP_": "ncpa-original.cpl",
+    "I386/NETSHELL.DL_": "netshell.dll",
+    "I386/WZCDLG.DL_": "wzcdlg.dll",
+    "I386/MMSYS.CP_": "mmsys-original.cpl",
+}
+TRAY_REAL_XP_RUNNING = {
+    "sndvol32-original.exe": "sndvol32.exe",
+    "powercfg-original.cpl": "powercfg.cpl",
+    "ncpa-original.cpl": "ncpa.cpl",
+    "mmsys-original.cpl": "mmsys.cpl",
+}
+
+def patch_explorer_imports(data, renames=None, wrapper=b"wrp64.dll"):
     """The local copy explorer.exe runs as: the wrapper imports renamed
     to wrp64.dll in the import directories themselves -- regular and
     delay-load (the name strings occur elsewhere in the file too; only
@@ -2560,8 +2622,13 @@ def patch_explorer_imports(data):
             at = offset(name_rva)
             end = data.index(b"\0", at)
             name = data[at:end]
-            rename = name in EXPLORER_IMPORT_RENAMES
-            if name.lower() == b"dui70.dll":
+            if renames is not None:
+                target = renames.get(name.lower())
+                rename = target is not None
+            else:
+                target = wrapper
+                rename = name in EXPLORER_IMPORT_RENAMES
+            if renames is None and name.lower() == b"dui70.dll":
                 names, ordinals = imported_names(thunk_rva)
                 shown = ", ".join(
                     [n.decode(errors="replace") for n in names] +
@@ -2573,9 +2640,9 @@ def patch_explorer_imports(data):
                     + ("" if rename else
                        " -- DUI70 not renamed, the wrapper does not "
                        "carry all of these"))
-            if rename and len(name) >= len(b"wrp64.dll"):
-                patched[at:end + 1] = (b"wrp64.dll\0"
-                                       + b"\0" * (len(name) - 9))
+            if rename and target is not None and len(name) >= len(target):
+                patched[at:end + 1] = (target + b"\0"
+                                       + b"\0" * (len(name) - len(target)))
                 renamed.append(name.decode() + (" (delay)" if delay
                                                 else ""))
             desc += size
@@ -2676,13 +2743,16 @@ def main():
     failed = []
     reasons = []
     explorer_real = {}
+    tray_real = {}
     if args.era in WIM_ERAS:
         wanted = [s for s, _ in expected.values()]
         if not args.only:
-            wanted += list(EXPLORER_REAL)
+            wanted += list(EXPLORER_REAL) + list(TRAY_REAL_WIM)
         stored = wim_extract(args.iso, wanted)
         explorer_real = {EXPLORER_REAL[src]: stored[src]
                          for src in EXPLORER_REAL if src in stored}
+        tray_real = {TRAY_REAL_WIM[src]: stored[src]
+                     for src in TRAY_REAL_WIM if src in stored}
         for name, (source, _pack) in expected.items():
             if source in stored:
                 assets[name] = stored[source]
@@ -2692,6 +2762,12 @@ def main():
             reasons.append(f"{len(failed)} of {len(expected)} files could not be read "
                            "from sources/install.wim (each named above)")
     else:
+        if args.era == "winxp" and not args.only:
+            for source, rel in TRAY_REAL_XP.items():
+                try:
+                    tray_real[rel] = medium.asset(source)
+                except (ValueError, struct.error, zlib.error, OSError) as error:
+                    print(f"  ! tray-real {source}: {error}", flush=True)
         for name, (source, _pack) in expected.items():
             try:
                 assets[name] = medium.asset(source)
@@ -2807,6 +2883,68 @@ def main():
         with open(os.path.join(real_dir, "explorer-manifest.txt"), "w",
                   encoding="utf-8", newline="\n") as f:
             f.write("\n".join(real_lines) + "\n")
+
+    if tray_real:
+        tray_dir = os.path.join(era_dir, "tray-real")
+        tray_lines = [
+            "# the real tray components of this era, extracted from the owner's own ISO",
+            "# Nothing here is distributed with Bevel Frutivia; delete the folder to remove it.",
+            f"@source-iso = {os.path.basename(args.iso)}",
+            f"@source-iso-sha256 = {before}",
+            f"@era = {args.era}",
+        ]
+        if args.era == "winxp":
+            tray_lines.append(
+                "@xp-note = x86 binaries under WOW64; wrp64.dll is x64 and cannot wrap "
+                "them, so running copies keep host imports except BatMeter.dll renamed "
+                "to the extracted batmetr.dll")
+        for rel in sorted(tray_real):
+            dest = os.path.join(tray_dir, rel)
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            with open(dest, "wb") as f:
+                f.write(tray_real[rel])  # byte for byte the original file
+            digest = hashlib.sha256(tray_real[rel]).hexdigest()
+            tray_lines += [f"{rel} = {len(tray_real[rel])}",
+                           f"{rel}.sha256 = {digest}"]
+            print(f"  tray-real/{rel}: {len(tray_real[rel])} bytes, sha256 {digest}")
+        running = (TRAY_REAL_XP_RUNNING if args.era == "winxp"
+                   else TRAY_REAL_WIM_RUNNING)
+        for original_rel, run_rel in sorted(running.items()):
+            original = tray_real.get(original_rel)
+            if not original:
+                continue
+            if args.era == "winxp":
+                # Only the local battery meter is renamed in; the rest
+                # are the host's own x86 DLLs (see @xp-note).
+                patched, renamed, notes = patch_explorer_imports(
+                    original, renames={b"batmeter.dll": b"batmetr.dll"})
+            else:
+                patched, renamed, notes = patch_explorer_imports(original)
+            with open(os.path.join(tray_dir, run_rel), "wb") as f:
+                f.write(patched)
+            digest = hashlib.sha256(patched).hexdigest()
+            tray_lines += [f"{run_rel} = {len(patched)}",
+                           f"{run_rel}.sha256 = {digest}",
+                           f"@renamed-imports-{run_rel} = {', '.join(renamed)}"]
+            tray_lines += notes
+            print(f"  tray-real/{run_rel}: local copy, imports "
+                  f"{', '.join(renamed)} renamed, sha256 {digest}")
+        if args.era == "winxp" and "batmeter-original.dll" in tray_real:
+            data = tray_real["batmeter-original.dll"]
+            with open(os.path.join(tray_dir, "batmetr.dll"), "wb") as f:
+                f.write(data)
+            digest = hashlib.sha256(data).hexdigest()
+            tray_lines += [f"batmetr.dll = {len(data)}",
+                           f"batmetr.dll.sha256 = {digest}"]
+            print(f"  tray-real/batmetr.dll: {len(data)} bytes, sha256 {digest}")
+        wanted_rels = (TRAY_REAL_XP if args.era == "winxp" else TRAY_REAL_WIM)
+        missing = [rel for rel in wanted_rels.values() if rel not in tray_real]
+        if missing:
+            print(f"  tray-real incomplete, missing: {', '.join(missing)}")
+            tray_lines.append(f"@missing = {', '.join(missing)}")
+        with open(os.path.join(tray_dir, "tray-manifest.txt"), "w",
+                  encoding="utf-8", newline="\n") as f:
+            f.write("\n".join(tray_lines) + "\n")
 
     after = sha256_file(args.iso)
     print(f"ISO sha256 (after):  {after}")
