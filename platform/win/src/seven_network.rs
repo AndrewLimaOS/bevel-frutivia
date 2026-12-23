@@ -188,7 +188,7 @@ pub fn open(owner: HWND) -> bool {
     let networks = status::connected_networks();
     let (found, radio_off, denied) = last();
     let shown = in_range(&found);
-    let aero = with_app(|app| app.aero_glass()).unwrap_or(false);
+    let aero = crate::bar::tray_aero_now();
     let list = WifiList { networks: &shown, radio_off, denied, ..WifiList::default() };
     let (layout, rect, aero) = laid_out(dpi, networks.len(), list, factor, centre, bar_top, screen, aero);
     let at = if aero.is_some() { crate::layered::shadowed(rect, factor) } else { rect };

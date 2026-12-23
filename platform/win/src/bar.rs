@@ -1153,6 +1153,7 @@ pub fn run() -> u32 {
         other(register_class(instance, crate::tray_box::TRAY_BOX_CLASS, Some(crate::tray_box::box_proc)));
         other(register_class(instance, crate::seven_volume::SEVEN_VOLUME_CLASS, Some(crate::seven_volume::seven_volume_proc)));
         other(register_class(instance, crate::seven_network::SEVEN_NETWORK_CLASS, Some(crate::seven_network::seven_network_proc)));
+        other(register_class(instance, crate::era_flyout::ERA_FLYOUT_CLASS, Some(crate::era_flyout::era_flyout_proc)));
         other(register_class(instance, crate::jump_list::JUMP_CLASS, Some(crate::jump_list::jump_proc)));
         other(register_class(instance, crate::preview::PREVIEW_CLASS, Some(crate::preview::preview_proc)));
         other(register_class(instance, desktop::DESKTOP_CLASS, Some(desktop::desktop_proc)));
@@ -3040,14 +3041,29 @@ fn status_click(bar: HWND, key: tray::Key, button: tray::Button) {
                 // Under Aero, Windows 7's network flyout; Shift+click always Windows' own list.
                 // Windows 7 Basic and the other looks as main: Windows' own list.
                 (true, false) => {
-                    let flyout = crate::aero_only::network_click(aero_now(), shift_held()) == crate::aero_only::NetworkClick::SevenFlyout;
-                    if !flyout || !crate::seven_network::open(bar) {
+                    // Vista/7 Aero: the era network flyout; XP: the era
+                    // network panel; Shift+click is the named escape to
+                    // Windows' own list. Never Windows 11 by default.
+                    if shift_held() {
+                        window_list::launch(status::WIFI_LIST);
+                    } else if tray_aero_now() && crate::seven_network::open(bar) {
+                    } else if !crate::era_flyout::open(bar, crate::era_flyout::Kind::Network) {
                         window_list::launch(status::WIFI_LIST);
                     }
                 }
-                (true, true) => window_list::launch(status::NETWORK_STATUS),
-                (false, true) => window_list::launch(status::POWER_METER),
-                (false, false) => {}
+                (true, true) => {
+                    if !crate::era_flyout::open(bar, crate::era_flyout::Kind::Network) {
+                        window_list::launch(status::NETWORK_STATUS);
+                    }
+                }
+                // Battery (XP/Vista/7): the era panel on a click, the
+                // host's power settings only from its named link or a
+                // double-click on classic looks.
+                (false, _) => {
+                    if !crate::era_flyout::open(bar, crate::era_flyout::Kind::Battery) && double {
+                        window_list::launch(status::POWER_METER);
+                    }
+                }
             }
         }
         tray::Button::Right => popup::open_status_menu(bar, key == NETWORK_KEY, at.x, at.y),
@@ -5458,10 +5474,12 @@ pub fn tray_box_anchor() -> Option<(bevel_core::seven::Dpi, Scale, Vec<tray::Key
 /// the bar's top and the monitor.
 pub fn seven_flyout_anchor(volume: bool) -> Option<(bevel_core::seven::Dpi, Scale, i32, i32, Rect)> {
     with_app(|app| {
-        let dpi = app.seven_menu_dpi()?;
-        if app.bar_style != theme::BarStyle::Seven {
+        // Vista shares the Aero tray flyouts (2026-12-23): its own
+        // anchor at the same measured sizes, never Windows 11's.
+        if !matches!(app.bar_style, theme::BarStyle::Seven | theme::BarStyle::Vista) {
             return None;
         }
+        let dpi = app.seven_menu_dpi().unwrap_or_else(|| bevel_core::seven::enlarged(app.scale.quarters()).0);
         let i = app.tray_keys.iter().position(|&k| if volume { tray::is_volume(k) } else { k == NETWORK_KEY })?;
         let r = *app.layout.as_ref()?.tray.get(i)?;
         let centre = app.placed.left + app.bar_scale().at(r.x + (r.w - 1) / 2);
@@ -6019,6 +6037,43 @@ fn set_era(bar: HWND, era: Era, style: theme::BarStyle) {
 /// at every size). Not to be called inside `with_app`.
 pub(crate) fn aero_now() -> bool {
     with_app(|app| app.aero_glass()).unwrap_or(false)
+}
+
+/// The Aero tray flyouts (volume/network) stand under Vista as under
+/// 7 when Aero is ticked (2026-12-23); XP keeps its classic volume
+/// control and era panels, classic looks theirs.
+/// Plays the era's volume ding at the level just set (XP/Vista/7).
+pub fn ding_volume() {
+    if let Some(style) = with_app(|app| app.bar_style) {
+        crate::era_assets::play_volume_ding(style);
+    }
+}
+
+pub(crate) fn tray_aero_now() -> bool {
+    with_app(|app| app.bar_glass()).unwrap_or(false)
+}
+
+/// Snapshot for the era battery/network panels: era, network, power,
+/// monitor rect and the bar's top on screen.
+pub fn tray_snapshot() -> Option<(
+    bevel_core::era_tray::TrayEra,
+    bevel_core::status::Network,
+    bevel_core::status::Power,
+    bevel_core::fb::Rect,
+    i32,
+)> {
+    with_app(|app| {
+        let era = crate::era_flyout::era_of(app.bar_style)?;
+        let m = app.monitor;
+        Some((
+            era,
+            app.network.clone(),
+            app.power,
+            bevel_core::fb::Rect::new(m.left, m.top, rect_w(&m), rect_h(&m)),
+            app.bar_top_on_screen(),
+        ))
+    })
+    .flatten()
 }
 
 /// `App::aero_glass` from its two facts: the bar style and Aero ticked; never the size (since

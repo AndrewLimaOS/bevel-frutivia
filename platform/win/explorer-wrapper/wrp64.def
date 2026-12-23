@@ -1,8 +1,14 @@
-; wrp64.dll export forwards -- generated from the import tables of the
+; wrp64.dll exports -- generated from the import tables of the
 ; owner's Vista Ultimate SP2 x64 and Windows 7 Ultimate SP1 x64
-; explorer.exe (measured 2026-12-22). Every import the patched local
-; copy of explorer.exe asks wrp64.dll for is forwarded to the real
-; system DLL of the same name; nothing is reimplemented here.
+; explorer.exe (measured 2026-12-22). Most imports the patched local
+; copy of explorer.exe asks wrp64.dll for forward to the real system
+; DLL of the same name. The exceptions are implemented in wrp64.c
+; (2026-12-23, after the forwarding-only wrapper fell back in both
+; eras on the owner's PC): CoCreateInstance (shell-class IID fixes),
+; DUI70 InitProcessPriv (four arguments then, five now), and the
+; ordinals whose signature/semantics changed after 7 -- 110/111
+; WinListInit/Uninit, 176 IUnknown_QueryService, 559 SHGetSignature,
+; 571 SHInvokeCommandWithFlagsAndSite.
 LIBRARY wrp64
 EXPORTS
     AssocCreate = SHLWAPI.AssocCreate
@@ -11,7 +17,7 @@ EXPORTS
     CLSIDFromString = OLE32.CLSIDFromString
     ChrCmpIW = SHLWAPI.ChrCmpIW
     CoCreateFreeThreadedMarshaler = OLE32.CoCreateFreeThreadedMarshaler
-    CoCreateInstance = OLE32.CoCreateInstance
+    CoCreateInstance = wrp64_CoCreateInstance
     CoFreeUnusedLibraries = OLE32.CoFreeUnusedLibraries
     CoGetClassObject = OLE32.CoGetClassObject
     CoGetInterfaceAndReleaseStream = OLE32.CoGetInterfaceAndReleaseStream
@@ -88,9 +94,13 @@ EXPORTS
     StrToIntW = SHLWAPI.StrToIntW
     StrTrimW = SHLWAPI.StrTrimW
     StringFromGUID2 = OLE32.StringFromGUID2
+    InitProcessPriv
+    UnInitProcessPriv = DUI70.UnInitProcessPriv
+    InitThread = DUI70.InitThread
+    UnInitThread = DUI70.UnInitThread
     SHLWAPI_10 @10 NONAME
-    EXPLORERFRAME_110 @110 NONAME
-    EXPLORERFRAME_111 @111 NONAME
+    wrp64_WinListInit @110 NONAME
+    wrp64_WinListUninit @111 NONAME
     BROWSEUI_118 @118 NONAME
     SHLWAPI_12 @12 NONAME
     BROWSEUI_135 @135 NONAME
@@ -107,7 +117,7 @@ EXPORTS
     SHLWAPI_172 @172 NONAME
     SHLWAPI_174 @174 NONAME
     SHLWAPI_175 @175 NONAME
-    SHLWAPI_176 @176 NONAME
+    wrp64_IUnknown_QueryService @176 NONAME
     SHLWAPI_177 @177 NONAME
     SHLWAPI_178 @178 NONAME
     SHLWAPI_184 @184 NONAME
@@ -153,9 +163,9 @@ EXPORTS
     SHLWAPI_512 @512 NONAME
     SHLWAPI_513 @513 NONAME
     SHLWAPI_548 @548 NONAME
-    SHLWAPI_559 @559 NONAME
+    wrp64_SHGetSignature @559 NONAME
     SHLWAPI_560 @560 NONAME
-    SHLWAPI_571 @571 NONAME
+    wrp64_SHInvokeCommandWithFlagsAndSite @571 NONAME
     SHLWAPI_618 @618 NONAME
     SHLWAPI_628 @628 NONAME
     SHLWAPI_629 @629 NONAME

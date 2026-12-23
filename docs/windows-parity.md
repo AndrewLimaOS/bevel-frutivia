@@ -1166,33 +1166,116 @@ shell (taskbar, Start menu, tray) with compatibility hooks for
 shell classes, theme, tray and start menu on modern Windows;
 official Windows 11 support ended 2026-02-21 upstream.
 
-What Bevel Frutivia now does, without copying explorer7 code (our
-toolchain here has no mingw C++ to build it, and Bevel keeps its
-own bar/Start): the extractor also pulls that set, plus the Aero
-theme and its mui, from the person's Vista Ultimate SP2 x64 /
-7 Ultimate SP1 x64 ISO into `<era>/explorer-real/`, original byte
-for byte (`explorer-original.exe`, manifest with SHA-256), and
-writes the copy that runs with only the import-directory names
-renamed to wrp64.dll (Vista: BROWSEUI too). Our own wrp64.dll
-(`platform/win/explorer-wrapper/`, C, export forwards generated
-from both explorer.exe import tables measured on the reference
-ISOs, ordinal stubs jumping to the same ordinal in the real system
-DLL) is copied beside it at launch. Folder windows, desktop
-folders, Start places and Win+E under Vista/7 ask the real
-Explorer first (`/separate,/root,<place>`; Computer/Network/
-Control Panel by CLSID); no shell replacement, no registry, no
-system file changed. If it dies in its first seconds the recreated
-folder window opens and the log names it -- never Windows 11's or
-2000's Explorer in silence.
+What Bevel Frutivia does, without copying explorer7 code (Bevel
+keeps its own bar/Start and asks only for a folder window): the
+extractor also pulls that set, plus the Aero theme and its mui,
+from the person's Vista Ultimate SP2 x64 / 7 Ultimate SP1 x64 ISO
+into `<era>/explorer-real/`, original byte for byte
+(`explorer-original.exe`, manifest with SHA-256), and writes the
+copy that runs with only the import-directory names renamed to
+wrp64.dll (Vista: BROWSEUI too; regular and delay-load imports).
+Our own wrp64.dll (`platform/win/explorer-wrapper/`, C, export
+forwards generated from both explorer.exe import tables measured
+on the reference ISOs, ordinal stubs jumping to the same ordinal
+in the real system DLL) is copied beside it at launch. Folder
+windows, desktop folders, Start places and Win+E under Vista/7
+ask the real Explorer first (`/separate,/root,<place>`;
+Computer/Network/Control Panel by CLSID); no shell replacement,
+no registry, no system file changed. If it dies in its first
+seconds the recreated folder window opens and the log names it --
+never Windows 11's or 2000's Explorer in silence.
 
-Named limit, honestly: the wrapper is forwarding-only. The
-compatibility hooks explorer7 carries (CoCreateInstance/shell
-class fixes, theme manager, tray/start fixes, version answers)
-are not in it yet, so whether the real Vista/7 Explorer stays up
-on the owner's Windows 11 -- shell32/explorerframe/browseui
-ordinals, SxS, shell namespace, DWM/Aero composition -- only his
-PC proves. Next step if it falls: port the needed hooks under
-GPL-3.0 with attribution, or write our own from the failure log.
+The forwarding-only wrapper fell back in both eras in the owner's
+2026-12-23 real test, with a log that could not say why, so the
+wrapper now carries the folder-window compatibility behaviour,
+written here after studying explorer7 read-only (behaviour
+ported, no code copied; GUIDs and byte patterns credited in the
+source under the same GPL-3.0 family), and the watcher diagnoses
+instead of guessing:
+
+- **Log**: wrp64.dll writes `wrp64.log` beside itself (attach,
+  host version/build, era, command line, every hook installed or
+  failed, every unresolved ordinal by name, every failed
+  CoCreateInstance with CLSID/IID). The bar's watcher polls the
+  first six seconds, and on an early exit logs the exit code in
+  hex with its NTSTATUS meaning (0 = delegated to the running
+  host shell and left clean, 0xC0000135 DLL not found, 0xC0000139
+  entry point not found, 0xC0000142 DLL init failed, 0xC0000005
+  crash), the tail of wrp64.log from that launch, and a named
+  probable cause, before the recreated window opens.
+- **DUI70**: the extractor now also renames DUI70.dll to
+  wrp64.dll when every name explorer.exe imports from it is one
+  the wrapper carries (`InitProcessPriv` reimplemented, because
+  Vista/7 call it with four arguments and the host DUI70 takes
+  five -- the old pack handed the host a garbage fifth argument;
+  `UnInitProcessPriv`/`InitThread`/`UnInitThread` forwarded).
+  When an edition imports more of DUI70 the rename is skipped and
+  the manifest's `@dui70-imports` line names what it imports,
+  rather than trading the garbage argument for 0xC0000139. A pack
+  extracted before this rename must be re-extracted from the ISO;
+  the launch log says so when the manifest lacks DUI70.
+- **shunimpl**: its DllMain is neutralised by byte pattern
+  (explorer7: what lets old Explorer work on builds past 9200),
+  retried until the module appears, logged either way.
+- **CoCreateInstance** is our export, not a forward:
+  RegTreeOptions old IID answered with the new IID behind a
+  forwarding wrapper (StartPanel settings kept apart as
+  StartPanel7), UserAssist 7 IID answered with the 10 IID, AuthUI
+  logon-sound 7 IID with the 10 IID, PersonalStartMenu
+  IShellItemFilter supplied locally (include-all; explorer7's
+  exclusion list is Start-menu-only and Bevel never asks this
+  Explorer for a Start menu). A SysTray creation is logged: it
+  means the old Explorer tried to become the shell.
+- **Changed-signature ordinals** are ours, not forwards:
+  EXPLORERFRAME 110/111 (WinListInit/Uninit), SHLWAPI 176
+  (IUnknown_QueryService refusing ICommDlgBrowser), 559
+  (SHGetSignature answered E_NOTIMPL), 571
+  (SHInvokeCommandWithFlagsAndSite with the extra host argument).
+  An ordinal the host no longer exports is logged by name and
+  answered E_NOTIMPL; the old stubs jumped to NULL.
+- **Version answers**: explorer.exe's own IAT entries for
+  GetVersion/GetVersionExA/W and RtlGetVersion report the era
+  (Vista 6.0.6002 SP2, 7 6.1.7601 SP1; era from `WRP64_ERA`, set
+  by the bar, or the pack path). Other modules still see the host
+  version, and explorer7 does not spoof at all, so
+  `WRP64_VERSION_SPOOF=0` disables it -- the first knob to flip
+  if the folder window misbehaves in a new way.
+- **Theme**: `theme/aero.msstyles` beside the DLL is loaded
+  through uxtheme's inactive-theme loader (ordinals 7/92/16,
+  after the animation-map pattern patch that lets Vista/7
+  msstyles load on modern uxtheme) and the OpenThemeData/Ex/
+  ForDpi IAT entries of the modules a folder window draws
+  through (explorer, explorerframe, browseui, shell32, dui70,
+  shlwapi, comctl32) point at it, falling back to the host theme
+  per missing class. No HKCU theme value is touched. explorer7
+  inline-hooks uxtheme process-wide with MinHook; a module
+  outside our list keeps the host theme, and the DWM frame is
+  the host's either way -- named limits.
+- **SeparateProcess** is deliberately not flipped in HKCU, even
+  temporarily: `/separate` is its per-invocation equivalent, and
+  flipping the host Explorer's value around a spawn would race
+  the person's own folder windows. A clean exit code 0 in the
+  log is the evidence that delegation, not a crash, is what
+  happened, and that is the case this decision would revisit.
+
+Build the wrapper from `platform/win/explorer-wrapper/` with
+mingw-w64: `x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -shared -o
+wrp64.dll wrp64.c wrp64_ordinals.c wrp64.def -luser32 -lgdi32`
+(exports checked with `x86_64-w64-mingw32-objdump -p wrp64.dll`:
+78 explicit ordinals, 87 named exports, 85 forwarders,
+CoCreateInstance and InitProcessPriv our own code). No Microsoft
+binary or asset enters the repo or the package; extraction stays
+local from the person's ISO.
+
+Named limits, honestly: none of this is proven until the owner's
+PC runs it -- whether the patterns still match his Windows 11
+build (upstream ended official Windows 11 support 2026-02-21),
+whether Vista's BROWSEUI ordinals 118/135 still mean what Vista
+expects, whether the folder window stays up past six seconds
+instead of delegating, and how the Aero theme sits inside a host
+DWM frame. The next failure, if there is one, now arrives with
+an exit code, a wrapper log tail and a named cause instead of a
+silent fallback.
 
 ## Era sounds replacing the host sounds (2026-12-22, Athrio)
 

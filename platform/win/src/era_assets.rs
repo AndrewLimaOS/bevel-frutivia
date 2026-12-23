@@ -167,6 +167,21 @@ thread_local! {
 
 /// Plays a sound asset if the pack has one, verified: the era's real sound from the
 /// person's media, byte for byte, or silence (no default beep, ever).
+/// The volume ding of the era (Athrio, 2026-12-23): XP/Vista/7 play
+/// their extracted default sound when the volume is let go, at the
+/// level just set (the host volume itself). Without a pack it stays
+/// silent, named in the log once by the caller path.
+pub fn play_volume_ding(style: bevel_core::theme::BarStyle) {
+    use bevel_core::theme::BarStyle;
+    let era = match style {
+        BarStyle::Xp => PackEra::Xp,
+        BarStyle::Vista => PackEra::Vista,
+        BarStyle::Seven => PackEra::Seven,
+        _ => return,
+    };
+    play(era, "sounds/default");
+}
+
 pub fn play(era: PackEra, name: &str) {
     if !pack::valid_name(name) {
         return;

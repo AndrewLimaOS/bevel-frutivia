@@ -86,6 +86,7 @@ mod remove_window;
 mod setup_close;
 mod account_picture;
 mod seven_network;
+mod era_flyout;
 mod seven_volume;
 mod wifi;
 mod seven_store;

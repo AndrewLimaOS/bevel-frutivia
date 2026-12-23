@@ -105,7 +105,7 @@ pub fn open(owner: HWND) -> bool {
     let Some(volume) = audio::Volume::open() else {
         return true;
     };
-    let aero = with_app(|app| app.aero_glass()).unwrap_or(false);
+    let aero = crate::bar::tray_aero_now();
     let (layout, rect, aero) = laid_out(dpi, factor, centre, bar_top, screen, aero);
     let at = if aero.is_some() { crate::layered::shadowed(rect, factor) } else { rect };
     let class = wide(SEVEN_VOLUME_CLASS);
@@ -270,6 +270,7 @@ fn step(hwnd: HWND, by: f32) {
     if let Some(level) = with_open(|o| o.shown.level) {
         // From the step the slider stands on (the volume may lie between two).
         set_level(hwnd, ((level * 100.0).round() + by * 100.0) / 100.0);
+        crate::bar::ding_volume();
     }
 }
 
@@ -356,7 +357,10 @@ fn mouse_up(hwnd: HWND, x: i32, y: i32) {
             close(false);
             volume_popup::open_mixer();
         }
-        _ => repaint(hwnd),
+        _ => {
+            repaint(hwnd);
+            crate::bar::ding_volume();
+        }
     }
 }
 

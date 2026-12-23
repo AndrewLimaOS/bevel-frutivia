@@ -2460,9 +2460,15 @@ def wim_extract(iso_path, wanted):
 # into <era>/explorer-real/ -- never committed, never shipped -- the
 # original stays byte for byte (explorer-original.exe), and the copy that
 # runs (explorer.exe) differs only in those import names, renamed to
-# wrp64.dll (Vista: BROWSEUI too, its explorerframe). Bevel's own wrp64.dll
-# (platform/win/explorer-wrapper/, forwarding-only for now) is copied
-# beside it by the host at launch. No system file is touched.
+# wrp64.dll (Vista: BROWSEUI too, its explorerframe; DUI70 too when its
+# imported names are exactly the four the wrapper carries, because
+# Vista/7's InitProcessPriv call has four arguments and the host
+# DUI70's has five -- 2026-12-23, after the forwarding-only wrapper
+# fell back in both eras). Bevel's own wrp64.dll
+# (platform/win/explorer-wrapper/, compatibility hooks and a log) is
+# copied beside it by the host at launch. No system file is touched.
+# A pack extracted before the DUI70 rename must be re-extracted; the
+# manifest's @renamed-imports line says which names were renamed.
 EXPLORER_REAL = {
     "Windows/explorer.exe": "explorer-original.exe",
     "Windows/en-US/explorer.exe.mui": "en-US/explorer.exe.mui",
@@ -2473,20 +2479,33 @@ EXPLORER_REAL = {
 }
 EXPLORER_IMPORT_RENAMES = (b"SHLWAPI.dll", b"ole32.dll",
                            b"EXPLORERFRAME.dll", b"BROWSEUI.dll")
+# DUI70 is renamed only when every name explorer.exe imports from it is
+# one wrp64.dll exports (InitProcessPriv reimplemented with the host's
+# five-argument call, the other three forwarded). Renaming it blind
+# would trade a garbage fifth argument for 0xC0000139 (entry point not
+# found) on an edition that imports more of DUI70; then the manifest
+# names what it imports and the host DUI70 stays in charge.
+DUI70_WRAPPER_EXPORTS = {b"InitProcessPriv", b"UnInitProcessPriv",
+                         b"InitThread", b"UnInitThread"}
 
 def patch_explorer_imports(data):
     """The local copy explorer.exe runs as: the wrapper imports renamed
-    to wrp64.dll in the import directory itself (the name strings occur
-    elsewhere in the file too; only the descriptors' own names change,
-    shorter name NUL-padded). Returns (patched, renamed)."""
+    to wrp64.dll in the import directories themselves -- regular and
+    delay-load (the name strings occur elsewhere in the file too; only
+    the descriptors' own names change, shorter name NUL-padded).
+    Returns (patched, renamed, notes); notes are manifest lines naming
+    the DUI70 decision, so a pack that still needs re-extraction or an
+    edition importing more of DUI70 is visible without a hex editor."""
     patched = bytearray(data)
     pe = struct.unpack_from("<I", data, 0x3C)[0]
     sections = struct.unpack_from("<H", data, pe + 6)[0]
     opt_size = struct.unpack_from("<H", data, pe + 20)[0]
     opt = pe + 24
     magic = struct.unpack_from("<H", data, opt)[0]
-    dirs = opt + (112 if magic == 0x20B else 96)
-    import_rva = struct.unpack_from("<I", data, dirs + 8)[0]
+    pe32plus = magic == 0x20B
+    dirs = opt + (112 if pe32plus else 96)
+    image_base = struct.unpack_from("<Q" if pe32plus else "<I", data,
+                                    opt + (24 if pe32plus else 28))[0]
     spans = []
     for i in range(sections):
         at = opt + opt_size + i * 40
@@ -2497,20 +2516,70 @@ def patch_explorer_imports(data):
             if vaddr <= rva < vaddr + size:
                 return rptr + (rva - vaddr)
         return rva
-    renamed = []
-    desc = offset(import_rva)
-    while True:
-        name_rva = struct.unpack_from("<I", data, desc + 12)[0]
-        if not name_rva:
-            break
-        at = offset(name_rva)
-        end = data.index(b"\0", at)
-        name = data[at:end]
-        if name in EXPLORER_IMPORT_RENAMES:
-            patched[at:end + 1] = b"wrp64.dll\0" + b"\0" * (len(name) - 9)
-            renamed.append(name.decode())
-        desc += 20
-    return bytes(patched), renamed
+    def imported_names(thunk_rva):
+        """(names, ordinals) one descriptor imports, for the DUI70 gate."""
+        names, ordinals = [], []
+        if not thunk_rva:
+            return names, ordinals
+        at = offset(thunk_rva)
+        width = 8 if pe32plus else 4
+        flag = 1 << (63 if pe32plus else 31)
+        while True:
+            value = struct.unpack_from("<Q" if pe32plus else "<I",
+                                       data, at)[0]
+            if not value:
+                break
+            if value & flag:
+                ordinals.append(value & 0xFFFF)
+            else:
+                name_at = offset(value & 0x7FFFFFFF) + 2  # past the hint
+                names.append(data[name_at:data.index(b"\0", name_at)])
+            at += width
+        return names, ordinals
+    renamed, notes = [], []
+    # (directory index, descriptor size, name field, thunk field)
+    for index, size, name_field, thunk_field, delay in (
+            (1, 20, 12, 0, False),      # IMAGE_DIRECTORY_ENTRY_IMPORT
+            (13, 32, 4, 16, True)):     # ..._DELAY_IMPORT
+        dir_rva = struct.unpack_from("<I", data, dirs + index * 8)[0]
+        if not dir_rva:
+            continue
+        desc = offset(dir_rva)
+        while True:
+            fields = struct.unpack_from("<" + "I" * (size // 4), data, desc)
+            if not any(fields):
+                break
+            name_rva = fields[name_field // 4]
+            thunk_rva = fields[thunk_field // 4]
+            if delay and not fields[0] & 1:
+                # Old-style delay descriptors carry virtual addresses.
+                name_rva -= image_base
+                thunk_rva = thunk_rva - image_base if thunk_rva else 0
+            elif not delay and not thunk_rva:
+                thunk_rva = fields[4]  # FirstThunk when no ILT stands
+            at = offset(name_rva)
+            end = data.index(b"\0", at)
+            name = data[at:end]
+            rename = name in EXPLORER_IMPORT_RENAMES
+            if name.lower() == b"dui70.dll":
+                names, ordinals = imported_names(thunk_rva)
+                shown = ", ".join(
+                    [n.decode(errors="replace") for n in names] +
+                    [f"@{o}" for o in ordinals]) or "(none)"
+                rename = (not ordinals
+                          and set(names) <= DUI70_WRAPPER_EXPORTS)
+                notes.append(
+                    f"@dui70-imports{' (delay)' if delay else ''} = {shown}"
+                    + ("" if rename else
+                       " -- DUI70 not renamed, the wrapper does not "
+                       "carry all of these"))
+            if rename and len(name) >= len(b"wrp64.dll"):
+                patched[at:end + 1] = (b"wrp64.dll\0"
+                                       + b"\0" * (len(name) - 9))
+                renamed.append(name.decode() + (" (delay)" if delay
+                                                else ""))
+            desc += size
+    return bytes(patched), renamed, notes
 
 
 # The best official edition of each era (Athrio, 2026-12-21): the extractor
@@ -2719,15 +2788,18 @@ def main():
             print(f"  explorer-real/{rel}: {len(explorer_real[rel])} bytes, sha256 {digest}")
         original = explorer_real.get("explorer-original.exe")
         if original:
-            patched, renamed = patch_explorer_imports(original)
+            patched, renamed, notes = patch_explorer_imports(original)
             with open(os.path.join(real_dir, "explorer.exe"), "wb") as f:
                 f.write(patched)
             digest = hashlib.sha256(patched).hexdigest()
             real_lines += [f"explorer.exe = {len(patched)}",
                            f"explorer.exe.sha256 = {digest}",
                            f"@renamed-imports = {', '.join(renamed)}"]
+            real_lines += notes
             print(f"  explorer-real/explorer.exe: local copy, imports "
                   f"{', '.join(renamed)} renamed to wrp64.dll, sha256 {digest}")
+            for note in notes:
+                print(f"  explorer-real/{note}")
         missing = [rel for rel in EXPLORER_REAL.values() if rel not in explorer_real]
         if missing:
             print(f"  explorer-real incomplete, missing: {', '.join(missing)}")

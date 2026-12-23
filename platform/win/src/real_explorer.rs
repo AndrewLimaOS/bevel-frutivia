@@ -7,24 +7,35 @@
 //! sources/install.wim into `<data>/assets/<era>/explorer-real/`,
 //! keeps the original byte for byte (`explorer-original.exe`) and
 //! writes the copy that runs (`explorer.exe`) with its
-//! SHLWAPI/OLE32/EXPLORERFRAME (Vista: BROWSEUI) imports renamed to
+//! SHLWAPI/OLE32/EXPLORERFRAME (Vista: BROWSEUI) and, when its
+//! imported names fit the wrapper, DUI70 imports renamed to
 //! wrp64.dll -- the explorer7 arrangement (world-windows-federation/
 //! explorer7, GPL-3.0, studied read-only). Our wrp64.dll
-//! (`platform/win/explorer-wrapper/`, forwarding-only for now) is
-//! copied beside it here, from beside the bar's own executable.
-//! Nothing in the system is changed: no shell replacement, no
-//! registry, no system file touched; the real Explorer is asked only
-//! for a folder window (`/separate,/root,<place>`), Bevel keeps its
-//! own bar and Start menu.
+//! (`platform/win/explorer-wrapper/`) is copied beside it here, from
+//! beside the bar's own executable. It carries the compatibility
+//! hooks a folder window needs (shunimpl pattern, CoCreateInstance
+//! shell-class IID fixes, changed-signature ordinals, DUI70
+//! InitProcessPriv, era version answers, the local aero.msstyles
+//! through uxtheme's inactive-theme loader) and logs every hook to
+//! `wrp64.log` beside itself. Nothing in the system is changed: no
+//! shell replacement, no registry, no system file touched; the real
+//! Explorer is asked only for a folder window
+//! (`/separate,/root,<place>`), Bevel keeps its own bar and Start
+//! menu. The HKCU `SeparateProcess` value is deliberately not
+//! flipped, even temporarily: `/separate` is its per-invocation
+//! equivalent, and flipping the host Explorer's value around a spawn
+//! would race the person's own folder windows for no gain.
 //!
-//! Honest limit: whether that Explorer stays up on modern Windows
-//! (shell32/explorerframe ordinals, SxS, shell namespace, DWM/Aero)
-//! is exactly what explorer7's compatibility hooks exist for, and
-//! ours does not carry them yet. If the process dies in its first
-//! seconds, the recreated folder window opens instead and the log
-//! says why -- never Windows 11's or 2000's Explorer in silence.
+//! The 2026-12-23 real test fell back in both eras with the old
+//! forwarding-only wrapper and a log that could not say why. The
+//! watcher now names the exit code in hex, decodes the common
+//! NTSTATUS loader failures, reads the tail of wrp64.log written by
+//! this launch, and logs a named probable cause before the recreated
+//! folder window opens -- never Windows 11's or 2000's Explorer in
+//! silence. What only the owner's Windows can prove is named in
+//! docs/windows-parity.md.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use bevel_core::era_assets::PackEra;
@@ -73,6 +84,195 @@ pub fn argument_for(id: &str) -> String {
     }
 }
 
+/// The exit code as the log names it: hex first (NTSTATUS and
+/// HRESULT codes are read in hex), the decimal beside it.
+pub fn exit_code_text(code: Option<i32>) -> String {
+    match code {
+        Some(code) => format!("exit code 0x{:08X} ({code})", code as u32),
+        None => "no exit code (killed by a signal or still unknown)".to_string(),
+    }
+}
+
+/// What a process exit code means, for the failures an old Explorer
+/// on a new Windows actually dies of. `None` when the code is an
+/// ordinary one the wrapper log has to explain.
+pub fn decode_exit_code(code: Option<i32>) -> Option<&'static str> {
+    match code.map(|c| c as u32) {
+        Some(0) => Some(
+            "clean exit: it delegated the folder window to the already \
+             running shell (the host Explorer) or handed it to another \
+             process and left, instead of staying as the window",
+        ),
+        Some(0xC000_0135) => Some(
+            "STATUS_DLL_NOT_FOUND: a DLL it imports was not found \
+             (wrp64.dll missing beside it, or a renamed import the \
+             pack does not carry)",
+        ),
+        Some(0xC000_0139) => Some(
+            "STATUS_ENTRYPOINT_NOT_FOUND: an imported name or ordinal \
+             does not exist in the DLL that was loaded (a renamed \
+             import whose exports wrp64.dll does not carry, or a host \
+             DLL that dropped the ordinal)",
+        ),
+        Some(0xC000_0142) => Some(
+            "STATUS_DLL_INIT_FAILED: a DLL's DllMain failed during load \
+             (shunimpl.dll is the known one on builds past 9200; the \
+             wrapper log says whether its pattern patch landed)",
+        ),
+        Some(0xC000_0005) => Some(
+            "STATUS_ACCESS_VIOLATION: it crashed (a changed-signature \
+             ordinal or shell class called the old way is the usual \
+             suspect; the wrapper log's last lines name where it got)",
+        ),
+        Some(0xC000_007B) => Some(
+            "STATUS_INVALID_IMAGE_FORMAT: a DLL of the wrong bitness or \
+             a damaged copy was loaded",
+        ),
+        Some(0xC000_0022) => Some(
+            "STATUS_ACCESS_DENIED: something it needed was refused \
+             (antivirus or a locked pack folder are the usual suspects)",
+        ),
+        _ => None,
+    }
+}
+
+/// The named probable cause of an early exit, from the exit code and
+/// what this launch wrote into wrp64.log. Order matters: the most
+/// specific evidence wins.
+pub fn probable_cause(code: Option<i32>, wrapper_log_tail: &str) -> String {
+    let tail = wrapper_log_tail;
+    if !tail.contains("attach: wrp64.dll loaded") {
+        return "wrp64.dll never loaded: the patched explorer.exe did not \
+                reach its wrapper (import rename missing -- re-extract \
+                the era ISO --, wrp64.dll blocked, or the loader died \
+                before DllMain; the exit code above separates those)"
+            .to_string();
+    }
+    if tail.contains("hook shunimpl: FAILED") {
+        return "shunimpl.dll could not be neutralised (its DllMain \
+                pattern was not found on this host build); that is the \
+                known blocker for old Explorer on builds past 9200"
+            .to_string();
+    }
+    if tail.contains("SysTray created") {
+        return "it tried to become the shell (SysTray was created) \
+                instead of opening only a folder window, and the host \
+                shell already owns that role"
+            .to_string();
+    }
+    if code == Some(0) {
+        return "clean exit with the wrapper loaded: it delegated the \
+                folder window to the running host shell and left \
+                (check whether a host Explorer window opened); \
+                /separate alone did not keep it as its own process"
+            .to_string();
+    }
+    if tail.contains("ordinal CALLED but unresolved") {
+        return "an ordinal the host DLL no longer exports was called \
+                (named in the wrapper log above); it was answered \
+                E_NOTIMPL, and Explorer gave up on it"
+            .to_string();
+    }
+    if !tail.contains("CoCreateInstance: first call") {
+        return "it died after the wrapper attached but before its first \
+                CoCreateInstance: early initialisation (DirectUI/DUI70, \
+                theme load, or a shell32/explorerframe ordinal) is \
+                where it stopped; the wrapper log's last hook line is \
+                the frontier"
+            .to_string();
+    }
+    if tail.contains("CoCreateInstance FAILED") {
+        return "a shell class it needs could not be created on this \
+                host (the failed CLSID/IID pairs are named in the \
+                wrapper log above); that class needs its own \
+                compatibility fix in wrp64.dll"
+            .to_string();
+    }
+    match decode_exit_code(code) {
+        Some(meaning) => meaning.to_string(),
+        None => "no named cause matched; the wrapper log tail above and \
+                 the exit code are the evidence to send back"
+            .to_string(),
+    }
+}
+
+/// The part of wrp64.log this launch wrote (from `offset`), bounded
+/// to its last lines so the bar's log stays readable.
+fn wrapper_log_tail(path: &Path, offset: u64) -> String {
+    let Ok(bytes) = std::fs::read(path) else {
+        return String::new();
+    };
+    let start = (offset as usize).min(bytes.len());
+    let text = String::from_utf8_lossy(&bytes[start..]);
+    let lines: Vec<&str> = text.lines().collect();
+    let keep = lines.len().saturating_sub(40);
+    lines[keep..].join("\n")
+}
+
+fn log_wrapper_tail(era: PackEra, tail: &str) {
+    if tail.is_empty() {
+        log(&format!(
+            "real Explorer {}: wrp64.log has nothing from this launch",
+            era.dir()
+        ));
+        return;
+    }
+    for line in tail.lines() {
+        log(&format!("real Explorer {}: wrp64.log | {line}", era.dir()));
+    }
+}
+
+/// Preflight notes worth naming before the spawn: pieces the wrapper
+/// wants beside explorer.exe, and whether this pack was extracted
+/// before the DUI70 rename (then the host DUI70 still gets the old
+/// four-argument InitProcessPriv call).
+fn preflight_notes(dir: &Path) -> Vec<String> {
+    let mut notes = Vec::new();
+    if !dir.join("theme").join("aero.msstyles").is_file() {
+        notes.push(
+            "theme/aero.msstyles is not in the pack; the folder window \
+             will wear the host theme (re-extract the era ISO)"
+                .to_string(),
+        );
+    }
+    if !dir.join("en-US").join("explorer.exe.mui").is_file() {
+        notes.push(
+            "en-US/explorer.exe.mui is not in the pack; strings may be \
+             missing (re-extract the era ISO)"
+                .to_string(),
+        );
+    }
+    if let Ok(manifest) = std::fs::read_to_string(dir.join("explorer-manifest.txt")) {
+        let renamed = manifest
+            .lines()
+            .find(|line| line.starts_with("@renamed-imports"))
+            .unwrap_or("");
+        if !renamed.to_ascii_lowercase().contains("dui70") {
+            let dui70 = manifest
+                .lines()
+                .find(|line| line.starts_with("@dui70-imports"))
+                .unwrap_or("");
+            if dui70.contains("not renamed") {
+                notes.push(format!(
+                    "DUI70 was not renamed for this edition ({dui70}); \
+                     the host DUI70 gets the old four-argument \
+                     InitProcessPriv call"
+                ));
+            } else {
+                notes.push(
+                    "this pack was extracted before the DUI70 rename \
+                     (its manifest does not list DUI70); re-extract the \
+                     era ISO so InitProcessPriv reaches the wrapper \
+                     instead of the host DUI70 with a garbage fifth \
+                     argument"
+                        .to_string(),
+                );
+            }
+        }
+    }
+    notes
+}
+
 /// Opens `id` in the real Explorer of the look's era. True when the
 /// process was started (a watcher thread opens the recreated folder
 /// window instead if it dies at once); false when no real Explorer
@@ -109,34 +309,88 @@ pub fn open(style: BarStyle, id: &str) -> bool {
         ));
         return false;
     }
+    for note in preflight_notes(&dir) {
+        log(&format!("real Explorer {}: {note}", era.dir()));
+    }
+    // Where this launch's wrp64.log lines will start, so the watcher
+    // reads only its own tail (the log itself is never truncated
+    // here; the wrapper rotates it past 1 MiB).
+    let wrapper_log = dir.join("wrp64.log");
+    let log_offset = std::fs::metadata(&wrapper_log).map(|m| m.len()).unwrap_or(0);
     let exe = dir.join("explorer.exe");
     match std::process::Command::new(&exe)
         .arg(argument_for(id))
         .current_dir(&dir)
+        .env("WRP64_ERA", era.dir())
         .spawn()
     {
         Ok(mut child) => {
             log(&format!(
-                "real Explorer {}: started from the extracted ISO copy",
-                era.dir()
+                "real Explorer {}: started from the extracted ISO copy \
+                 (pid {})",
+                era.dir(),
+                child.id()
             ));
             let fallback_id = id.to_string();
             std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(2500));
-                match child.try_wait() {
-                    Ok(Some(status)) => {
-                        log(&format!(
-                            "real Explorer {}: exited at once ({status}); the recreated \
-                             folder window opens instead -- shell namespace/SxS/DWM \
-                             compatibility is the named limit",
-                            era.dir()
-                        ));
-                        crate::desktop::open_in_recreated_folder_window(&fallback_id);
+                // Poll through the first seconds: a loader failure is
+                // instant, delegation is quick, a folder window that
+                // is still up after the window is the real thing.
+                let mut waited = Duration::ZERO;
+                let step = Duration::from_millis(250);
+                let limit = Duration::from_millis(6000);
+                loop {
+                    match child.try_wait() {
+                        Ok(Some(status)) => {
+                            let code = status.code();
+                            let tail = wrapper_log_tail(&wrapper_log, log_offset);
+                            log(&format!(
+                                "real Explorer {}: exited at once after \
+                                 {} ms, {}",
+                                era.dir(),
+                                waited.as_millis(),
+                                exit_code_text(code)
+                            ));
+                            if let Some(meaning) = decode_exit_code(code) {
+                                log(&format!(
+                                    "real Explorer {}: {meaning}",
+                                    era.dir()
+                                ));
+                            }
+                            log_wrapper_tail(era, &tail);
+                            log(&format!(
+                                "real Explorer {}: probable cause: {}; the \
+                                 recreated folder window opens instead",
+                                era.dir(),
+                                probable_cause(code, &tail)
+                            ));
+                            crate::desktop::open_in_recreated_folder_window(&fallback_id);
+                            return;
+                        }
+                        Ok(None) => {
+                            if waited >= limit {
+                                let tail =
+                                    wrapper_log_tail(&wrapper_log, log_offset);
+                                log(&format!(
+                                    "real Explorer {}: still running after \
+                                     {} ms; the folder window is its own",
+                                    era.dir(),
+                                    waited.as_millis()
+                                ));
+                                log_wrapper_tail(era, &tail);
+                                return;
+                            }
+                            std::thread::sleep(step);
+                            waited += step;
+                        }
+                        Err(e) => {
+                            log(&format!(
+                                "real Explorer {}: wait failed ({e})",
+                                era.dir()
+                            ));
+                            return;
+                        }
                     }
-                    Ok(None) => {
-                        log(&format!("real Explorer {}: still running", era.dir()));
-                    }
-                    Err(e) => log(&format!("real Explorer {}: wait failed ({e})", era.dir())),
                 }
             });
             true
@@ -168,5 +422,49 @@ mod tests {
         assert!(argument_for("::my-computer").contains("20D04FE0"));
         assert!(argument_for("::network").contains("208D2C60"));
         assert_eq!(argument_for("C:\\Users"), "/separate,/root,C:\\Users");
+    }
+
+    #[test]
+    fn exit_codes_are_named_in_hex_and_decoded() {
+        assert_eq!(
+            exit_code_text(Some(0xC000_0135u32 as i32)),
+            "exit code 0xC0000135 (-1073741515)"
+        );
+        assert!(decode_exit_code(Some(0)).unwrap().contains("delegated"));
+        assert!(decode_exit_code(Some(0xC000_0135u32 as i32))
+            .unwrap()
+            .contains("STATUS_DLL_NOT_FOUND"));
+        assert!(decode_exit_code(Some(0xC000_0139u32 as i32))
+            .unwrap()
+            .contains("STATUS_ENTRYPOINT_NOT_FOUND"));
+        assert!(decode_exit_code(Some(0xC000_0142u32 as i32))
+            .unwrap()
+            .contains("STATUS_DLL_INIT_FAILED"));
+        assert_eq!(decode_exit_code(Some(1)), None);
+        assert_eq!(decode_exit_code(None), None);
+    }
+
+    #[test]
+    fn probable_cause_reads_the_wrapper_log() {
+        // No attach line: the wrapper never loaded.
+        assert!(probable_cause(Some(0xC000_0135u32 as i32), "")
+            .contains("never loaded"));
+        // Attach, then a clean exit: delegation to the host shell.
+        let attached = "attach: wrp64.dll loaded into explorer.exe\n";
+        assert!(probable_cause(Some(0), attached).contains("delegated"));
+        // Attach but no COM yet: early initialisation.
+        assert!(probable_cause(Some(0xC000_0005u32 as i32), attached)
+            .contains("before its first CoCreateInstance"));
+        // Unresolved ordinal beats the generic readings.
+        let unresolved = format!(
+            "{attached}ordinal CALLED but unresolved: @999 answered E_NOTIMPL\n"
+        );
+        assert!(probable_cause(Some(1), &unresolved).contains("ordinal"));
+        // A failed shell class after COM started.
+        let failed = format!(
+            "{attached}CoCreateInstance: first call reached the wrapper\n\
+             CoCreateInstance FAILED hr=0x80040154 clsid={{x}} iid={{y}}\n"
+        );
+        assert!(probable_cause(Some(1), &failed).contains("shell class"));
     }
 }

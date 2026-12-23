@@ -40,6 +40,7 @@ pub mod dialog;
 pub mod display;
 pub mod era_assets;
 pub mod era_icons;
+pub mod era_tray;
 pub mod disk_box;
 pub mod drag;
 pub mod droplist;

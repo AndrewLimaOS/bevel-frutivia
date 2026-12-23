@@ -1,91 +1,188 @@
 /* Ordinal exports of wrp64.dll: generated from the Vista/7 explorer.exe
  * import tables (2026-12-22). Each stub jumps to the same ordinal in
  * the real system DLL, resolved once in DllMain; signatures are the
- * originals', untouched. */
+ * originals', untouched. The ordinals whose signature or semantics
+ * changed after Windows 7 (110/111, 176, 559, 571) are implemented in
+ * wrp64.c instead and are not forwarded here. An ordinal the host no
+ * longer exports is logged by name and answered E_NOTIMPL, never a
+ * jump to NULL. */
 #include <windows.h>
 
 static FARPROC targets[1024];
 
+void wrp64_log_unresolved(const char *dll, int ordinal);
+void wrp64_log_unresolved_called(int ordinal);
+
+/* Fallbacks for ordinals the host DLL no longer exports: named in
+ * the log at resolve time and again if actually called, answered
+ * E_NOTIMPL -- the old code left the target NULL and the first call
+ * jumped to address zero. One stub per ordinal so the call log can
+ * name it; an unresolved ordinal nobody calls is only noise in the
+ * resolve log, not the cause of a fall. */
+static DWORD WINAPI unresolved_2(void) { wrp64_log_unresolved_called(2); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_8(void) { wrp64_log_unresolved_called(8); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_9(void) { wrp64_log_unresolved_called(9); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_10(void) { wrp64_log_unresolved_called(10); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_12(void) { wrp64_log_unresolved_called(12); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_16(void) { wrp64_log_unresolved_called(16); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_24(void) { wrp64_log_unresolved_called(24); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_118(void) { wrp64_log_unresolved_called(118); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_135(void) { wrp64_log_unresolved_called(135); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_154(void) { wrp64_log_unresolved_called(154); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_156(void) { wrp64_log_unresolved_called(156); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_157(void) { wrp64_log_unresolved_called(157); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_158(void) { wrp64_log_unresolved_called(158); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_163(void) { wrp64_log_unresolved_called(163); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_164(void) { wrp64_log_unresolved_called(164); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_165(void) { wrp64_log_unresolved_called(165); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_168(void) { wrp64_log_unresolved_called(168); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_171(void) { wrp64_log_unresolved_called(171); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_172(void) { wrp64_log_unresolved_called(172); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_174(void) { wrp64_log_unresolved_called(174); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_175(void) { wrp64_log_unresolved_called(175); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_177(void) { wrp64_log_unresolved_called(177); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_178(void) { wrp64_log_unresolved_called(178); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_184(void) { wrp64_log_unresolved_called(184); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_192(void) { wrp64_log_unresolved_called(192); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_193(void) { wrp64_log_unresolved_called(193); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_194(void) { wrp64_log_unresolved_called(194); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_197(void) { wrp64_log_unresolved_called(197); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_199(void) { wrp64_log_unresolved_called(199); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_204(void) { wrp64_log_unresolved_called(204); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_212(void) { wrp64_log_unresolved_called(212); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_213(void) { wrp64_log_unresolved_called(213); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_215(void) { wrp64_log_unresolved_called(215); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_217(void) { wrp64_log_unresolved_called(217); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_219(void) { wrp64_log_unresolved_called(219); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_225(void) { wrp64_log_unresolved_called(225); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_236(void) { wrp64_log_unresolved_called(236); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_237(void) { wrp64_log_unresolved_called(237); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_240(void) { wrp64_log_unresolved_called(240); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_256(void) { wrp64_log_unresolved_called(256); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_270(void) { wrp64_log_unresolved_called(270); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_278(void) { wrp64_log_unresolved_called(278); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_279(void) { wrp64_log_unresolved_called(279); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_292(void) { wrp64_log_unresolved_called(292); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_348(void) { wrp64_log_unresolved_called(348); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_388(void) { wrp64_log_unresolved_called(388); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_413(void) { wrp64_log_unresolved_called(413); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_433(void) { wrp64_log_unresolved_called(433); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_437(void) { wrp64_log_unresolved_called(437); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_439(void) { wrp64_log_unresolved_called(439); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_460(void) { wrp64_log_unresolved_called(460); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_467(void) { wrp64_log_unresolved_called(467); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_476(void) { wrp64_log_unresolved_called(476); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_478(void) { wrp64_log_unresolved_called(478); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_479(void) { wrp64_log_unresolved_called(479); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_484(void) { wrp64_log_unresolved_called(484); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_487(void) { wrp64_log_unresolved_called(487); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_502(void) { wrp64_log_unresolved_called(502); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_503(void) { wrp64_log_unresolved_called(503); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_509(void) { wrp64_log_unresolved_called(509); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_510(void) { wrp64_log_unresolved_called(510); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_512(void) { wrp64_log_unresolved_called(512); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_513(void) { wrp64_log_unresolved_called(513); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_548(void) { wrp64_log_unresolved_called(548); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_560(void) { wrp64_log_unresolved_called(560); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_618(void) { wrp64_log_unresolved_called(618); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_628(void) { wrp64_log_unresolved_called(628); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_629(void) { wrp64_log_unresolved_called(629); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_630(void) { wrp64_log_unresolved_called(630); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_631(void) { wrp64_log_unresolved_called(631); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_632(void) { wrp64_log_unresolved_called(632); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_635(void) { wrp64_log_unresolved_called(635); return (DWORD)0x80004001; }
+static DWORD WINAPI unresolved_639(void) { wrp64_log_unresolved_called(639); return (DWORD)0x80004001; }
+
+static FARPROC resolve(const char *dll, int ordinal, FARPROC fallback)
+{
+    HMODULE module = GetModuleHandleA(dll);
+    FARPROC target;
+    if (!module)
+        module = LoadLibraryA(dll);
+    target = module ? GetProcAddress(module, MAKEINTRESOURCEA(ordinal))
+                    : NULL;
+    if (!target) {
+        wrp64_log_unresolved(dll, ordinal);
+        return fallback;
+    }
+    return target;
+}
+
 void wrp64_resolve_ordinals(void)
 {
-    targets[2] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(2));
-    targets[8] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(8));
-    targets[9] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(9));
-    targets[10] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(10));
-    targets[12] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(12));
-    targets[16] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(16));
-    targets[24] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(24));
-    targets[110] = GetProcAddress(LoadLibraryA("EXPLORERFRAME.dll"), MAKEINTRESOURCEA(110));
-    targets[111] = GetProcAddress(LoadLibraryA("EXPLORERFRAME.dll"), MAKEINTRESOURCEA(111));
-    targets[118] = GetProcAddress(LoadLibraryA("BROWSEUI.dll"), MAKEINTRESOURCEA(118));
-    targets[135] = GetProcAddress(LoadLibraryA("BROWSEUI.dll"), MAKEINTRESOURCEA(135));
-    targets[154] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(154));
-    targets[156] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(156));
-    targets[157] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(157));
-    targets[158] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(158));
-    targets[163] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(163));
-    targets[164] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(164));
-    targets[165] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(165));
-    targets[168] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(168));
-    targets[171] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(171));
-    targets[172] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(172));
-    targets[174] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(174));
-    targets[175] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(175));
-    targets[176] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(176));
-    targets[177] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(177));
-    targets[178] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(178));
-    targets[184] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(184));
-    targets[192] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(192));
-    targets[193] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(193));
-    targets[194] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(194));
-    targets[197] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(197));
-    targets[199] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(199));
-    targets[204] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(204));
-    targets[212] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(212));
-    targets[213] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(213));
-    targets[215] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(215));
-    targets[217] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(217));
-    targets[219] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(219));
-    targets[225] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(225));
-    targets[236] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(236));
-    targets[237] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(237));
-    targets[240] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(240));
-    targets[256] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(256));
-    targets[270] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(270));
-    targets[278] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(278));
-    targets[279] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(279));
-    targets[292] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(292));
-    targets[348] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(348));
-    targets[388] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(388));
-    targets[413] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(413));
-    targets[433] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(433));
-    targets[437] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(437));
-    targets[439] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(439));
-    targets[460] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(460));
-    targets[467] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(467));
-    targets[476] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(476));
-    targets[478] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(478));
-    targets[479] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(479));
-    targets[484] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(484));
-    targets[487] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(487));
-    targets[502] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(502));
-    targets[503] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(503));
-    targets[509] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(509));
-    targets[510] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(510));
-    targets[512] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(512));
-    targets[513] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(513));
-    targets[548] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(548));
-    targets[559] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(559));
-    targets[560] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(560));
-    targets[571] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(571));
-    targets[618] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(618));
-    targets[628] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(628));
-    targets[629] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(629));
-    targets[630] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(630));
-    targets[631] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(631));
-    targets[632] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(632));
-    targets[635] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(635));
-    targets[639] = GetProcAddress(LoadLibraryA("SHLWAPI.dll"), MAKEINTRESOURCEA(639));
+    targets[2] = resolve("SHLWAPI.dll", 2, (FARPROC)(void *)unresolved_2);
+    targets[8] = resolve("SHLWAPI.dll", 8, (FARPROC)(void *)unresolved_8);
+    targets[9] = resolve("SHLWAPI.dll", 9, (FARPROC)(void *)unresolved_9);
+    targets[10] = resolve("SHLWAPI.dll", 10, (FARPROC)(void *)unresolved_10);
+    targets[12] = resolve("SHLWAPI.dll", 12, (FARPROC)(void *)unresolved_12);
+    targets[16] = resolve("SHLWAPI.dll", 16, (FARPROC)(void *)unresolved_16);
+    targets[24] = resolve("SHLWAPI.dll", 24, (FARPROC)(void *)unresolved_24);
+    targets[118] = resolve("BROWSEUI.dll", 118, (FARPROC)(void *)unresolved_118);
+    targets[135] = resolve("BROWSEUI.dll", 135, (FARPROC)(void *)unresolved_135);
+    targets[154] = resolve("SHLWAPI.dll", 154, (FARPROC)(void *)unresolved_154);
+    targets[156] = resolve("SHLWAPI.dll", 156, (FARPROC)(void *)unresolved_156);
+    targets[157] = resolve("SHLWAPI.dll", 157, (FARPROC)(void *)unresolved_157);
+    targets[158] = resolve("SHLWAPI.dll", 158, (FARPROC)(void *)unresolved_158);
+    targets[163] = resolve("SHLWAPI.dll", 163, (FARPROC)(void *)unresolved_163);
+    targets[164] = resolve("SHLWAPI.dll", 164, (FARPROC)(void *)unresolved_164);
+    targets[165] = resolve("SHLWAPI.dll", 165, (FARPROC)(void *)unresolved_165);
+    targets[168] = resolve("SHLWAPI.dll", 168, (FARPROC)(void *)unresolved_168);
+    targets[171] = resolve("SHLWAPI.dll", 171, (FARPROC)(void *)unresolved_171);
+    targets[172] = resolve("SHLWAPI.dll", 172, (FARPROC)(void *)unresolved_172);
+    targets[174] = resolve("SHLWAPI.dll", 174, (FARPROC)(void *)unresolved_174);
+    targets[175] = resolve("SHLWAPI.dll", 175, (FARPROC)(void *)unresolved_175);
+    targets[177] = resolve("SHLWAPI.dll", 177, (FARPROC)(void *)unresolved_177);
+    targets[178] = resolve("SHLWAPI.dll", 178, (FARPROC)(void *)unresolved_178);
+    targets[184] = resolve("SHLWAPI.dll", 184, (FARPROC)(void *)unresolved_184);
+    targets[192] = resolve("SHLWAPI.dll", 192, (FARPROC)(void *)unresolved_192);
+    targets[193] = resolve("SHLWAPI.dll", 193, (FARPROC)(void *)unresolved_193);
+    targets[194] = resolve("SHLWAPI.dll", 194, (FARPROC)(void *)unresolved_194);
+    targets[197] = resolve("SHLWAPI.dll", 197, (FARPROC)(void *)unresolved_197);
+    targets[199] = resolve("SHLWAPI.dll", 199, (FARPROC)(void *)unresolved_199);
+    targets[204] = resolve("SHLWAPI.dll", 204, (FARPROC)(void *)unresolved_204);
+    targets[212] = resolve("SHLWAPI.dll", 212, (FARPROC)(void *)unresolved_212);
+    targets[213] = resolve("SHLWAPI.dll", 213, (FARPROC)(void *)unresolved_213);
+    targets[215] = resolve("SHLWAPI.dll", 215, (FARPROC)(void *)unresolved_215);
+    targets[217] = resolve("SHLWAPI.dll", 217, (FARPROC)(void *)unresolved_217);
+    targets[219] = resolve("SHLWAPI.dll", 219, (FARPROC)(void *)unresolved_219);
+    targets[225] = resolve("SHLWAPI.dll", 225, (FARPROC)(void *)unresolved_225);
+    targets[236] = resolve("SHLWAPI.dll", 236, (FARPROC)(void *)unresolved_236);
+    targets[237] = resolve("SHLWAPI.dll", 237, (FARPROC)(void *)unresolved_237);
+    targets[240] = resolve("SHLWAPI.dll", 240, (FARPROC)(void *)unresolved_240);
+    targets[256] = resolve("SHLWAPI.dll", 256, (FARPROC)(void *)unresolved_256);
+    targets[270] = resolve("SHLWAPI.dll", 270, (FARPROC)(void *)unresolved_270);
+    targets[278] = resolve("SHLWAPI.dll", 278, (FARPROC)(void *)unresolved_278);
+    targets[279] = resolve("SHLWAPI.dll", 279, (FARPROC)(void *)unresolved_279);
+    targets[292] = resolve("SHLWAPI.dll", 292, (FARPROC)(void *)unresolved_292);
+    targets[348] = resolve("SHLWAPI.dll", 348, (FARPROC)(void *)unresolved_348);
+    targets[388] = resolve("SHLWAPI.dll", 388, (FARPROC)(void *)unresolved_388);
+    targets[413] = resolve("SHLWAPI.dll", 413, (FARPROC)(void *)unresolved_413);
+    targets[433] = resolve("SHLWAPI.dll", 433, (FARPROC)(void *)unresolved_433);
+    targets[437] = resolve("SHLWAPI.dll", 437, (FARPROC)(void *)unresolved_437);
+    targets[439] = resolve("SHLWAPI.dll", 439, (FARPROC)(void *)unresolved_439);
+    targets[460] = resolve("SHLWAPI.dll", 460, (FARPROC)(void *)unresolved_460);
+    targets[467] = resolve("SHLWAPI.dll", 467, (FARPROC)(void *)unresolved_467);
+    targets[476] = resolve("SHLWAPI.dll", 476, (FARPROC)(void *)unresolved_476);
+    targets[478] = resolve("SHLWAPI.dll", 478, (FARPROC)(void *)unresolved_478);
+    targets[479] = resolve("SHLWAPI.dll", 479, (FARPROC)(void *)unresolved_479);
+    targets[484] = resolve("SHLWAPI.dll", 484, (FARPROC)(void *)unresolved_484);
+    targets[487] = resolve("SHLWAPI.dll", 487, (FARPROC)(void *)unresolved_487);
+    targets[502] = resolve("SHLWAPI.dll", 502, (FARPROC)(void *)unresolved_502);
+    targets[503] = resolve("SHLWAPI.dll", 503, (FARPROC)(void *)unresolved_503);
+    targets[509] = resolve("SHLWAPI.dll", 509, (FARPROC)(void *)unresolved_509);
+    targets[510] = resolve("SHLWAPI.dll", 510, (FARPROC)(void *)unresolved_510);
+    targets[512] = resolve("SHLWAPI.dll", 512, (FARPROC)(void *)unresolved_512);
+    targets[513] = resolve("SHLWAPI.dll", 513, (FARPROC)(void *)unresolved_513);
+    targets[548] = resolve("SHLWAPI.dll", 548, (FARPROC)(void *)unresolved_548);
+    targets[560] = resolve("SHLWAPI.dll", 560, (FARPROC)(void *)unresolved_560);
+    targets[618] = resolve("SHLWAPI.dll", 618, (FARPROC)(void *)unresolved_618);
+    targets[628] = resolve("SHLWAPI.dll", 628, (FARPROC)(void *)unresolved_628);
+    targets[629] = resolve("SHLWAPI.dll", 629, (FARPROC)(void *)unresolved_629);
+    targets[630] = resolve("SHLWAPI.dll", 630, (FARPROC)(void *)unresolved_630);
+    targets[631] = resolve("SHLWAPI.dll", 631, (FARPROC)(void *)unresolved_631);
+    targets[632] = resolve("SHLWAPI.dll", 632, (FARPROC)(void *)unresolved_632);
+    targets[635] = resolve("SHLWAPI.dll", 635, (FARPROC)(void *)unresolved_635);
+    targets[639] = resolve("SHLWAPI.dll", 639, (FARPROC)(void *)unresolved_639);
 }
 
 __declspec(dllexport) void SHLWAPI_2(void) { __asm__ volatile ("jmp *%0" :: "r" (targets[2])); }
@@ -95,8 +192,6 @@ __declspec(dllexport) void SHLWAPI_10(void) { __asm__ volatile ("jmp *%0" :: "r"
 __declspec(dllexport) void SHLWAPI_12(void) { __asm__ volatile ("jmp *%0" :: "r" (targets[12])); }
 __declspec(dllexport) void SHLWAPI_16(void) { __asm__ volatile ("jmp *%0" :: "r" (targets[16])); }
 __declspec(dllexport) void SHLWAPI_24(void) { __asm__ volatile ("jmp *%0" :: "r" (targets[24])); }
-__declspec(dllexport) void EXPLORERFRAME_110(void) { __asm__ volatile ("jmp *%0" :: "r" (targets[110])); }
-__declspec(dllexport) void EXPLORERFRAME_111(void) { __asm__ volatile ("jmp *%0" :: "r" (targets[111])); }
 __declspec(dllexport) void BROWSEUI_118(void) { __asm__ volatile ("jmp *%0" :: "r" (targets[118])); }
 __declspec(dllexport) void BROWSEUI_135(void) { __asm__ volatile ("jmp *%0" :: "r" (targets[135])); }
 __declspec(dllexport) void SHLWAPI_154(void) { __asm__ volatile ("jmp *%0" :: "r" (targets[154])); }
@@ -111,7 +206,6 @@ __declspec(dllexport) void SHLWAPI_171(void) { __asm__ volatile ("jmp *%0" :: "r
 __declspec(dllexport) void SHLWAPI_172(void) { __asm__ volatile ("jmp *%0" :: "r" (targets[172])); }
 __declspec(dllexport) void SHLWAPI_174(void) { __asm__ volatile ("jmp *%0" :: "r" (targets[174])); }
 __declspec(dllexport) void SHLWAPI_175(void) { __asm__ volatile ("jmp *%0" :: "r" (targets[175])); }
-__declspec(dllexport) void SHLWAPI_176(void) { __asm__ volatile ("jmp *%0" :: "r" (targets[176])); }
 __declspec(dllexport) void SHLWAPI_177(void) { __asm__ volatile ("jmp *%0" :: "r" (targets[177])); }
 __declspec(dllexport) void SHLWAPI_178(void) { __asm__ volatile ("jmp *%0" :: "r" (targets[178])); }
 __declspec(dllexport) void SHLWAPI_184(void) { __asm__ volatile ("jmp *%0" :: "r" (targets[184])); }
@@ -155,9 +249,7 @@ __declspec(dllexport) void SHLWAPI_510(void) { __asm__ volatile ("jmp *%0" :: "r
 __declspec(dllexport) void SHLWAPI_512(void) { __asm__ volatile ("jmp *%0" :: "r" (targets[512])); }
 __declspec(dllexport) void SHLWAPI_513(void) { __asm__ volatile ("jmp *%0" :: "r" (targets[513])); }
 __declspec(dllexport) void SHLWAPI_548(void) { __asm__ volatile ("jmp *%0" :: "r" (targets[548])); }
-__declspec(dllexport) void SHLWAPI_559(void) { __asm__ volatile ("jmp *%0" :: "r" (targets[559])); }
 __declspec(dllexport) void SHLWAPI_560(void) { __asm__ volatile ("jmp *%0" :: "r" (targets[560])); }
-__declspec(dllexport) void SHLWAPI_571(void) { __asm__ volatile ("jmp *%0" :: "r" (targets[571])); }
 __declspec(dllexport) void SHLWAPI_618(void) { __asm__ volatile ("jmp *%0" :: "r" (targets[618])); }
 __declspec(dllexport) void SHLWAPI_628(void) { __asm__ volatile ("jmp *%0" :: "r" (targets[628])); }
 __declspec(dllexport) void SHLWAPI_629(void) { __asm__ volatile ("jmp *%0" :: "r" (targets[629])); }

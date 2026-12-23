@@ -69,7 +69,7 @@ pub fn open(owner: HWND, at: POINT) {
     close(false);
     // Under Aero, Windows 7's flyout instead (Windows 7 Basic keeps this quicker volume control, as
     // before Aero came).
-    if crate::aero_only::seven_speaker_and_network(crate::bar::aero_now()) && crate::seven_volume::open(owner) {
+    if crate::bar::tray_aero_now() && crate::seven_volume::open(owner) {
         return;
     }
     let Some(volume) = audio::Volume::open() else {
@@ -167,6 +167,7 @@ fn set_level(hwnd: HWND, level: f32) {
 fn step(hwnd: HWND, by: f32) {
     if let Some(level) = with_open(|o| o.v.level) {
         set_level(hwnd, level + by);
+        crate::bar::ding_volume();
     }
 }
 
@@ -258,6 +259,7 @@ fn mouse_up(hwnd: HWND, x: i32, y: i32) {
         toggle_mute(hwnd);
     } else {
         refresh(hwnd, false);
+        crate::bar::ding_volume();
     }
 }
 
