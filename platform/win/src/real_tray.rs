@@ -211,13 +211,16 @@ pub fn open(
         }
         None => std::ffi::OsString::from(&dir_text),
     };
-    let wrapper_log = dir.join("wrp64.log");
-    let log_offset = std::fs::metadata(&wrapper_log).map(|m| m.len()).unwrap_or(0);
+    let (wrapper_log, log_offset) = crate::real_explorer::begin_wrapper_log(
+        era,
+        &format!("real tray {} {}", era.dir(), component.name()),
+    );
     match std::process::Command::new(&program)
         .args(&args)
         .current_dir(&dir)
         .env("PATH", path)
         .env("WRP64_ERA", era.dir())
+        .env("WRP64_LOG", &wrapper_log)
         .spawn()
     {
         Ok(mut child) => {
@@ -296,6 +299,14 @@ pub fn open(
                                 era.dir(),
                                 component.name()
                             ));
+                            crate::real_explorer::finish_wrapper_log(
+                                &wrapper_log,
+                                &format!(
+                                    "exited after {} ms, {}",
+                                    waited.as_millis(),
+                                    exit_code_text(code)
+                                ),
+                            );
                             crate::real_explorer::warn_fallback(
                                 &format!(
                                     "Bandeja real {} {} / real tray {} {}",
@@ -305,8 +316,9 @@ pub fn open(
                                     component.name()
                                 ),
                                 &decode_exit_code(code)
-                                    .unwrap_or("see wrp64.log in DIAGNOSTICO output")
+                                    .unwrap_or("see the log file named below")
                                     .to_string(),
+                                Some(&wrapper_log),
                             );
                             fallback();
                             return;

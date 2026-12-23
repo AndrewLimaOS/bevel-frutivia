@@ -133,7 +133,50 @@ static HINSTANCE g_self;
 static CRITICAL_SECTION g_log_lock;
 static int g_log_lock_ready;
 static WCHAR g_log_path[MAX_PATH];
+/* Second, findable log: the bar passes WRP64_LOG pointing into its
+ * data folder (beside bevel95.exe in a portable run, %LOCALAPPDATA%\
+ * Bevel95 installed) as wrp64-<era>.log, creates that file before the
+ * spawn and shows its full path in the fallback warning. Athrio
+ * could not find the pack-folder log on 2026-12-23; every line now
+ * goes to both places and is flushed to disk at once. */
+static WCHAR g_log_path2[MAX_PATH];
 static WCHAR g_dir[MAX_PATH]; /* folder holding wrp64.dll / explorer.exe */
+
+static void log_write_one(const WCHAR *path, const char *line, int n)
+{
+    HANDLE h;
+    DWORD written;
+    if (!path[0])
+        return;
+    h = CreateFileW(path, FILE_APPEND_DATA,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE)
+        return;
+    {
+        LARGE_INTEGER size;
+        /* Keep the log bounded: past 1 MiB it starts over, named. */
+        if (GetFileSizeEx(h, &size) && size.QuadPart > 1024 * 1024) {
+            CloseHandle(h);
+            h = CreateFileW(path, GENERIC_WRITE,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE |
+                                FILE_SHARE_DELETE,
+                            NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL,
+                            NULL);
+            if (h != INVALID_HANDLE_VALUE) {
+                const char *note = "wrp64.log rotated at 1 MiB\r\n";
+                WriteFile(h, note, (DWORD)strlen(note), &written, NULL);
+            }
+        }
+    }
+    if (h != INVALID_HANDLE_VALUE) {
+        WriteFile(h, line, (DWORD)n, &written, NULL);
+        /* Flush every line: if the process dies on the next call,
+         * this line is already on disk -- it is the frontier. */
+        FlushFileBuffers(h);
+        CloseHandle(h);
+    }
+}
 
 static void log_line(const char *fmt, ...)
 {
@@ -160,30 +203,9 @@ static void log_line(const char *fmt, ...)
 
     if (g_log_lock_ready)
         EnterCriticalSection(&g_log_lock);
-    if (g_log_path[0]) {
-        HANDLE h = CreateFileW(g_log_path, FILE_APPEND_DATA,
-                               FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
-                               OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-        if (h != INVALID_HANDLE_VALUE) {
-            LARGE_INTEGER size;
-            DWORD written;
-            /* Keep the log bounded: past 1 MiB it starts over, named. */
-            if (GetFileSizeEx(h, &size) && size.QuadPart > 1024 * 1024) {
-                CloseHandle(h);
-                h = CreateFileW(g_log_path, GENERIC_WRITE,
-                                FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
-                                CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-                if (h != INVALID_HANDLE_VALUE) {
-                    const char *note = "wrp64.log rotated at 1 MiB\r\n";
-                    WriteFile(h, note, (DWORD)strlen(note), &written, NULL);
-                }
-            }
-            if (h != INVALID_HANDLE_VALUE) {
-                WriteFile(h, line, (DWORD)n, &written, NULL);
-                CloseHandle(h);
-            }
-        }
-    }
+    log_write_one(g_log_path, line, n);
+    if (wcscmp(g_log_path, g_log_path2) != 0)
+        log_write_one(g_log_path2, line, n);
     if (g_log_lock_ready)
         LeaveCriticalSection(&g_log_lock);
     OutputDebugStringA(line);
@@ -2007,14 +2029,49 @@ static LONG WINAPI wrp64_exception_filter(EXCEPTION_POINTERS *info)
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
+/* Vectored handler as well: Explorer installs its own unhandled
+ * filter early, which would replace ours before the fall. The VEH
+ * only logs fatal codes (access violation, illegal instruction,
+ * stack overflow, DLL init failure) and always continues the
+ * search, so first-chance noise stays out of the log. */
+static LONG WINAPI wrp64_veh(EXCEPTION_POINTERS *info)
+{
+    DWORD code;
+    if (!info || !info->ExceptionRecord)
+        return EXCEPTION_CONTINUE_SEARCH;
+    code = info->ExceptionRecord->ExceptionCode;
+    if (code == 0xC0000005UL || code == 0xC000001DUL ||
+        code == 0xC00000FDUL || code == 0xC0000142UL ||
+        code == 0xC0000139UL || code == 0xC0000135UL) {
+        void *at = info->ExceptionRecord->ExceptionAddress;
+        HMODULE module = NULL;
+        char path[MAX_PATH];
+        path[0] = '\0';
+        if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                   GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               (LPCSTR)at, &module) &&
+            module)
+            GetModuleFileNameA(module, path, MAX_PATH);
+        log_line("frontier: FATAL EXCEPTION code=0x%08lx at %p in %s "
+                 "(module base %p, offset 0x%lx)",
+                 (unsigned long)code, at,
+                 path[0] ? path : "(unknown module)", (void *)module,
+                 (unsigned long)((unsigned char *)at -
+                                 (unsigned char *)module));
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
 static void install_exception_filter(void)
 {
     static LONG done;
     if (InterlockedExchange(&done, 1) != 0)
         return;
+    AddVectoredExceptionHandler(1, wrp64_veh);
     g_prev_exception_filter =
         SetUnhandledExceptionFilter(wrp64_exception_filter);
-    log_line("hook exception filter: installed (previous %p, chained)",
+    log_line("hook exception filter: installed (previous %p, chained; "
+             "vectored handler first)",
              (void *)g_prev_exception_filter);
 }
 
@@ -2039,6 +2096,9 @@ static void ensure_hooks(void)
         call; \
         if (run <= 3) log_line("frontier: ensure_hooks #%ld %s done", run, name); \
     } while (0)
+    /* Exception logging first: a fall inside any later step must
+     * leave its code/module in the log, not silence. */
+    STEP("exception_filter", install_exception_filter());
     STEP("patch_shunimpl", patch_shunimpl());
     STEP("reresolve_ordinals", wrp64_reresolve_ordinals());
     STEP("load_local_theme", load_local_theme());
@@ -2046,7 +2106,6 @@ static void ensure_hooks(void)
     STEP("inline_theme_hooks", install_inline_theme_hooks());
     STEP("pattern_patches", install_pattern_patches());
     STEP("explorer_iat_hooks", install_explorer_iat_hooks());
-    STEP("exception_filter", install_exception_filter());
 #undef STEP
     InterlockedExchange(&in_ensure, 0);
 }
@@ -2737,6 +2796,34 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
                 *slash = L'\0';
             wsprintfW(g_log_path, L"%s\\wrp64.log", g_dir);
         }
+        {
+            DWORD n = GetEnvironmentVariableW(L"WRP64_LOG", g_log_path2,
+                                              MAX_PATH);
+            if (n == 0 || n >= MAX_PATH) {
+                /* No bar to pass the path (older bar, manual launch):
+                 * default to the findable place ourselves,
+                 * %LOCALAPPDATA%\Bevel95\wrp64-<era>.log. */
+                WCHAR local[MAX_PATH];
+                DWORD m = GetEnvironmentVariableW(L"LOCALAPPDATA", local,
+                                                  MAX_PATH);
+                g_log_path2[0] = L'\0';
+                if (m > 0 && m < MAX_PATH - 64) {
+                    WCHAR folder[MAX_PATH];
+                    wsprintfW(folder, L"%s\\Bevel95", local);
+                    CreateDirectoryW(folder, NULL);
+                    detect_era();
+                    wsprintfW(g_log_path2, L"%s\\wrp64-%s.log", folder,
+                              g_era == ERA_VISTA ? L"vista" : L"win7");
+                }
+            }
+        }
+        /* First line, before anything else can fall: proves DllMain
+         * ran and creates both log files even if the next step dies. */
+        log_line("frontier: DllMain PROCESS_ATTACH entered; logs: "
+                 "%ls and %ls",
+                 g_log_path,
+                 g_log_path2[0] ? g_log_path2 : L"(WRP64_LOG unset)");
+        install_exception_filter();
         detect_era();
 
         memset(&host, 0, sizeof(host));

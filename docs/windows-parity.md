@@ -1398,3 +1398,25 @@ early step logs begin/done (attach steps, ensure_hooks substeps,
 theme GetThemeDefaults/LoaderLoadTheme, InitProcessPriv entry/host
 return, WinListInit entry), so if it falls again the last wrp64.log
 line is the exact frontier for DIAGNOSTICO.
+
+Findable log (Athrio, 2026-12-23): he tested caption-iso-explorer
+(5d7cd29), got the same fallback warning, and could not find
+wrp64.log; the wrp64.dll he sent back is byte-identical to the
+package's (293,202 B, SHA-256 948fb47e...), so he ran the new
+build. The warning's own classification ("died after the wrapper
+attached") proves the wrapper loaded and its log existed -- inside
+the pack folder, where nobody looks. Now the bar creates
+`wrp64-<era>.log` in its data folder (beside bevel95.exe portable,
+%LOCALAPPDATA%\Bevel95 installed) before every real-component
+launch, passes it as WRP64_LOG, the wrapper writes every line to
+both logs with FlushFileBuffers per line, the bar appends its exit
+verdict to the same file, and the fallback warning shows the full
+path. DIAGNOSTICO.bat (now in platform/win/) writes one file,
+BevelFrutivia-DIAGNOSTICO.txt on the Desktop, and opens its folder
+with it selected. Crash logging also moved first: a vectored
+exception handler plus the unhandled filter install at attach,
+before any other hook step, logging fatal code/module/offset --
+Explorer replacing the unhandled filter no longer silences the
+fall. Updated probable cause: wrapper loaded, died nonzero before
+first CoCreateInstance; the next fall's last frontier line plus
+the fatal-exception line name the exact step.

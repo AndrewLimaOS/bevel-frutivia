@@ -273,13 +273,74 @@ fn preflight_notes(dir: &Path) -> Vec<String> {
     notes
 }
 
+/// The findable wrapper log for an era: `wrp64-<era>.log` in the
+/// bar's data folder (beside bevel95.exe in a portable run,
+/// %LOCALAPPDATA%\Bevel95 installed). Athrio could not find the
+/// pack-folder wrp64.log on 2026-12-23, so the bar creates this
+/// file before every launch, passes it to the wrapper as WRP64_LOG
+/// (the wrapper writes every line to both places, flushed), appends
+/// the exit summary itself, and shows the full path in the warning.
+/// Even if wrp64.dll never loads, this file exists and says so.
+pub fn wrapper_log_path(era: PackEra) -> PathBuf {
+    crate::log::data_dir().join(format!("wrp64-{}.log", era.dir()))
+}
+
+/// Creates/appends the launch header in the findable log and returns
+/// (path, offset where this launch's wrapper lines will start).
+pub fn begin_wrapper_log(era: PackEra, what: &str) -> (PathBuf, u64) {
+    use std::io::Write;
+    let path = wrapper_log_path(era);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let offset = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
+        let _ = writeln!(
+            f,
+            "frontier: bar launching {what} (era {}); wrapper lines follow, \
+             flushed one by one; no wrapper line after this means \
+             wrp64.dll never loaded",
+            era.dir()
+        );
+        let _ = f.sync_all();
+    }
+    (path, offset)
+}
+
+/// Appends the bar's own exit summary to the findable log, so the
+/// one file Athrio sends back carries launch, frontier and verdict.
+pub fn finish_wrapper_log(path: &Path, summary: &str) {
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(f, "frontier: bar verdict: {summary}");
+        let _ = f.sync_all();
+    }
+}
+
 /// A visible warning when a real component falls back recreated
 /// (Athrio, 2026-12-23): never silent. Names the cause and asks for
 /// DIAGNOSTICO.bat's output, which captures wrp64.log and the exit
 /// code. Runs on the watcher thread; MessageBoxW pumps its own loop.
-pub fn warn_fallback(what: &str, cause: &str) {
+pub fn warn_fallback(what: &str, cause: &str, log_path: Option<&Path>) {
+    let log_line = match log_path {
+        Some(path) => format!(
+            "\n\nLog completo (mande este arquivo):\n{}\n\
+             Full log (send this file):\n{}",
+            path.display(),
+            path.display()
+        ),
+        None => String::new(),
+    };
     let text = format!(
-        "O componente real da era nao ficou de pe e a janela recriada          abriu como reserva nomeada -- nao e o componente real.\n\n         {what}\nCausa provavel: {cause}\n\n         Rode o DIAGNOSTICO.bat e devolva o arquivo que ele gerar: ele          captura o wrp64.log, o codigo de saida e os imports faltantes.\n\n         The era's real component did not stay up and the recreated          window opened as the named fallback. Run DIAGNOSTICO.bat and          send back the file it makes."
+        "O componente real da era nao ficou de pe e a janela recriada          abriu como reserva nomeada -- nao e o componente real.\n\n         {what}\nCausa provavel: {cause}{log_line}\n\n         Ou rode o DIAGNOSTICO.bat: ele gera um unico arquivo          BevelFrutivia-DIAGNOSTICO.txt na Area de Trabalho e abre a          pasta dele.\n\n         The era's real component did not stay up and the recreated          window opened as the named fallback."
     );
     let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
     let title: Vec<u16> = "Bevel Frutivia -- componente real / real component"
@@ -338,16 +399,17 @@ pub fn open(style: BarStyle, id: &str) -> bool {
     for note in preflight_notes(&dir) {
         log(&format!("real Explorer {}: {note}", era.dir()));
     }
-    // Where this launch's wrp64.log lines will start, so the watcher
-    // reads only its own tail (the log itself is never truncated
-    // here; the wrapper rotates it past 1 MiB).
-    let wrapper_log = dir.join("wrp64.log");
-    let log_offset = std::fs::metadata(&wrapper_log).map(|m| m.len()).unwrap_or(0);
+    // The findable log in the data folder, created before the spawn
+    // so it exists even if wrp64.dll never loads; the wrapper also
+    // keeps writing wrp64.log beside itself in the pack.
+    let (wrapper_log, log_offset) =
+        begin_wrapper_log(era, &format!("real Explorer {}", era.dir()));
     let exe = dir.join("explorer.exe");
     match std::process::Command::new(&exe)
         .arg(argument_for(id))
         .current_dir(&dir)
         .env("WRP64_ERA", era.dir())
+        .env("WRP64_LOG", &wrapper_log)
         .spawn()
     {
         Ok(mut child) => {
@@ -390,6 +452,15 @@ pub fn open(style: BarStyle, id: &str) -> bool {
                                 era.dir(),
                                 probable_cause(code, &tail)
                             ));
+                            finish_wrapper_log(
+                                &wrapper_log,
+                                &format!(
+                                    "exited after {} ms, {}; probable cause: {}",
+                                    waited.as_millis(),
+                                    exit_code_text(code),
+                                    probable_cause(code, &tail)
+                                ),
+                            );
                             warn_fallback(
                                 &format!(
                                     "Explorer real {} / real Explorer {}",
@@ -397,6 +468,7 @@ pub fn open(style: BarStyle, id: &str) -> bool {
                                     era.dir()
                                 ),
                                 &probable_cause(code, &tail),
+                                Some(&wrapper_log),
                             );
                             crate::desktop::open_in_recreated_folder_window(&fallback_id);
                             return;
@@ -430,6 +502,10 @@ pub fn open(style: BarStyle, id: &str) -> bool {
             true
         }
         Err(e) => {
+            finish_wrapper_log(
+                &wrapper_log,
+                &format!("could not start ({e}); wrapper never ran"),
+            );
             log(&format!(
                 "real Explorer {}: could not start ({e}); the recreated folder window opens instead",
                 era.dir()
