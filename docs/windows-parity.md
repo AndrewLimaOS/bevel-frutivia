@@ -1355,3 +1355,46 @@ Explorer stay up on the owner's Windows 11 is only his PC's proof.
 If one falls, the warning box and DIAGNOSTICO output distinguish
 delegation (exit 0, shell-attempt lines), crash (exception filter)
 and missing import/ordinal (exit code + wrp64.log tail).
+
+Caption buttons from the ISO (Athrio, 2026-12-23, screenshot of the
+Welcome window in the Windows 7 look): "Todas as janelas adaptadas de
+cada era do Windows 7 e Vista estão com os botões essenciais de janela
+recriados por você, e não estão extraidos nem usando nada da ISO."
+The VARIANT NORMAL property table is now decoded (32-byte records:
+name/type/class/part/state, CMAP class ids) and the extractor cuts
+the caption art from the person's own aero.msstyles into
+`<era>/caption/`, pinned in the manifest: DWMWindow parts 3-10
+(button/close, active/inactive, alone/end), 11/16 (glows), 12/17/21/
+25/29 (close/help/maximize/minimize/restore glyphs 96 DPI) and
+33/41/1/56 (frame edges) cropped from the STREAM atlas by ATLASRECT
+(Vista STREAM 850, 7 STREAM 971), plus the Basic Window parts'
+IMAGE pictures (caption, frame sides/bottom, min/max/close/restore/
+help buttons and glyphs). Crops are 32-bit BMPs, pixels untouched.
+Measured in the reference themes: 7 button picture 31x22, close
+51x22 (bounds 29x21 / 49x21, padding clipped -- the provisional
+widths confirmed); Vista button 28x20, close 46x20 (bounds 26x19 /
+44x19, corrected from the provisional 28/45x19). Every adapted
+Vista/7 window paints its buttons from the pack when it stands
+(Welcome, Settings sheets incl. Vista's "?", ISO selector, Control
+Panel, recreated Explorer fallback, own programs -- the kit's Aero
+composition and aero_controls::frame both consult the loaded pack),
+states normal/hot/pressed/disabled, inactive set behind, maximized
+restore glyph, glow while hot. Without the pack the code-drawn
+buttons stand as the documented reduced mode. A Vista/7 pack
+predating caption extraction is stale and re-mounts automatically
+from the remembered ISO, like the Explorer/tray packs. Named
+limits: the glass itself is still the backdrop blur/colourisation
+(frame edge pictures stand over it); only the owner's PC confirms
+the buttons on his Windows.
+
+Explorer frontier (Athrio, 2026-12-23): his fallback warning read
+"died after the wrapper attached but before its first
+CoCreateInstance". Two order fixes and a granular frontier log:
+theme load (uxtheme LoaderLoadTheme) and theme IAT hooks no longer
+run inside DllMain under the loader lock -- ensure_hooks loads them
+outside it; InitProcessPriv now calls the host DUI70 (five
+arguments) before ensure_hooks, as explorer7 forwards first. Every
+early step logs begin/done (attach steps, ensure_hooks substeps,
+theme GetThemeDefaults/LoaderLoadTheme, InitProcessPriv entry/host
+return, WinListInit entry), so if it falls again the last wrp64.log
+line is the exact frontier for DIAGNOSTICO.

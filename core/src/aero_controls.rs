@@ -288,7 +288,8 @@ pub const fn close_button(width: i32, basic: bool) -> Rect {
 }
 
 /// The caption X of `era`'s sheet: 7's measured 49x21; Vista's
-/// 45x19 (`aero_frame`, provisional width), both 6 from the right.
+/// 44x19 (atlas picture 46x20, padding clipped; measured in the ISO
+/// theme 2026-12-23), both 6 from the right.
 pub const fn close_button_era(width: i32, basic: bool, era: crate::aero_frame::Era) -> Rect {
     if basic {
         Rect::new(width - 41, 10, 31, 17)
@@ -299,10 +300,12 @@ pub const fn close_button_era(width: i32, basic: bool, era: crate::aero_frame::E
 }
 
 /// Vista's sheet "?" (context help), touching the X's left as DWM
-/// lays caption buttons: 28x19, Vista's other caption buttons' size.
+/// lays caption buttons: 26x19, Vista's other caption buttons' size
+/// (atlas picture 28x20, padding clipped; measured in the ISO theme
+/// 2026-12-23).
 pub const fn help_button(width: i32) -> Rect {
     let close = close_button_era(width, false, crate::aero_frame::Era::Vista);
-    Rect::new(close.x - 28, 0, 28, 19)
+    Rect::new(close.x - 26, 0, 26, 19)
 }
 
 const CLOSE: Row = Row { name: "close button", bytes: pic!("seven/dwm-close", 51, 88), width: 51, states: 4, margins: (20, 20, 6, 8), tile: false, premultiplied: false };
@@ -370,6 +373,26 @@ pub fn frame(fb: &mut Framebuffer, glass: &Glass, title: &str, close: (Rect, boo
     caption_title(fb, font, title, (TITLE_X, TITLE_Y));
     let (r, held) = close;
     let state = if held && is_hot(r) { 2 } else { i32::from(is_hot(r)) };
+    // The era's own caption bitmaps when the pack stands (Athrio,
+    // 2026-12-23): close-alone + glyph + glow, Vista's "?" button and
+    // glyph beside it -- all cut from the person's aero.msstyles.
+    // Without the pack the measured pictures below stand (reduced mode).
+    if let Some(pack) = crate::aero_frame::caption_pack(glass.era) {
+        let placed = |button, rect, pressed| crate::aero_frame::PlacedButton {
+            button,
+            rect,
+            enabled: true,
+            pressed,
+        };
+        let mut buttons = Vec::new();
+        if glass.era == crate::aero_frame::Era::Vista {
+            buttons.push(placed(crate::aero_frame::Button::Help, help_button(w), false));
+        }
+        buttons.push(placed(crate::aero_frame::Button::Close, r, held));
+        let hot = buttons.iter().find(|b| is_hot(b.rect)).map(|b| b.button);
+        crate::aero_frame::paint_pack_buttons(fb, &pack, &buttons, glass.active, hot);
+        return;
+    }
     let row = if glass.active { &CLOSE } else { &CLOSE_INACTIVE };
     // DWM fades the X, its glow and all (`aero_motion`).
     crate::aero_motion::fade(fb, "caption close", state, Rect::new(r.x - 9, r.y - 8, r.w + 18, r.h + 15), None, |fb, s| close_x(fb, row, r, s));
@@ -439,10 +462,31 @@ fn basic_frame(fb: &mut Framebuffer, glass: &Glass, title: &str, close: (Rect, b
     }
     // The pictures' second state, and the X's last four, are the window's when it is not in front.
     let behind = i32::from(!glass.active);
-    lay(fb, &BASIC_CAPTION, behind, Rect::new(0, 0, w, TOP));
-    lay(fb, &BASIC_LEFT, behind, Rect::new(0, TOP, BORDER, h - TOP - BORDER));
-    lay(fb, &BASIC_RIGHT, behind, Rect::new(w - BORDER, TOP, BORDER, h - TOP - BORDER));
-    lay(fb, &BASIC_BOTTOM, behind, Rect::new(0, h - BORDER, w, BORDER));
+    // The era's own Basic pictures when the pack stands (Athrio,
+    // 2026-12-23): Window parts' IMAGE bitmaps from the person's
+    // aero.msstyles, premultiplied as stored. Without the pack the
+    // measured pictures below stand (reduced mode).
+    let pack = crate::aero_frame::caption_pack(glass.era);
+    let lay_basic = |fb: &mut Framebuffer, name: &str, row: &Row, state: i32, r: Rect| {
+        match pack.as_ref().and_then(|p| p.get(name)) {
+            Some(pic) => {
+                let mut pic = pic.clone();
+                for p in &mut pic.pixels {
+                    let a = *p >> 24;
+                    if a > 0 && a < 255 {
+                        let up = |s: u32| ((((*p >> s) & 255) * 255).div_ceil(a)).min(255) << s;
+                        *p = a << 24 | up(16) | up(8) | up(0);
+                    }
+                }
+                crate::xp::paint_part(fb, &pic, row.states, state, row.margins, r, row.tile);
+            }
+            None => lay(fb, row, state, r),
+        }
+    };
+    lay_basic(fb, "caption/basic-caption", &BASIC_CAPTION, behind, Rect::new(0, 0, w, TOP));
+    lay_basic(fb, "caption/basic-frame-left", &BASIC_LEFT, behind, Rect::new(0, TOP, BORDER, h - TOP - BORDER));
+    lay_basic(fb, "caption/basic-frame-right", &BASIC_RIGHT, behind, Rect::new(w - BORDER, TOP, BORDER, h - TOP - BORDER));
+    lay_basic(fb, "caption/basic-frame-bottom", &BASIC_BOTTOM, behind, Rect::new(0, h - BORDER, w, BORDER));
     let font = crate::text::segoe_caption();
     // One pixel right of and four below DWM's, at GDI's whole-pixel advances (measured as for
     // `close_button`).
@@ -450,9 +494,9 @@ fn basic_frame(fb: &mut Framebuffer, glass: &Glass, title: &str, close: (Rect, b
     font.draw(fb, TITLE_X + 1, TITLE_Y + 4, title, if glass.active { TEXT } else { 0xFF43_4E54 });
     let (r, held) = close;
     let state = if held && is_hot(r) { 2 } else { i32::from(is_hot(r)) } + 4 * behind;
-    lay(fb, &BASIC_CLOSE, state, r);
+    lay_basic(fb, "caption/basic-close", &BASIC_CLOSE, state, r);
     let gh = BASIC_CLOSE_GLYPH.picture().height / BASIC_CLOSE_GLYPH.states;
-    lay(fb, &BASIC_CLOSE_GLYPH, state, Rect::new(r.x + (r.w - BASIC_CLOSE_GLYPH.width) / 2, r.y + (r.h - gh) / 2, BASIC_CLOSE_GLYPH.width, gh));
+    lay_basic(fb, "caption/basic-glyph-close", &BASIC_CLOSE_GLYPH, state, Rect::new(r.x + (r.w - BASIC_CLOSE_GLYPH.width) / 2, r.y + (r.h - gh) / 2, BASIC_CLOSE_GLYPH.width, gh));
 }
 
 /// The white glow behind a caption's title (DrawThemeTextEx's): a soft white box round the title's

@@ -353,7 +353,15 @@ pub fn stale_eras() -> Vec<PackEra> {
                         .contains("dui70")
                 })
                 .unwrap_or(true);
-            tray_stale || explorer_stale
+            // Caption bitmaps (Athrio, 2026-12-23): a Vista/7 pack
+            // without caption/close-alone-active in its manifest
+            // predates caption extraction and its windows would wear
+            // code-drawn buttons -- stale, re-mounted like the rest.
+            let caption_stale = matches!(era, PackEra::Vista | PackEra::Seven)
+                && !std::fs::read_to_string(dir.join("manifest.txt"))
+                    .map(|m| m.contains("caption/close-alone-active ="))
+                    .unwrap_or(true);
+            tray_stale || explorer_stale || caption_stale
         })
         .collect()
 }

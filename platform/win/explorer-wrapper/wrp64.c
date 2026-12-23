@@ -780,7 +780,9 @@ static void load_local_theme(void)
             log_line("hook theme: uxtheme.dll not loaded yet, will retry");
         return;
     }
+    log_line("frontier: theme step uxtheme present, amap patch begin");
     patch_uxtheme_amap(uxtheme);
+    log_line("frontier: theme step ordinals 7/92/16 resolve begin");
     get_defaults = (GetThemeDefaultsFn)(void *)GetProcAddress(
         uxtheme, MAKEINTRESOURCEA(7));
     loader = (LoaderLoadThemeFn)(void *)GetProcAddress(uxtheme,
@@ -811,7 +813,9 @@ static void load_local_theme(void)
                  path);
         return;
     }
+    log_line("frontier: theme step GetThemeDefaults @7 begin");
     hr = get_defaults(path, color, MAX_PATH, size, MAX_PATH);
+    log_line("frontier: theme step GetThemeDefaults returned hr=0x%08lx", (unsigned long)hr);
     if (hr != S_OK) {
         g_theme_state = 2;
         log_line("hook theme: FAILED, GetThemeDefaults hr=0x%08lx for "
@@ -819,6 +823,7 @@ static void load_local_theme(void)
                  (unsigned long)hr, path);
         return;
     }
+    log_line("frontier: theme step LoaderLoadTheme @92 begin (build %lu)", (unsigned long)g_host_build);
     if (g_host_build >= 20000)
         hr = ((LoaderLoadTheme11Fn)(void *)loader)(NULL, NULL, path, color, size,
                                            &sharable, NULL, 0,
@@ -838,6 +843,7 @@ static void load_local_theme(void)
             CloseHandle(nonsharable);
         return;
     }
+    log_line("frontier: theme step LoaderLoadTheme returned hr=0x%08lx; map views next", (unsigned long)hr);
     g_theme_file = (WrpThemeFile *)calloc(1, sizeof(WrpThemeFile));
     if (!g_theme_file) {
         g_theme_state = 2;
@@ -2019,16 +2025,29 @@ static void install_exception_filter(void)
 static void ensure_hooks(void)
 {
     static LONG in_ensure;
+    static LONG runs;
+    LONG run;
     if (InterlockedExchange(&in_ensure, 1) != 0)
         return;
-    patch_shunimpl();
-    wrp64_reresolve_ordinals();
-    load_local_theme();
-    install_theme_iat_hooks();
-    install_inline_theme_hooks();
-    install_pattern_patches();
-    install_explorer_iat_hooks();
-    install_exception_filter();
+    /* Frontier log (Athrio, 2026-12-23): the real win7 Explorer died
+     * after attach and before its first CoCreateInstance. Every early
+     * step is named begin/done for the first runs, so the last line
+     * in wrp64.log is the exact frontier if it falls again. */
+    run = InterlockedIncrement(&runs);
+#define STEP(name, call) do { \
+        if (run <= 3) log_line("frontier: ensure_hooks #%ld %s begin", run, name); \
+        call; \
+        if (run <= 3) log_line("frontier: ensure_hooks #%ld %s done", run, name); \
+    } while (0)
+    STEP("patch_shunimpl", patch_shunimpl());
+    STEP("reresolve_ordinals", wrp64_reresolve_ordinals());
+    STEP("load_local_theme", load_local_theme());
+    STEP("theme_iat_hooks", install_theme_iat_hooks());
+    STEP("inline_theme_hooks", install_inline_theme_hooks());
+    STEP("pattern_patches", install_pattern_patches());
+    STEP("explorer_iat_hooks", install_explorer_iat_hooks());
+    STEP("exception_filter", install_exception_filter());
+#undef STEP
     InterlockedExchange(&in_ensure, 0);
 }
 
@@ -2042,6 +2061,7 @@ __declspec(dllexport) void WINAPI wrp64_WinListInit(void)
     typedef DWORD(WINAPI * SetThreadFlagsFn)(DWORD, DWORD);
     HMODULE shell32;
     SetThreadFlagsFn set_flags;
+    log_line("frontier: WinListInit @110 entered; ensure_hooks next");
     ensure_hooks();
     shell32 = GetModuleHandleW(L"shell32.dll");
     set_flags = shell32 ? (SetThreadFlagsFn)(void *)GetProcAddress(
@@ -2155,8 +2175,10 @@ __declspec(dllexport) HRESULT WINAPI InitProcessPriv(DWORD unused,
                                      DWORD);
     static InitFn real;
     HRESULT hr;
-    (void)unused; (void)unused2; (void)unused3;
-    ensure_hooks();
+    log_line("frontier: InitProcessPriv entered (era args %lu, %p, %lu, %lu); "
+             "host dui70 five-argument call next, hooks after",
+             (unsigned long)unused, (void *)instance,
+             (unsigned long)unused2, (unsigned long)unused3);
     if (!real) {
         HMODULE dui70 = GetModuleHandleW(L"dui70.dll");
         if (!dui70)
@@ -2170,9 +2192,11 @@ __declspec(dllexport) HRESULT WINAPI InitProcessPriv(DWORD unused,
         return E_NOTIMPL;
     }
     hr = real(0xE, instance, 1, 1, 1);
-    log_line("InitProcessPriv: host dui70 called with five arguments, "
-             "hr=0x%08lx",
+    log_line("frontier: InitProcessPriv host dui70 returned hr=0x%08lx; "
+             "ensure_hooks next",
              (unsigned long)hr);
+    ensure_hooks();
+    log_line("frontier: InitProcessPriv returning to Explorer");
     return hr;
 }
 
@@ -2740,14 +2764,21 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
                  (unsigned long)g_host_minor,
                  (unsigned long)g_host_build, era_name(), g_dir);
 
+        /* Frontier (2026-12-23): theme load (uxtheme LoaderLoadTheme)
+         * and theme IAT hooks no longer run inside DllMain -- loading
+         * a theme under the loader lock is a named suspect in the
+         * win7 Explorer dying before its first CoCreateInstance.
+         * ensure_hooks (InitProcessPriv/WinListInit/CoCreateInstance,
+         * outside the lock) loads it. Each attach step is logged. */
+        log_line("frontier: attach step resolve_ordinals begin");
         wrp64_resolve_ordinals();
+        log_line("frontier: attach step patch_shunimpl begin");
         patch_shunimpl();
+        log_line("frontier: attach step version_hooks begin");
         install_version_hooks();
-        load_local_theme();
-        install_theme_iat_hooks();
-        log_line("attach: hooks done (shunimpl=%d theme=%d amap=%d); "
+        log_line("attach: hooks done (shunimpl=%d theme=deferred amap=%d); "
                  "Explorer code runs next",
-                 g_shunimpl_state, g_theme_state, g_amap_state);
+                 g_shunimpl_state, g_amap_state);
     } else if (reason == DLL_PROCESS_DETACH && !reserved) {
         /* reserved != NULL is process termination: no file IO then. */
         log_line("detach: wrp64.dll unloading (Explorer delegating "

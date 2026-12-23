@@ -2450,6 +2450,194 @@ def wim_extract(iso_path, wanted):
 
 
 
+# --- Caption buttons from the era's own aero.msstyles (Athrio, 2026-12-23) ----
+# "Todas as janelas adaptadas de cada era do Windows 7 e Vista estão com os
+# botões essenciais de janela recriados por você, e não estão extraidos nem
+# usando nada da ISO." The caption buttons (close/minimize/maximize/restore/
+# help, every state) and the glass frame's own pictures are therefore cut
+# from the person's aero.msstyles, locally, into <era>/caption/: the DWM
+# atlas (the STREAM resource DWMWindow part 0 names as DISKSTREAM) cropped
+# by each part's ATLASRECT (property 8002 in VARIANT NORMAL, class/part ids
+# from CMAP), and the Basic (no-DWM) Window parts' IMAGE pictures. Crops are
+# written as 32-bit BMPs (the core decodes BMP with alpha; the atlas PNG is
+# decoded here, in memory, pixels untouched -- no resize, no recolour).
+# Nothing Microsoft is committed or shipped; the manifest pins every crop.
+
+# DWMWindow part -> pack name (part ids measured in both reference themes;
+# Vista and 7 share this numbering for the caption/frame parts).
+CAPTION_DWM_PARTS = {
+    3: "caption/button-active", 4: "caption/button-inactive",
+    5: "caption/button-active-end", 6: "caption/button-inactive-end",
+    7: "caption/close-active", 8: "caption/close-inactive",
+    9: "caption/close-alone-active", 10: "caption/close-alone-inactive",
+    11: "caption/close-glow", 16: "caption/button-glow",
+    12: "caption/glyph-close", 17: "caption/glyph-help",
+    21: "caption/glyph-maximize", 25: "caption/glyph-minimize",
+    29: "caption/glyph-restore",
+    33: "caption/frame-left", 41: "caption/frame-right",
+    1: "caption/frame-bottom", 56: "caption/frame-top",
+}
+# Window (Basic) part -> (button name, glyph name or None): IMAGEFILE (3001)
+# and the glyph file (3002) the VARIANT table names for the part.
+CAPTION_BASIC_PARTS = {
+    1: ("caption/basic-caption", None),
+    7: ("caption/basic-frame-left", None),
+    8: ("caption/basic-frame-right", None),
+    9: ("caption/basic-frame-bottom", None),
+    15: ("caption/basic-minimize", "caption/basic-glyph-minimize"),
+    17: ("caption/basic-maximize", "caption/basic-glyph-maximize"),
+    18: ("caption/basic-close", "caption/basic-glyph-close"),
+    21: ("caption/basic-restore", "caption/basic-glyph-restore"),
+    23: ("caption/basic-help", "caption/basic-glyph-help"),
+}
+
+def _png_rgba(data, source):
+    """An 8-bit RGBA/RGB PNG decoded to (width, height, rows of RGBA bytes),
+    filters undone, pixels untouched. Anything else is refused by name."""
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError(f"{source}: not a PNG")
+    pos, idat, width, height, depth, colour = 8, b"", 0, 0, 0, 0
+    while pos + 8 <= len(data):
+        size, kind = struct.unpack_from(">I4s", data, pos)
+        chunk = data[pos + 8:pos + 8 + size]
+        if kind == b"IHDR":
+            width, height, depth, colour = struct.unpack_from(">IIBB", chunk)
+        elif kind == b"IDAT":
+            idat += chunk
+        elif kind == b"IEND":
+            break
+        pos += 12 + size
+    if depth != 8 or colour not in (2, 6) or not width or not height:
+        raise ValueError(f"{source}: PNG depth {depth} colour {colour} not read here")
+    bpp = 4 if colour == 6 else 3
+    raw = zlib.decompress(idat)
+    stride = width * bpp
+    rows, prev, at = [], bytearray(stride), 0
+    for _y in range(height):
+        kind = raw[at]
+        line = bytearray(raw[at + 1:at + 1 + stride])
+        at += 1 + stride
+        for x in range(stride):
+            left = line[x - bpp] if x >= bpp else 0
+            up = prev[x]
+            up_left = prev[x - bpp] if x >= bpp else 0
+            if kind == 1:
+                line[x] = (line[x] + left) & 255
+            elif kind == 2:
+                line[x] = (line[x] + up) & 255
+            elif kind == 3:
+                line[x] = (line[x] + (left + up) // 2) & 255
+            elif kind == 4:
+                p = left + up - up_left
+                pa, pb, pc = abs(p - left), abs(p - up), abs(p - up_left)
+                pred = left if pa <= pb and pa <= pc else up if pb <= pc else up_left
+                line[x] = (line[x] + pred) & 255
+            elif kind != 0:
+                raise ValueError(f"{source}: PNG filter {kind}")
+        if bpp == 3:
+            rgba = bytearray(width * 4)
+            for x in range(width):
+                rgba[x * 4:x * 4 + 3] = line[x * 3:x * 3 + 3]
+                rgba[x * 4 + 3] = 255
+            rows.append(bytes(rgba))
+        else:
+            rows.append(bytes(line))
+        prev = line
+    return width, height, rows
+
+def _bmp32(width, height, rows):
+    """Rows of RGBA (top first) as a top-down 32-bit BMP file, alpha kept."""
+    body = b"".join(
+        b"".join(bytes((row[x * 4 + 2], row[x * 4 + 1], row[x * 4], row[x * 4 + 3]))
+                 for x in range(width))
+        for row in rows)
+    header = struct.pack("<IiiHHIIiiII", 40, width, -height, 1, 32, 0,
+                         len(body), 2835, 2835, 0, 0)
+    return b"BM" + struct.pack("<IHHI", 14 + len(header) + len(body), 0, 0,
+                               14 + len(header)) + header + body
+
+def _crop_bmp(picture, rect, source):
+    width, height, rows = picture
+    left, top, right, bottom = rect
+    if not (0 <= left < right <= width and 0 <= top < bottom <= height):
+        raise ValueError(f"{source}: atlas rect {rect} outside {width}x{height}")
+    return _bmp32(right - left, bottom - top,
+                  [row[left * 4:right * 4] for row in rows[top:bottom]])
+
+def caption_assets(theme, era):
+    """{pack name: BMP bytes} for the caption/frame pictures of one
+    aero.msstyles, with a note line naming every part's origin. Raises
+    ValueError with the reason when the theme cannot be read; the caller
+    reports it and the pack stands without caption art (reduced mode)."""
+    resources = _pe_resources(theme, "aero.msstyles")
+    cmap = resources.get(("CMAP", "CMAP"))
+    variant = resources.get(("VARIANT", "NORMAL"))
+    if cmap is None or variant is None:
+        raise ValueError("aero.msstyles: no CMAP/VARIANT resources")
+    classes = [c for c in cmap.decode("utf-16-le", "replace").split("\0") if c]
+    # Property records: 32-byte header (name, type, class, part, state,
+    # short flag, reserved, size), then the value padded to 8. A short
+    # flag carries the value itself (IMAGEFILE's resource id, DISKSTREAM's).
+    props = {}
+    cur = 0
+    while cur + 32 <= len(variant):
+        name, _typ, cls, part, state, short, _res, size = \
+            struct.unpack_from("<8i", variant, cur)
+        cur += 32
+        if short:
+            value = short
+        else:
+            payload = variant[cur:cur + size]
+            if size == 16:
+                value = struct.unpack_from("<4i", payload)
+            elif size == 4:
+                value = struct.unpack_from("<i", payload)[0]
+            else:
+                value = payload
+            cur = (cur + size + 7) & ~7
+        if cls < len(classes):
+            props.setdefault((classes[cls], part, state), {})[name] = value
+    dwm = {part: p for (cls, part, state), p in props.items()
+           if cls == "DWMWindow" and state == 0}
+    stream_id = dwm.get(0, {}).get(213)  # DISKSTREAM: the atlas resource id
+    atlas_png = resources.get(("STREAM", stream_id))
+    if atlas_png is None:
+        raise ValueError(f"aero.msstyles: no STREAM {stream_id} DWM atlas")
+    atlas = _png_rgba(atlas_png, f"aero.msstyles STREAM {stream_id}")
+    out, notes = {}, []
+    for part, name in sorted(CAPTION_DWM_PARTS.items()):
+        rect = dwm.get(part, {}).get(8002)  # ATLASRECT
+        if rect is None:
+            notes.append(f"@caption-missing = {name} (DWMWindow part {part} "
+                         "has no ATLASRECT in this theme)")
+            continue
+        out[name] = _crop_bmp(atlas, rect, f"DWMWindow part {part}")
+        count = dwm[part].get(2401, 1)  # IMAGECOUNT: states stacked
+        margins = dwm[part].get(3601)  # SIZINGMARGINS (left, right, top, bottom)
+        notes.append(f"@caption-{name} = DWMWindow part {part} ATLASRECT "
+                     f"{rect} in STREAM {stream_id}, {count} state(s), "
+                     f"sizing margins {margins}")
+    window = {part: p for (cls, part, state), p in props.items()
+              if cls == "Window" and state == 0}
+    for part, (name, glyph) in sorted(CAPTION_BASIC_PARTS.items()):
+        for prop, target in ((3001, name), (3002, glyph)):
+            if target is None:
+                continue
+            image_id = window.get(part, {}).get(prop)
+            png = resources.get(("IMAGE", image_id))
+            if png is None:
+                notes.append(f"@caption-missing = {target} (Window part {part} "
+                             f"property {prop} names IMAGE {image_id}, absent)")
+                continue
+            picture = _png_rgba(png, f"aero.msstyles IMAGE {image_id}")
+            out[target] = _bmp32(picture[0], picture[1], picture[2])
+            count = window[part].get(2401, 1)
+            notes.append(f"@caption-{target} = Window part {part} IMAGE "
+                         f"{image_id} {picture[0]}x{picture[1]}, {count} state(s) "
+                         "(premultiplied colours, as stored)")
+    return out, notes
+
+
 # --- The real Explorer (Athrio, 2026-12-22) -----------------------------------
 # No recreated Explorer for Vista/7: the real explorer.exe from the person's
 # own ISO runs from the pack, explorer7-style (world-windows-federation/
@@ -2825,6 +3013,23 @@ def main():
             f"nothing could be extracted from {os.path.basename(args.iso)} "
             f"for {args.era} -- first failure: {first}")
 
+    # Caption buttons and glass frame from the era's own aero.msstyles
+    # (Athrio, 2026-12-23): cut locally from the theme already extracted
+    # for the real Explorer, pinned in the manifest like every asset.
+    caption_notes = []
+    theme = explorer_real.get("theme/aero.msstyles")
+    if theme is not None and not args.only:
+        try:
+            caption, caption_notes = caption_assets(theme, args.era)
+            for name, data in sorted(caption.items()):
+                assets[name] = data
+                expected[name] = ("aero.msstyles (see @caption lines below)",
+                                  f"{name}.bmp")
+            print(f"  caption: {len(caption)} pictures cut from aero.msstyles")
+        except (ValueError, struct.error, zlib.error) as error:
+            caption_notes = [f"@caption-missing = all (aero.msstyles unread: {error})"]
+            print(f"  ! caption: {error}", flush=True)
+
     era_dir = os.path.join(args.out, args.era)
     lines = [
         f"# the {args.era} pack, extracted from the owner's own medium by tools/dev/extract-era-assets.py",
@@ -2832,7 +3037,7 @@ def main():
         f"@source-iso = {os.path.basename(args.iso)}",
         f"@source-iso-sha256 = {before}",
         f"@edition = {edition or 'unrecognized'}",
-    ]
+    ] + caption_notes
     for name in sorted(assets):
         source, pack_path = expected[name]
         dest = os.path.join(era_dir, pack_path)

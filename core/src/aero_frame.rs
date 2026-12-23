@@ -43,7 +43,57 @@
 //! round top corners are not reproduced (the window's corners are
 //! square), and nothing here has run on real Windows yet.
 
+use crate::era_icons::PackIcons;
 use crate::fb::{Framebuffer, Icon, Rect};
+
+/// The caption/frame pack pictures the extractor cuts from the person's
+/// own aero.msstyles (Athrio, 2026-12-23: the adapted Vista/7 windows'
+/// essential buttons were code-drawn and used nothing from the ISO).
+/// DWMWindow parts in the theme's STREAM atlas, cropped by ATLASRECT;
+/// `basic-*` are the Window (Basic) parts' IMAGE pictures. Without the
+/// pack the code-drawn buttons stand -- the documented reduced mode,
+/// never presented as the era's own.
+pub const CAPTION_NAMES: [&str; 33] = [
+    "caption/button-active", "caption/button-inactive",
+    "caption/button-active-end", "caption/button-inactive-end",
+    "caption/close-active", "caption/close-inactive",
+    "caption/close-alone-active", "caption/close-alone-inactive",
+    "caption/close-glow", "caption/button-glow",
+    "caption/glyph-close", "caption/glyph-help", "caption/glyph-maximize",
+    "caption/glyph-minimize", "caption/glyph-restore",
+    "caption/frame-left", "caption/frame-right", "caption/frame-bottom",
+    "caption/frame-top",
+    "caption/basic-caption", "caption/basic-frame-left",
+    "caption/basic-frame-right", "caption/basic-frame-bottom",
+    "caption/basic-minimize", "caption/basic-glyph-minimize",
+    "caption/basic-maximize", "caption/basic-glyph-maximize",
+    "caption/basic-close", "caption/basic-glyph-close",
+    "caption/basic-restore", "caption/basic-glyph-restore",
+    "caption/basic-help", "caption/basic-glyph-help",
+];
+
+/// This process's caption pack pictures, by era, as the host loaded them
+/// from the person's pack (verified against the manifest), refilled when
+/// a pack is built or the look changes -- a fresh extraction is used at
+/// once, no restart (the desktop pack's arrangement, `era_icons`).
+static CAPTION_PACK: std::sync::Mutex<Option<(Era, PackIcons)>> =
+    std::sync::Mutex::new(None);
+
+/// Hands the process the caption pack pictures of `era` (empty: the
+/// reduced no-pack mode, code-drawn buttons stand).
+pub fn set_caption_pack(era: Era, icons: PackIcons) {
+    if let Ok(mut guard) = CAPTION_PACK.lock() {
+        *guard = Some((era, icons));
+    }
+}
+
+/// The loaded caption pack for `era`, if it holds the button pictures.
+pub fn caption_pack(era: Era) -> Option<PackIcons> {
+    let guard = CAPTION_PACK.lock().ok()?;
+    let (loaded, icons) = guard.as_ref()?;
+    (*loaded == era && icons.contains_key("caption/close-alone-active"))
+        .then(|| icons.clone())
+}
 
 /// Which era's frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,8 +138,8 @@ impl Era {
         match (self, button) {
             (Era::Seven, Button::Close) => (49, 21),
             (Era::Seven, _) => (29, 21),
-            (Era::Vista, Button::Close) => (45, 19),
-            (Era::Vista, _) => (28, 19),
+            (Era::Vista, Button::Close) => (44, 19),
+            (Era::Vista, _) => (26, 19),
         }
     }
 
@@ -473,8 +523,119 @@ fn paint_placed_inner(
         }
     }
     font.draw(fb, TITLE_X, TITLE_Y, &shown, if active { 0xFF00_0000 } else { 0xFF43_4E54 });
+    // The era's own caption pictures when the pack stands (Athrio,
+    // 2026-12-23): DWMWindow button/glyph/glow bitmaps cut from the
+    // person's aero.msstyles, states normal/hot/pressed/disabled, the
+    // inactive set when the window is not in front. Without the pack
+    // the code-drawn buttons below stand -- reduced mode, named as such.
+    if let Some(pack) = caption_pack(era) {
+        paint_pack_frame(fb, &pack, active, inside);
+        for (i, b) in placed.iter().enumerate() {
+            let alone = placed.len() == 1;
+            let end = b.button != Button::Close
+                && placed.get(i + 1).is_some_and(|n| n.button == Button::Close);
+            paint_pack_button(fb, &pack, b, active, hot == Some(b.button) && b.enabled, alone, end);
+        }
+        return;
+    }
     for b in placed {
         paint_button(fb, b, active, hot == Some(b.button) && b.enabled, base);
+    }
+}
+
+/// One pack picture laid by the theme rule (`xp::paint_part`): `states`
+/// stacked, `state` shown, sizing margins (left, right, top, bottom) as
+/// the theme's VARIANT table gives them. DWM atlas colours are straight.
+fn lay_pack(fb: &mut Framebuffer, pack: &PackIcons, name: &str, states: i32, state: i32, margins: (i32, i32, i32, i32), r: Rect) {
+    if let Some(pic) = pack.get(name) {
+        crate::xp::paint_part(fb, pic, states, state, margins, r, false);
+    }
+}
+
+/// The glass frame's own edge pictures from the pack (DWMWindow
+/// left/right/bottom/top), over the glass: two states, active first.
+fn paint_pack_frame(fb: &mut Framebuffer, pack: &PackIcons, active: bool, inside: Rect) {
+    let (w, h) = (fb.width, fb.height);
+    let state = i32::from(!active);
+    lay_pack(fb, pack, "caption/frame-left", 2, state, (6, 2, 0, 0),
+             Rect::new(0, TOP, BORDER, (h - TOP - BORDER).max(0)));
+    lay_pack(fb, pack, "caption/frame-right", 2, state, (2, 6, 0, 0),
+             Rect::new(w - BORDER, TOP, BORDER, (h - TOP - BORDER).max(0)));
+    lay_pack(fb, pack, "caption/frame-bottom", 2, state, (0, 0, 2, 6),
+             Rect::new(0, h - BORDER, w, BORDER));
+    let _ = inside;
+}
+
+/// A row of caption buttons from the pack (the property sheets' X and
+/// Vista's "?", `aero_controls::frame`): alone/end variants by place.
+pub fn paint_pack_buttons(
+    fb: &mut Framebuffer,
+    pack: &PackIcons,
+    placed: &[PlacedButton],
+    active: bool,
+    hot: Option<Button>,
+) {
+    for (i, b) in placed.iter().enumerate() {
+        let alone = placed.len() == 1;
+        let end = b.button != Button::Close
+            && placed.get(i + 1).is_some_and(|n| n.button == Button::Close);
+        paint_pack_button(fb, pack, b, active, hot == Some(b.button) && b.enabled, alone, end);
+    }
+}
+
+/// One caption button from the pack: the button picture (active/inactive,
+/// alone/end variants), its glow while hot or held, and the era's glyph
+/// centred -- all bitmaps from the person's ISO, no code-drawn glyph.
+fn paint_pack_button(
+    fb: &mut Framebuffer,
+    pack: &PackIcons,
+    placed: &PlacedButton,
+    active: bool,
+    hot: bool,
+    alone: bool,
+    end: bool,
+) {
+    let (button, r) = (placed.button, placed.rect);
+    let state = if !placed.enabled {
+        3
+    } else if placed.pressed && hot {
+        2
+    } else if hot {
+        1
+    } else {
+        0
+    };
+    if state == 1 || state == 2 {
+        let glow = if button == Button::Close { "caption/close-glow" } else { "caption/button-glow" };
+        lay_pack(fb, pack, glow, 1, 0, (9, 8, 8, 7),
+                 Rect::new(r.x - 9, r.y - 8, r.w + 18, r.h + 15));
+    }
+    let name = match (button, active, alone, end) {
+        (Button::Close, true, true, _) => "caption/close-alone-active",
+        (Button::Close, false, true, _) => "caption/close-alone-inactive",
+        (Button::Close, true, false, _) => "caption/close-active",
+        (Button::Close, false, false, _) => "caption/close-inactive",
+        (_, true, _, true) => "caption/button-active-end",
+        (_, false, _, true) => "caption/button-inactive-end",
+        (_, true, _, false) => "caption/button-active",
+        (_, false, _, false) => "caption/button-inactive",
+    };
+    let margins = if button == Button::Close { (20, 20, 6, 8) } else { (12, 12, 6, 8) };
+    // The atlas picture keeps a padding column each side and a row below
+    // the button bounds (measured on 7's close, `aero_controls::close_x`):
+    // laid a pixel wider each way, clipped by the window's top line.
+    lay_pack(fb, pack, name, 4, state, margins, Rect::new(r.x - 1, r.y, r.w + 2, r.h + 1));
+    let glyph = match button {
+        Button::Help => "caption/glyph-help",
+        Button::Minimize => "caption/glyph-minimize",
+        Button::Maximize => "caption/glyph-maximize",
+        Button::Restore => "caption/glyph-restore",
+        Button::Close => "caption/glyph-close",
+    };
+    if let Some(pic) = pack.get(glyph) {
+        let gh = pic.height / 4;
+        let at = Rect::new(r.x + (r.w - pic.width) / 2, r.y + (r.h - gh) / 2, pic.width, gh);
+        crate::xp::paint_part(fb, pic, 4, state, (0, 0, 0, 0), at, false);
     }
 }
 
@@ -562,6 +723,40 @@ mod tests {
         // Vista's buttons are the shorter ones (PROVISIONAL sizes).
         assert_eq!(Era::Vista.button_size(Button::Close).1, 19);
         assert!(Era::Vista.button_size(Button::Close).0 < Era::Seven.button_size(Button::Close).0);
+    }
+
+    /// Pack caption art (Athrio, 2026-12-23): with the era's bitmaps
+    /// loaded, the buttons paint from them (state by hot/pressed/
+    /// disabled, inactive set behind), not from code-drawn glyphs.
+    #[test]
+    fn pack_caption_bitmaps_paint_the_buttons() {
+        let strip = |colour: u32, w: i32, h: i32| Icon {
+            width: w,
+            height: h * 4,
+            pixels: (0..4)
+                .flat_map(|s| vec![colour | (s as u32) << 8; (w * h) as usize])
+                .collect(),
+        };
+        let mut pack = PackIcons::new();
+        pack.insert("caption/close-alone-active".into(), strip(0xFFAA_0000, 51, 22));
+        pack.insert("caption/close-active".into(), strip(0xFFAA_0000, 51, 22));
+        pack.insert("caption/close-inactive".into(), strip(0xFF00_AA00, 51, 22));
+        pack.insert("caption/button-active".into(), strip(0xFF00_00AA, 31, 22));
+        pack.insert("caption/button-active-end".into(), strip(0xFF00_00AA, 31, 22));
+        pack.insert("caption/glyph-close".into(), strip(0xFFFF_FFFF, 13, 14));
+        pack.insert("caption/glyph-minimize".into(), strip(0xFFFF_FFFF, 14, 14));
+        pack.insert("caption/glyph-maximize".into(), strip(0xFFFF_FFFF, 16, 14));
+        set_caption_pack(Era::Seven, pack);
+        let mut fb = Framebuffer::new(320, 200, 0xFFFF_FFFF);
+        paint(&mut fb, Era::Seven, "Untitled", None, true, true, Some(Button::Maximize), Some(Button::Close), None, 0xFF6B_B8FC);
+        let close = buttons(Era::Seven, 320, true, Some(Button::Maximize)).last().unwrap().1;
+        // Hot close: state 1 of the pack picture (red with the state mark).
+        assert_eq!(fb.get(close.x + 2, close.y + 2) & 0xFF_FF00, 0xAA_0100);
+        // Behind: the inactive picture stands.
+        paint(&mut fb, Era::Seven, "Untitled", None, false, true, Some(Button::Maximize), None, None, 0xFF6B_B8FC);
+        assert_eq!(fb.get(close.x + 2, close.y + 2) & 0xFF_FF00, 0x00_AA00);
+        set_caption_pack(Era::Seven, PackIcons::new());
+        assert!(caption_pack(Era::Seven).is_none(), "empty pack is reduced mode");
     }
 
     #[test]

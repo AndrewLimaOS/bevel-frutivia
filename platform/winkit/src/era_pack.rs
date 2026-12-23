@@ -119,6 +119,32 @@ pub fn refresh_desktop_pack(era: PackEra) {
     forget();
     let icons = pack_icons(era, bevel_core::era_icons::DESKTOP_NAMES.iter().copied());
     bevel_core::era_icons::set_desktop_pack(era, icons);
+    // Vista/7 caption buttons and glass frame from the pack (Athrio,
+    // 2026-12-23): the DWMWindow/Window bitmaps cut from the person's
+    // aero.msstyles, so every adapted window wears the ISO's own
+    // buttons. No pack (or a pack predating caption extraction, which
+    // the stale-pack re-mount rebuilds): reduced code-drawn buttons.
+    let aero_era = match era {
+        PackEra::Vista => Some(bevel_core::aero_frame::Era::Vista),
+        PackEra::Seven => Some(bevel_core::aero_frame::Era::Seven),
+        _ => None,
+    };
+    if let Some(aero_era) = aero_era {
+        let caption = pack_icons(era, bevel_core::aero_frame::CAPTION_NAMES.iter().copied());
+        if caption.contains_key("caption/close-alone-active") {
+            log(&format!(
+                "era pack {}: {} caption pictures from aero.msstyles stand",
+                era.dir(),
+                caption.len()
+            ));
+        } else {
+            log(&format!(
+                "era pack {}: no caption pictures (pack predates caption extraction or none mounted); reduced code-drawn buttons",
+                era.dir()
+            ));
+        }
+        bevel_core::aero_frame::set_caption_pack(aero_era, caption);
+    }
 }
 
 /// The Control Panel's pack pictures for a look: every applet and
