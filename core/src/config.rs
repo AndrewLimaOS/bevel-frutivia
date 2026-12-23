@@ -105,6 +105,10 @@ pub struct Config {
     pub seven_aero: bool,
     pub seven_color: crate::seven::glass::Colorization,
     pub seven_transparency: bool,
+    /// `host_sounds = yes` (Athrio, 2026-12-22): the applied era's extracted
+    /// sounds replace the host Windows sounds (HKCU AppEvents, reversible
+    /// with an exact backup). On by default; `no` restores the host's.
+    pub host_sounds: bool,
     /// OpenGlass-style glass on our own Vista/7 windows (lot 12):
     /// `glass`, `glass_blur`, `glass_reflection`, `glass_color`,
     /// `glass_intensity`, `glass_glow` (`crate::glass::Settings`).
@@ -422,6 +426,7 @@ impl Default for Config {
             seven_aero: true,
             seven_color: crate::seven::glass::Colorization::default(),
             seven_transparency: true,
+            host_sounds: true,
             glass: crate::glass::Settings::default(),
             seven_peek: true,
             xp_upscaled: true,
@@ -466,6 +471,8 @@ era = win95
 # seven_aero = yes draws Vista/7 Aero glass (the default; no is Windows 7 Basic), in
 # seven_color = sky (twilight, sea, leaf, lime, sun, pumpkin, ruby, fuchsia, blush, violet,
 # lavender, taupe, chocolate, slate or frost), seven_transparency = no makes it opaque;
+# host_sounds = yes (the default): the applied era's sounds from your ISO replace
+# the host Windows sounds, reversibly; no restores yours.
 # seven_peek = no: resting on Show desktop no longer peeks at the desktop.
 # Glass on Bevel Frutivia's own Vista/7 windows (never another program's): glass = yes/no,
 # glass_blur = 0..4 extra blur, glass_reflection = 0..200 percent, glass_color = a colour name
@@ -758,6 +765,11 @@ pub fn parse(text: &str) -> (Config, Vec<String>) {
                 "yes" | "true" | "on" | "1" => config.seven_peek = true,
                 "no" | "false" | "off" | "0" => config.seven_peek = false,
                 _ => warn("seven_peek must be yes or no"),
+            },
+            "host_sounds" => match value.as_str() {
+                "yes" | "true" | "on" | "1" => config.host_sounds = true,
+                "no" | "false" | "off" | "0" => config.host_sounds = false,
+                _ => warn("host_sounds must be yes or no"),
             },
             "seven_aero" => match value.as_str() {
                 "yes" | "true" | "on" | "1" => config.seven_aero = true,

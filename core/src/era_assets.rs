@@ -327,6 +327,79 @@ pub const CURSOR_TEXT: &str = "cursors/text";
 pub const CURSOR_LINK: &str = "cursors/link";
 pub const CURSOR_HORIZONTAL: &str = "cursors/horizontal";
 
+/// Host sound events (Athrio, 2026-12-22: the era's sounds
+/// "substituindo" the host Windows sounds): which HKCU AppEvents
+/// event each extracted era sound takes over when the era is applied,
+/// as (app, event, pack sound name). Only sounds the era's medium
+/// actually carries are mapped -- an event with no era sound keeps
+/// the host's, never an invented file. 3.1 carries only
+/// asterisk/exclamation/error; 95 adds startup; 98/2000 logon,
+/// recycle and navigation; XP the full set of its Media folder;
+/// Vista/7 theirs (no question sound file in either medium, so
+/// SystemQuestion keeps the host's there). The host applies these
+/// reversibly (backup + restore) in `era_sounds`.
+pub fn host_sound_events(era: PackEra) -> &'static [(&'static str, &'static str, &'static str)] {
+    const BASE: &[(&str, &str, &str)] = &[
+        (".Default", "SystemAsterisk", "sounds/asterisk"),
+        (".Default", "SystemExclamation", "sounds/exclamation"),
+        (".Default", "SystemHand", "sounds/error"),
+    ];
+    const CLASSIC: &[(&str, &str, &str)] = &[
+        (".Default", "SystemAsterisk", "sounds/asterisk"),
+        (".Default", "SystemExclamation", "sounds/exclamation"),
+        (".Default", "SystemHand", "sounds/error"),
+        (".Default", "WindowsLogon", "sounds/startup"),
+    ];
+    // 98's medium carries no logoff file; that event keeps the host's.
+    const WIN98: &[(&str, &str, &str)] = &[
+        (".Default", "SystemAsterisk", "sounds/asterisk"),
+        (".Default", "SystemExclamation", "sounds/exclamation"),
+        (".Default", "SystemHand", "sounds/error"),
+        (".Default", "WindowsLogon", "sounds/logon"),
+        ("Explorer", "EmptyRecycleBin", "sounds/empty-recycle-bin"),
+        ("Explorer", "Navigating", "sounds/navigate"),
+    ];
+    const WIN2000: &[(&str, &str, &str)] = &[
+        (".Default", "SystemAsterisk", "sounds/asterisk"),
+        (".Default", "SystemExclamation", "sounds/exclamation"),
+        (".Default", "SystemHand", "sounds/error"),
+        (".Default", "WindowsLogon", "sounds/logon"),
+        (".Default", "WindowsLogoff", "sounds/logoff"),
+        ("Explorer", "EmptyRecycleBin", "sounds/empty-recycle-bin"),
+        ("Explorer", "Navigating", "sounds/navigate"),
+    ];
+    const FULL: &[(&str, &str, &str)] = &[
+        (".Default", "SystemAsterisk", "sounds/asterisk"),
+        (".Default", "SystemExclamation", "sounds/exclamation"),
+        (".Default", "SystemHand", "sounds/critical-stop"),
+        (".Default", "SystemDefault", "sounds/default"),
+        (".Default", "SystemNotification", "sounds/balloon"),
+        (".Default", "WindowsLogon", "sounds/logon"),
+        (".Default", "WindowsLogoff", "sounds/logoff"),
+        (".Default", "DeviceConnect", "sounds/hardware-insert"),
+        (".Default", "DeviceDisconnect", "sounds/hardware-remove"),
+        (".Default", "DeviceFail", "sounds/hardware-fail"),
+        (".Default", "LowBatteryAlarm", "sounds/battery-low"),
+        (".Default", "CriticalBatteryAlarm", "sounds/battery-critical"),
+        ("Explorer", "EmptyRecycleBin", "sounds/empty-recycle-bin"),
+        ("Explorer", "Navigating", "sounds/navigate"),
+        (".Default", "MenuCommand", "sounds/menu-command"),
+        (".Default", "Minimize", "sounds/minimize"),
+        (".Default", "RestoreDown", "sounds/restore"),
+        (".Default", "RestoreUp", "sounds/restore"),
+        (".Default", "PrintComplete", "sounds/print-complete"),
+        (".Default", "BlockedPopup", "sounds/blocked-popup"),
+        (".Default", "WindowsUAC", "sounds/user-account-control"),
+    ];
+    match era {
+        PackEra::Win31 => BASE,
+        PackEra::Win95 => CLASSIC,
+        PackEra::Win98 => WIN98,
+        PackEra::Win2000 => WIN2000,
+        PackEra::Xp | PackEra::Vista | PackEra::Seven => FULL,
+    }
+}
+
 /// Every name the extractor looks for in an era's medium, mirroring
 /// `tools/dev/extract-era-assets.py` (measured on the owner's 3.1/95/98 SE/XP
 /// SP3 ISOs, and on the Vista SP2/Windows 7 SP1 ISOs' install.wim metadata
@@ -927,4 +1000,28 @@ mod tests {
         assert!(cursor_resource(&ico(1, (0, 0)), 32).is_none(), "an ICO is not a cursor");
     }
 
+
+    #[test]
+    fn host_sound_events_only_name_sounds_the_medium_carries() {
+        for era in PackEra::ALL {
+            let expected = expected_names(era);
+            for (app, event, sound) in host_sound_events(era) {
+                assert!(!app.is_empty() && !event.is_empty());
+                // XP has no user-account-control file (pre-Vista):
+                // that event keeps the host sound there,
+                // filtered by the host against the mounted pack.
+                if era == PackEra::Xp
+                    && *sound == "sounds/user-account-control"
+                {
+                    continue;
+                }
+                assert!(
+                    expected.contains(sound),
+                    "{era:?} {event}: {sound} not in the era catalog"
+                );
+            }
+        }
+        assert_eq!(host_sound_events(PackEra::Win31).len(), 3);
+        assert!(host_sound_events(PackEra::Seven).len() > 15);
+    }
 }

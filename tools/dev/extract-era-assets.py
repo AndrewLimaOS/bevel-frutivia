@@ -2450,6 +2450,69 @@ def wim_extract(iso_path, wanted):
 
 
 
+# --- The real Explorer (Athrio, 2026-12-22) -----------------------------------
+# No recreated Explorer for Vista/7: the real explorer.exe from the person's
+# own ISO runs from the pack, explorer7-style (world-windows-federation/
+# explorer7, GPL-3.0, studied read-only 2026-12-22: it extracts explorer.exe,
+# its mui and shell32's mui from install.wim, renames the SHLWAPI/OLE32/
+# EXPLORERFRAME imports of the local copy to its wrapper wrp64.dll, and
+# keeps a theme folder beside it). Here the same set is extracted locally
+# into <era>/explorer-real/ -- never committed, never shipped -- the
+# original stays byte for byte (explorer-original.exe), and the copy that
+# runs (explorer.exe) differs only in those import names, renamed to
+# wrp64.dll (Vista: BROWSEUI too, its explorerframe). Bevel's own wrp64.dll
+# (platform/win/explorer-wrapper/, forwarding-only for now) is copied
+# beside it by the host at launch. No system file is touched.
+EXPLORER_REAL = {
+    "Windows/explorer.exe": "explorer-original.exe",
+    "Windows/en-US/explorer.exe.mui": "en-US/explorer.exe.mui",
+    "Windows/System32/en-US/shell32.dll.mui": "en-US/shell32.dll.mui",
+    "Windows/Resources/Themes/Aero/aero.msstyles": "theme/aero.msstyles",
+    "Windows/Resources/Themes/Aero/en-US/aero.msstyles.mui":
+        "theme/en-US/aero.msstyles.mui",
+}
+EXPLORER_IMPORT_RENAMES = (b"SHLWAPI.dll", b"ole32.dll",
+                           b"EXPLORERFRAME.dll", b"BROWSEUI.dll")
+
+def patch_explorer_imports(data):
+    """The local copy explorer.exe runs as: the wrapper imports renamed
+    to wrp64.dll in the import directory itself (the name strings occur
+    elsewhere in the file too; only the descriptors' own names change,
+    shorter name NUL-padded). Returns (patched, renamed)."""
+    patched = bytearray(data)
+    pe = struct.unpack_from("<I", data, 0x3C)[0]
+    sections = struct.unpack_from("<H", data, pe + 6)[0]
+    opt_size = struct.unpack_from("<H", data, pe + 20)[0]
+    opt = pe + 24
+    magic = struct.unpack_from("<H", data, opt)[0]
+    dirs = opt + (112 if magic == 0x20B else 96)
+    import_rva = struct.unpack_from("<I", data, dirs + 8)[0]
+    spans = []
+    for i in range(sections):
+        at = opt + opt_size + i * 40
+        vsize, vaddr, rsize, rptr = struct.unpack_from("<IIII", data, at + 8)
+        spans.append((vaddr, max(vsize, rsize), rptr))
+    def offset(rva):
+        for vaddr, size, rptr in spans:
+            if vaddr <= rva < vaddr + size:
+                return rptr + (rva - vaddr)
+        return rva
+    renamed = []
+    desc = offset(import_rva)
+    while True:
+        name_rva = struct.unpack_from("<I", data, desc + 12)[0]
+        if not name_rva:
+            break
+        at = offset(name_rva)
+        end = data.index(b"\0", at)
+        name = data[at:end]
+        if name in EXPLORER_IMPORT_RENAMES:
+            patched[at:end + 1] = b"wrp64.dll\0" + b"\0" * (len(name) - 9)
+            renamed.append(name.decode())
+        desc += 20
+    return bytes(patched), renamed
+
+
 # The best official edition of each era (Athrio, 2026-12-21): the extractor
 # recognizes them by medium markers first, the file name second, and records
 # what it recognized in the manifest (@edition). Recognition never gates
@@ -2543,8 +2606,14 @@ def main():
     assets = {}
     failed = []
     reasons = []
+    explorer_real = {}
     if args.era in WIM_ERAS:
-        stored = wim_extract(args.iso, [s for s, _ in expected.values()])
+        wanted = [s for s, _ in expected.values()]
+        if not args.only:
+            wanted += list(EXPLORER_REAL)
+        stored = wim_extract(args.iso, wanted)
+        explorer_real = {EXPLORER_REAL[src]: stored[src]
+                         for src in EXPLORER_REAL if src in stored}
         for name, (source, _pack) in expected.items():
             if source in stored:
                 assets[name] = stored[source]
@@ -2630,6 +2699,42 @@ def main():
         print(f"  {name}: {pack_path} ({len(assets[name])} bytes, sha256 {digest})")
     with open(os.path.join(era_dir, "manifest.txt"), "w", encoding="utf-8", newline="\n") as f:
         f.write("\n".join(lines) + "\n")
+
+    if explorer_real:
+        real_dir = os.path.join(era_dir, "explorer-real")
+        real_lines = [
+            "# the real Explorer of this era, extracted from the owner's own ISO",
+            "# Nothing here is distributed with Bevel Frutivia; delete the folder to remove it.",
+            f"@source-iso = {os.path.basename(args.iso)}",
+            f"@source-iso-sha256 = {before}",
+        ]
+        for rel in sorted(explorer_real):
+            dest = os.path.join(real_dir, rel)
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            with open(dest, "wb") as f:
+                f.write(explorer_real[rel])  # byte for byte the original file
+            digest = hashlib.sha256(explorer_real[rel]).hexdigest()
+            real_lines += [f"{rel} = {len(explorer_real[rel])}",
+                           f"{rel}.sha256 = {digest}"]
+            print(f"  explorer-real/{rel}: {len(explorer_real[rel])} bytes, sha256 {digest}")
+        original = explorer_real.get("explorer-original.exe")
+        if original:
+            patched, renamed = patch_explorer_imports(original)
+            with open(os.path.join(real_dir, "explorer.exe"), "wb") as f:
+                f.write(patched)
+            digest = hashlib.sha256(patched).hexdigest()
+            real_lines += [f"explorer.exe = {len(patched)}",
+                           f"explorer.exe.sha256 = {digest}",
+                           f"@renamed-imports = {', '.join(renamed)}"]
+            print(f"  explorer-real/explorer.exe: local copy, imports "
+                  f"{', '.join(renamed)} renamed to wrp64.dll, sha256 {digest}")
+        missing = [rel for rel in EXPLORER_REAL.values() if rel not in explorer_real]
+        if missing:
+            print(f"  explorer-real incomplete, missing: {', '.join(missing)}")
+            real_lines.append(f"@missing = {', '.join(missing)}")
+        with open(os.path.join(real_dir, "explorer-manifest.txt"), "w",
+                  encoding="utf-8", newline="\n") as f:
+            f.write("\n".join(real_lines) + "\n")
 
     after = sha256_file(args.iso)
     print(f"ISO sha256 (after):  {after}")

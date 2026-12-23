@@ -87,6 +87,8 @@ pub struct Values {
     pub seven_aero: bool,
     pub seven_color: crate::seven::glass::Colorization,
     pub seven_transparency: bool,
+    /// Era sounds replace the host Windows sounds (`host_sounds`; Theme page).
+    pub host_sounds: bool,
     /// Windows XP above size 1 drawn from Bevel95's own 4x masters (`xp_drawn = upscaled`; brief 121):
     /// the General page's Drawn as list's last choice under the XP style.
     pub xp_upscaled: bool,
@@ -205,6 +207,9 @@ pub enum Check {
     /// Bevel95 Settings, General page: the look's mouse pointers over the whole screen
     /// (`Values::pointers`: three states, not a plain flag).
     Pointers,
+    /// Bevel95 Settings, Theme page: the era's sounds replace the host's
+    /// (Athrio, 2026-12-22), reversible with an exact backup.
+    HostSounds,
 }
 
 /// The entries of Windows 2000's Start Menu Settings list (Advanced page).
@@ -520,6 +525,7 @@ fn check_label(check: Check) -> &'static str {
         Check::DesktopShortcuts => "Put shortcuts on the &desktop",
         // Ours (PROVISIONAL), under the group's title "Mouse pointers".
         Check::Pointers => "Classic mouse &pointers",
+        Check::HostSounds => "Era sounds replace &Windows sounds",
     }
 }
 
@@ -1364,6 +1370,7 @@ fn check_value(v: &mut Values, c: Check) -> &mut bool {
         Check::ThickLines => &mut v.seven_thick,
         Check::Transparency => &mut v.seven_transparency,
         Check::Aero => &mut v.seven_aero,
+        Check::HostSounds => &mut v.host_sounds,
         Check::DesktopShortcuts => &mut v.desktop_shortcuts,
         Check::HideInactive => &mut v.options.hide_inactive,
     }
@@ -1444,6 +1451,7 @@ fn controls(era: Era, xp: bool, page: Page) -> Vec<Part> {
             Part::AeroList,
             Part::Check(Check::Transparency),
             Part::Check(Check::ThickLines),
+            Part::Check(Check::HostSounds),
         ],
         Page::OwnTaskbar => {
             WindowsKey::ALL
@@ -1955,6 +1963,7 @@ pub fn layout(p: &Properties, fonts: &Fonts) -> PropertiesLayout {
                     parts.push(check(Part::Check(Check::ThickLines), 36, g.style_y + THICK_DY));
                 }
             }
+            parts.push(check(Part::Check(Check::HostSounds), 36, 337));
         }
         Page::OwnTaskbar => {
             for (key, x, y) in KEY_ROWS {
@@ -2473,6 +2482,8 @@ pub fn paint(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, p: &Properties,
                     check(fb, Part::Check(Check::ThickLines), 36, g.style_y + THICK_DY);
                 }
             }
+            group_box(fb, c, font, Rect::new(24, 320, 296, 40), "Sounds", false);
+            check(fb, Part::Check(Check::HostSounds), 36, 337);
         }        Page::OwnTaskbar => {
             group_box(fb, c, font, KEY_GROUP, "Windows key", false);
             for (key, x, y) in KEY_ROWS {
@@ -3237,6 +3248,7 @@ mod tests {
             seven_aero: false,
             seven_color: crate::seven::glass::Colorization::default(),
             seven_transparency: true,
+            host_sounds: true,
             xp_upscaled: false,
             portable: false,
             desktop_shortcuts: false,
@@ -3363,7 +3375,7 @@ mod tests {
         assert_eq!(stops[0], Part::Tab(THEME));
         assert_eq!(
             stops[1..],
-            [Part::LookList, Part::SizeList, Part::Check(Check::QuarterSizes), Part::Ok, Part::Cancel]
+            [Part::LookList, Part::SizeList, Part::Check(Check::QuarterSizes), Part::Check(Check::HostSounds), Part::Ok, Part::Cancel]
         );
         assert_eq!(p.focus, Part::LookList, "the Theme page opens with the focus on the Look list");
     }

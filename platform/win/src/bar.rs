@@ -570,6 +570,8 @@ pub struct App {
     pub seven_aero: bool,
     pub seven_color: bevel_core::seven::glass::Colorization,
     pub seven_transparency: bool,
+    /// Era sounds replace the host's (`host_sounds`, default on).
+    pub host_sounds: bool,
     pub glass: bevel_core::glass::Settings,
     /// Aero's glass behind the bar, as last made.
     /// Windows XP above size 1 drawn from Bevel95's own 4x masters (`xp_drawn`; brief 121).
@@ -1308,6 +1310,7 @@ pub fn run() -> u32 {
             seven_aero: settings.seven_aero,
             seven_color: settings.seven_color,
             seven_transparency: settings.seven_transparency,
+            host_sounds: settings.host_sounds,
             glass: settings.glass,
             xp_upscaled: settings.xp_upscaled,
             ql: quick_launch::State::new(settings.quick_launch),
@@ -3215,6 +3218,14 @@ pub fn explore_is_ours(win_e: WinE, style: bevel_core::theme::BarStyle, xp_own: 
 /// the bar starts its other folder windows. If the folder program cannot start, Windows' own File
 /// Explorer opens on This PC instead (the E was taken, so something must open).
 fn explore_my_computer() {
+    // Vista/7: the real Explorer from the person's ISO (Athrio,
+    // 2026-12-22), never Windows 11's; recreated only as fallback.
+    let style = with_app(|app| app.bar_style);
+    if let Some(style) = style
+        && crate::real_explorer::open(style, "::my-computer")
+    {
+        return log("Win+E: the real Explorer of the era, from the extracted ISO");
+    }
     if let Some(exe) = start_menu::companion_program("folders.exe") {
         let mut c = std::process::Command::new(&exe);
         c.arg("--explore").arg("::my-computer");
@@ -4363,6 +4374,20 @@ pub fn apply_properties(values: bevel_core::properties::Values, style_chosen: bo
             properties_window::look_changed();
             crate::iso_setup::look_changed();
         }
+    }
+    // Era sounds replacing the host's (Athrio, 2026-12-22): on applies
+    // the standing era's pack sounds, off restores the host's exactly.
+    let host_sounds = values.host_sounds;
+    if with_app(|app| std::mem::replace(&mut app.host_sounds, host_sounds) != host_sounds).unwrap_or(false) {
+        save_setting("host_sounds", if host_sounds { "yes" } else { "no" });
+        if host_sounds {
+            if let Some((era, style)) = with_app(|app| (app.era, app.bar_style)) {
+                crate::era_sounds::apply(bevel_core::era_assets::PackEra::of(era, style));
+            }
+        } else {
+            crate::era_sounds::restore();
+        }
+        log(&format!("era sounds replacing the host's: {}", if host_sounds { "on" } else { "off, host sounds restored" }));
     }
     if with_app(|app| app.clock_offset != values.clock_offset).unwrap_or(false) {
         set_clock_offset(values.clock_offset);
@@ -5533,6 +5558,11 @@ fn apply_iso_era(bar: HWND, pack_era: bevel_core::era_assets::PackEra) {
     kit::tell_programs_look_changed();
     properties_window::look_changed();
     crate::era_assets::play(pack_era, bevel_core::era_assets::SOUND_STARTUP);
+    // The era's sounds replace the host's too (Athrio, 2026-12-22),
+    // unless the person turned that off in Settings.
+    if with_app(|app| app.host_sounds).unwrap_or(true) {
+        crate::era_sounds::apply(pack_era);
+    }
     log(&format!(
         "ISO request: {} applied -- bar, desktop, wallpaper, windows and sounds from its ISO",
         pack_era.dir()
@@ -5542,6 +5572,8 @@ fn apply_iso_era(bar: HWND, pack_era: bevel_core::era_assets::PackEra) {
 /// Every pack switched off ("Without any ISO"): the era that stands
 /// reloads reduced at once, instead of keeping pack art until restart.
 fn reload_iso_era() {
+    // Without any ISO the host sounds come back exactly.
+    crate::era_sounds::restore();
     crate::era_assets::forget();
     bevel_winkit::era_pack::forget();
     if let Some((era, style)) = with_app(|app| (app.era, app.bar_style)) {

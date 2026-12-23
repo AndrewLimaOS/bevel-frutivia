@@ -255,6 +255,7 @@ fn current_values() -> Option<(Values, bevel_core::theme::Era)> {
             seven_aero: app.seven_aero,
             seven_color: app.seven_color,
             seven_transparency: app.seven_transparency,
+            host_sounds: app.host_sounds,
             xp_upscaled: app.xp_upscaled,
             portable: portable.is_some(),
             desktop_shortcuts,

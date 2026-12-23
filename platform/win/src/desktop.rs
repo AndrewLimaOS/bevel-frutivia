@@ -2238,6 +2238,20 @@ fn item_kind(id: &str) -> String {
 /// Computer's id); a running one takes it over. False if the program is not there or would not
 /// start (Windows' own Explorer opens instead).
 pub(crate) fn open_in_folder_window(id: &str) -> bool {
+    // Vista/7: the real Explorer extracted from the person's ISO first
+    // (Athrio, 2026-12-22); the recreated window is only the fallback.
+    let style = crate::bar::with_app(|app| app.bar_style);
+    if let Some(style) = style
+        && crate::real_explorer::open(style, id)
+    {
+        return true;
+    }
+    open_in_recreated_folder_window(id)
+}
+
+/// The recreated folder window (`folders.exe`), the fallback when no
+/// real Explorer stands or it dies at once.
+pub(crate) fn open_in_recreated_folder_window(id: &str) -> bool {
     let Some(exe) = std::env::current_exe().ok().and_then(|e| e.parent().and_then(|d| crate::start_menu::companion_file(d, "folders.exe")))
     else {
         log("desktop: folders.exe is missing; Windows' Explorer opens the folder");

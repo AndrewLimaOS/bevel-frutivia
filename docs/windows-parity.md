@@ -1148,3 +1148,70 @@ an approximation until a VM capture. The pack does not yet carry
 the folder window's own pieces (back/forward bitmaps, Libraries/
 Favorites/drive icons); the extractor selectors exist, the entries
 are the next step.
+
+## Real Explorer from the person's ISO (2026-12-22, Athrio's correction)
+
+Athrio corrected the lot above the same evening: no recreated
+Explorer for Vista/7 -- "Explorer real extraído da minha ISO, igual
+ao explorer7". explorer7 (world-windows-federation/explorer7,
+GPL-3.0, same licence family as this project) was studied
+read-only: a wrapper DLL (wrp64.dll, ~5,900 lines of C++ plus
+MinHook) beside the real Windows 7 explorer.exe extracted from the
+user's install.wim (explorer.exe, en-US/explorer.exe.mui,
+System32/en-US/shell32.dll.mui), the local copy's
+SHLWAPI/OLE32/EXPLORERFRAME imports renamed to wrp64.dll, a theme
+folder (aero.msstyles) beside it, registry options under
+HKCU Explorer\Advanced, and the real Explorer run as the whole
+shell (taskbar, Start menu, tray) with compatibility hooks for
+shell classes, theme, tray and start menu on modern Windows;
+official Windows 11 support ended 2026-02-21 upstream.
+
+What Bevel Frutivia now does, without copying explorer7 code (our
+toolchain here has no mingw C++ to build it, and Bevel keeps its
+own bar/Start): the extractor also pulls that set, plus the Aero
+theme and its mui, from the person's Vista Ultimate SP2 x64 /
+7 Ultimate SP1 x64 ISO into `<era>/explorer-real/`, original byte
+for byte (`explorer-original.exe`, manifest with SHA-256), and
+writes the copy that runs with only the import-directory names
+renamed to wrp64.dll (Vista: BROWSEUI too). Our own wrp64.dll
+(`platform/win/explorer-wrapper/`, C, export forwards generated
+from both explorer.exe import tables measured on the reference
+ISOs, ordinal stubs jumping to the same ordinal in the real system
+DLL) is copied beside it at launch. Folder windows, desktop
+folders, Start places and Win+E under Vista/7 ask the real
+Explorer first (`/separate,/root,<place>`; Computer/Network/
+Control Panel by CLSID); no shell replacement, no registry, no
+system file changed. If it dies in its first seconds the recreated
+folder window opens and the log names it -- never Windows 11's or
+2000's Explorer in silence.
+
+Named limit, honestly: the wrapper is forwarding-only. The
+compatibility hooks explorer7 carries (CoCreateInstance/shell
+class fixes, theme manager, tray/start fixes, version answers)
+are not in it yet, so whether the real Vista/7 Explorer stays up
+on the owner's Windows 11 -- shell32/explorerframe/browseui
+ordinals, SxS, shell namespace, DWM/Aero composition -- only his
+PC proves. Next step if it falls: port the needed hooks under
+GPL-3.0 with attribution, or write our own from the failure log.
+
+## Era sounds replacing the host sounds (2026-12-22, Athrio)
+
+"E eu quero os sons funcionais de cada era 'substituindo' os sons
+originais do Windows hospedeiro." Applying an era with a mounted
+pack now also points the host's own sound events (HKCU
+AppEvents\Schemes\Apps\<app>\<event>\.Current, the person's scheme
+only, no system file, no volume touched) at the era's extracted
+files: asterisk/exclamation/error in every era; 95 startup as
+logon; 98/2000 logon/logoff/recycle/navigation; XP/Vista/7 the
+full set their media carries (default, notification, device
+connect/disconnect/fail, battery low/critical, menu command,
+minimize/restore, print complete, blocked popup; UAC only
+Vista/7, XP has no such file). Events with no era file keep the
+host sound and are named in the log (SystemQuestion everywhere:
+no era medium in the set carries a question file; 3.1/95 have no
+recycle/navigation files). Reversible exactly: the previous
+scheme is backed up once to host-sounds-backup.txt in the data
+folder and restored byte for byte when the Settings > Theme >
+"Era sounds replace Windows sounds" box is unticked (default
+ticked, `host_sounds = yes`) or "Without any ISO" is applied.
+Only the owner's PC proves hearing the host events change.
