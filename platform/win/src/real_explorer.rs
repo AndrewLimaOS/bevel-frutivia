@@ -26,6 +26,20 @@
 //! equivalent, and flipping the host Explorer's value around a spawn
 //! would race the person's own folder windows for no gain.
 //!
+//! 2026-12-24, Athrio's DIAGNOSTICO on host build 26300: the
+//! wrapper attached and patched shunimpl, then the process died
+//! 250 ms in with 0xC0000142 (STATUS_DLL_INIT_FAILED) before its
+//! first CoCreateInstance. shunimpl.dll's DllMain returns FALSE
+//! unless the global atom `FailObsoleteShellAPIs` exists (the atom
+//! XP compatibility mode adds); the wrapper's pattern patch only
+//! helps if it lands before that DllMain runs and still matches
+//! on the host build. So the bar adds the atom itself, before the
+//! spawn, and keeps it for the session -- it must stand before
+//! any static DllMain in the child runs, which no code inside the
+//! child can guarantee. The wrapper adds it again at attach and
+//! now logs every mapped module plus each later DLL load, so a
+//! repeat names its DLL.
+//!
 //! The 2026-12-23 real test fell back in both eras with the old
 //! forwarding-only wrapper and a log that could not say why. The
 //! watcher now names the exit code in hex, decodes the common
@@ -50,6 +64,40 @@ pub fn era_of(style: BarStyle) -> Option<PackEra> {
         BarStyle::Seven => Some(PackEra::Seven),
         _ => None,
     }
+}
+
+/// Adds the global atom shunimpl.dll requires in order to load at
+/// all (see the module note, 2026-12-24). Called before every
+/// real-component spawn; the atom is deliberately never deleted --
+/// one session-wide atom, and deleting it while a child is still
+/// initialising would reopen the 0xC0000142 failure. Adding the
+/// same atom again only bumps its reference count.
+pub fn ensure_obsolete_shell_atom() {
+    use std::sync::Once;
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let name: Vec<u16> = "FailObsoleteShellAPIs"
+            .encode_utf16()
+            .chain([0])
+            .collect();
+        // SAFETY: NUL-terminated name outlives the call.
+        let atom = unsafe {
+            windows_sys::Win32::System::DataExchange::GlobalAddAtomW(name.as_ptr())
+        };
+        if atom != 0 {
+            log(&format!(
+                "real Explorer/tray: FailObsoleteShellAPIs atom present \
+                 (0x{atom:04X}); shunimpl.dll may load in the era's \
+                 real components"
+            ));
+        } else {
+            log(
+                "real Explorer/tray: GlobalAddAtomW(FailObsoleteShellAPIs) \
+                 FAILED; shunimpl.dll may refuse to load and the real \
+                 component may die with 0xC0000142",
+            );
+        }
+    });
 }
 
 /// The extracted real Explorer folder for an era, when the pack
@@ -115,9 +163,12 @@ pub fn decode_exit_code(code: Option<i32>) -> Option<&'static str> {
              DLL that dropped the ordinal)",
         ),
         Some(0xC000_0142) => Some(
-            "STATUS_DLL_INIT_FAILED: a DLL's DllMain failed during load \
-             (shunimpl.dll is the known one on builds past 9200; the \
-             wrapper log says whether its pattern patch landed)",
+            "STATUS_DLL_INIT_FAILED: a DLL's DllMain returned FALSE \
+             during load, before Explorer code ran (shunimpl.dll is \
+             the known one on builds past 9200 -- it refuses without \
+             the FailObsoleteShellAPIs atom, which the bar now adds \
+             before the spawn; the wrapper log lists the modules \
+             mapped at attach and names each later DLL load)",
         ),
         Some(0xC000_0005) => Some(
             "STATUS_ACCESS_VIOLATION: it crashed (a changed-signature \
@@ -172,6 +223,27 @@ pub fn probable_cause(code: Option<i32>, wrapper_log_tail: &str) -> String {
                 (named in the wrapper log above); it was answered \
                 E_NOTIMPL, and Explorer gave up on it"
             .to_string();
+    }
+    if code.map(|c| c as u32) == Some(0xC000_0142) {
+        let last_load = tail
+            .lines()
+            .rev()
+            .find(|line| line.contains("dll-load "))
+            .map(|line| format!(" Last DLL load named in the log: {}.", line.trim()))
+            .unwrap_or_else(|| {
+                " No dll-load line follows the attach, so the failing \
+                 DLL was already mapped at attach -- the log's \
+                 mapped-modules list is the suspect set."
+                    .to_string()
+            });
+        return format!(
+            "STATUS_DLL_INIT_FAILED (0xC0000142): a DLL's DllMain \
+             returned FALSE after the wrapper attached and before \
+             Explorer code ran. shunimpl.dll is the known refuser \
+             (it needs the FailObsoleteShellAPIs atom, now added \
+             before the spawn and at attach; the log says whether \
+             the atom and the pattern patch landed).{last_load}"
+        );
     }
     if !tail.contains("CoCreateInstance: first call") {
         return "it died after the wrapper attached but before its first \
@@ -404,6 +476,9 @@ pub fn open(style: BarStyle, id: &str) -> bool {
     // keeps writing wrp64.log beside itself in the pack.
     let (wrapper_log, log_offset) =
         begin_wrapper_log(era, &format!("real Explorer {}", era.dir()));
+    // Before the spawn, not inside the child: the atom must stand
+    // before shunimpl's static DllMain runs in the child.
+    ensure_obsolete_shell_atom();
     let exe = dir.join("explorer.exe");
     match std::process::Command::new(&exe)
         .arg(argument_for(id))
@@ -570,6 +645,15 @@ mod tests {
             "{attached}ordinal CALLED but unresolved: @999 answered E_NOTIMPL\n"
         );
         assert!(probable_cause(Some(1), &unresolved).contains("ordinal"));
+        // 0xC0000142 after attach: DLL init failed, named as such
+        // with the last dll-load line when the log has one.
+        let dll_init = format!(
+            "{attached}frontier: dll-load shunimpl.dll at 0x1\n"
+        );
+        let cause = probable_cause(Some(0xC000_0142u32 as i32), &dll_init);
+        assert!(cause.contains("STATUS_DLL_INIT_FAILED"), "{cause}");
+        assert!(cause.contains("FailObsoleteShellAPIs"), "{cause}");
+        assert!(cause.contains("shunimpl.dll"), "{cause}");
         // A failed shell class after COM started.
         let failed = format!(
             "{attached}CoCreateInstance: first call reached the wrapper\n\

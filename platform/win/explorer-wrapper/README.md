@@ -24,7 +24,9 @@ Expected exports: 78 explicit ordinals, 87 named exports, 82 of
 them forwarders to the system DLLs; `CoCreateInstance`,
 `CoRegisterClassObject`, `CoRevokeClassObject`, `SHOpenRegStream2W`
 and `InitProcessPriv` are our own code, as are ordinals 110/111
-(WinListInit/Uninit), 176 (IUnknown_QueryService), 559
+(WinListInit/Uninit), 118 (UEMRegisterNotify, void no-op), 135
+(GetInfoTip, E_NOTIMPL), 171 (SHIsSameObject, BOOL implemented --
+E_NOTIMPL would read as TRUE), 176 (IUnknown_QueryService), 559
 (SHGetSignature) and 571 (SHInvokeCommandWithFlagsAndSite).
 
 The built `wrp64.dll` ships beside the bar's executable; at launch
@@ -41,7 +43,13 @@ copied, GUIDs and byte patterns credited in `wrp64.c`:
   era, command line, every hook installed or failed, unresolved
   ordinals by name, failed CoCreateInstance CLSID/IID pairs;
 - neutralises shunimpl.dll's DllMain by pattern (retried until
-  the module appears);
+  the module appears) and adds the global atom
+  `FailObsoleteShellAPIs` shunimpl requires in order to load at
+  all -- the bar adds it before the spawn too, since it must
+  stand before any static DllMain in the child runs (host build
+  26300 died 0xC0000142 after attach, 2026-12-24, with the patch
+  landed); attach also logs every mapped module and registers
+  LdrRegisterDllNotification, naming each later DLL load;
 - CoCreateInstance fixes: RegTreeOptions old IID -> new IID
   behind a forwarding wrapper, UserAssist 7 -> 10 IID, AuthUI
   logon sound 7 -> 10 IID, PersonalStartMenu IShellItemFilter

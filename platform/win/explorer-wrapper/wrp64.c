@@ -109,6 +109,34 @@
  *    arguments instead of guessing its redirect.
  *  - An unhandled-exception filter logs code/address/module and
  *    chains the previous filter, so a crash names its module.
+ *
+ * 2026-12-24, from Athrio's DIAGNOSTICO on host build 26300: the
+ * wrapper attached, shunimpl's pattern patch landed, and the
+ * process still died 250 ms in with 0xC0000142
+ * (STATUS_DLL_INIT_FAILED) before its first CoCreateInstance, no
+ * FATAL EXCEPTION line. A DllMain returned FALSE after ours. The
+ * known one is shunimpl.dll itself: it refuses to load unless the
+ * global atom "FailObsoleteShellAPIs" exists (the atom XP
+ * compatibility mode adds; without it its DllMain fails the whole
+ * process, with it the retired functions merely return errors).
+ * The pattern patch only helps if it lands before shunimpl's
+ * DllMain runs and the pattern still matches that function on the
+ * host build -- neither is guaranteed on 26300. So the atom is
+ * added by the bar before the spawn (real_explorer.rs, kept for
+ * the session) and again here at attach for any later load; the
+ * patch stays as the second line. The attach log now also lists
+ * every module already mapped (PEB loader list, no LoadLibrary
+ * under the loader lock) and registers LdrRegisterDllNotification
+ * so each later load/unload is named -- if it falls again, the
+ * last dll-load line plus the mapped list name the frontier.
+ * Ordinals BROWSEUI @118/@135 and SHLWAPI @171, unresolved on
+ * that host, are implemented below with their real signatures:
+ * UEMRegisterNotify is void, GetInfoTip returns HRESULT, and
+ * SHIsSameObject returns BOOL -- E_NOTIMPL there was a non-zero
+ * "TRUE" waiting to poison a caller. (The win7 explorer.exe
+ * imports none of the three; Vista's imports the BROWSEUI pair.
+ * BROWSEUI "unresolved" at attach also just meant not loaded yet:
+ * we no longer LoadLibrary anything inside DllMain.)
  *  - Ordinals: BROWSEUI is no longer LoadLibrary'd inside DllMain
  *    (loader lock); unresolved ordinals re-resolve from
  *    ensure_hooks, outside the lock. See wrp64_ordinals.c.
@@ -366,6 +394,143 @@ static int patch_bytes(void *at, const unsigned char *bytes, size_t count)
     return 1;
 }
 
+
+/* shunimpl.dll refuses to load unless this global atom exists
+ * (see the header note, 2026-12-24). The bar adds it before the
+ * spawn so it stands before any static DllMain runs; adding it
+ * here too covers a shunimpl loaded later and launches that did
+ * not come from the bar. Never deleted: one atom, session-wide,
+ * and deleting it while a child still initialises would reopen
+ * the failure. */
+static void ensure_obsolete_atom(const char *where)
+{
+    static LONG done;
+    ATOM atom = GlobalFindAtomW(L"FailObsoleteShellAPIs");
+    if (!atom)
+        atom = GlobalAddAtomW(L"FailObsoleteShellAPIs");
+    if (InterlockedExchange(&done, 1) == 0)
+        log_line("frontier: FailObsoleteShellAPIs atom %s at %s "
+                 "(atom 0x%04x); shunimpl's DllMain refuses to load "
+                 "without it",
+                 atom ? "present" : "FAILED to add", where,
+                 (unsigned)atom);
+}
+
+/* Every module already mapped when we attach, from the PEB loader
+ * list: no LoadLibrary, no snapshot, nothing that takes the loader
+ * lock we are already under. Names only, packed into few lines.
+ * If the process then dies with 0xC0000142 and no dll-load line
+ * follows, the DLL whose DllMain returned FALSE is one of these
+ * that had not initialised yet -- the list is the frontier. */
+static void log_mapped_modules(void)
+{
+    /* PEB (x64): Ldr at +0x18; PEB_LDR_DATA InLoadOrderModuleList
+     * at +0x10; LDR_DATA_TABLE_ENTRY: InLoadOrderLinks +0x00,
+     * DllBase +0x30, BaseDllName (UNICODE_STRING) +0x58. */
+    unsigned char *peb;
+    __asm__ volatile ("mov %%gs:0x60, %0" : "=r" (peb));
+    unsigned char *ldr, *head, *entry;
+    char line[1000];
+    int used, count = 0;
+    if (!peb)
+        return;
+    ldr = *(unsigned char **)(peb + 0x18);
+    if (!ldr)
+        return;
+    head = ldr + 0x10;
+    used = snprintf(line, sizeof(line),
+                    "frontier: modules mapped at attach:");
+    for (entry = *(unsigned char **)head; entry && entry != head;
+         entry = *(unsigned char **)entry) {
+        unsigned short bytes = *(unsigned short *)(entry + 0x58);
+        const WCHAR *name = *(const WCHAR **)(entry + 0x60);
+        char narrow[128];
+        int i, chars = bytes / 2;
+        if (!name || chars <= 0)
+            continue;
+        if (chars > 120)
+            chars = 120;
+        for (i = 0; i < chars; i++)
+            narrow[i] = name[i] < 128 ? (char)name[i] : '?';
+        narrow[chars] = '\0';
+        if (used + chars + 2 >= (int)sizeof(line)) {
+            log_line("%s", line);
+            used = snprintf(line, sizeof(line),
+                            "frontier: modules mapped (cont.):");
+        }
+        used += snprintf(line + used, sizeof(line) - used, " %s",
+                         narrow);
+        if (++count >= 200)
+            break;
+    }
+    log_line("%s (%d modules)", line, count);
+}
+
+/* LdrRegisterDllNotification: name every DLL loaded or unloaded
+ * after attach, so a later 0xC0000142 names its DLL instead of
+ * leaving a silent frontier. The callback runs under the loader
+ * lock; log_line's file IO is the same work DllMain already does,
+ * and the log lock is never held across a load. */
+typedef struct {
+    ULONG size;
+    ULONG flags;
+    const void *full_name; /* UNICODE_STRING* */
+    const void *base_name; /* UNICODE_STRING* */
+    void *base;
+    ULONG image_size;
+} LdrDllNotificationData;
+
+static void CALLBACK dll_notification(ULONG reason,
+                                      const LdrDllNotificationData *data,
+                                      void *context)
+{
+    char narrow[128];
+    int i, chars;
+    const unsigned short *name;
+    (void)context;
+    if (!data || !data->base_name)
+        return;
+    chars = *(const unsigned short *)data->base_name / 2;
+    name = *(const unsigned short *const *)((const unsigned char *)
+                                            data->base_name + 8);
+    if (!name || chars <= 0)
+        return;
+    if (chars > 120)
+        chars = 120;
+    for (i = 0; i < chars; i++)
+        narrow[i] = name[i] < 128 ? (char)name[i] : '?';
+    narrow[chars] = '\0';
+    log_line("frontier: dll-%s %s at %p",
+             reason == 1 ? "load" : reason == 2 ? "unload" : "?",
+             narrow, data->base);
+}
+
+static void install_dll_notification(void)
+{
+    typedef LONG(WINAPI * RegisterFn)(ULONG, void *, void *, void **);
+    static LONG done;
+    HMODULE ntdll;
+    RegisterFn reg;
+    void *cookie = NULL;
+    LONG status;
+    if (InterlockedExchange(&done, 1) != 0)
+        return;
+    ntdll = GetModuleHandleW(L"ntdll.dll");
+    reg = ntdll ? (RegisterFn)(void *)GetProcAddress(
+                      ntdll, "LdrRegisterDllNotification")
+                : NULL;
+    if (!reg) {
+        log_line("frontier: LdrRegisterDllNotification absent; "
+                 "later DLL loads will not be named");
+        return;
+    }
+    status = reg(0, (void *)dll_notification, NULL, &cookie);
+    log_line("frontier: dll-load notification %s (status 0x%08lx); "
+             "each later load/unload is named in this log",
+             status >= 0 ? "registered" : "FAILED",
+             (unsigned long)status);
+}
+
 /* shunimpl: explorer7's PatchShunimpl, retried until it lands. */
 static int g_shunimpl_state; /* 0 unknown, 1 patched, 2 pattern absent */
 static void patch_shunimpl(void)
@@ -393,8 +558,13 @@ static void patch_shunimpl(void)
     }
     if (patch_bytes(at, ret_true, sizeof(ret_true))) {
         g_shunimpl_state = 1;
-        log_line("hook shunimpl: installed (DllMain neutralised at %p)",
-                 (void *)at);
+        log_line("hook shunimpl: installed (DllMain neutralised at %p; "
+                 "FailObsoleteShellAPIs atom %s, so its DllMain is "
+                 "allowed to load even if this patch landed late)",
+                 (void *)at,
+                 GlobalFindAtomW(L"FailObsoleteShellAPIs")
+                     ? "present"
+                     : "ABSENT");
     } else {
         g_shunimpl_state = 2;
         log_line("hook shunimpl: FAILED, VirtualProtect refused at %p",
@@ -2098,6 +2268,7 @@ static void ensure_hooks(void)
     } while (0)
     /* Exception logging first: a fall inside any later step must
      * leave its code/module in the log, not silence. */
+    STEP("obsolete_atom", ensure_obsolete_atom("ensure_hooks"));
     STEP("exception_filter", install_exception_filter());
     STEP("patch_shunimpl", patch_shunimpl());
     STEP("reresolve_ordinals", wrp64_reresolve_ordinals());
@@ -2221,6 +2392,75 @@ __declspec(dllexport) HRESULT WINAPI wrp64_SHInvokeCommandWithFlagsAndSite(
         return E_NOTIMPL;
     }
     return real(a, b, c, d, e, f, NULL);
+}
+
+
+/* BROWSEUI @118 UEMRegisterNotify(long, long): void, retired in
+ * 6.1 to a shunimpl forward; on host build 26300 the ordinal is
+ * gone from browseui entirely (Athrio's DIAGNOSTICO, 2026-12-24).
+ * Vista's explorer imports it; registering for user-experience
+ * notifications is not needed for a folder window, so this is a
+ * named no-op -- and void, where the old stub returned E_NOTIMPL
+ * into a register nobody should read. */
+__declspec(dllexport) void WINAPI wrp64_UEMRegisterNotify(long a, long b)
+{
+    static LONG logged;
+    (void)a; (void)b;
+    if (InterlockedIncrement(&logged) == 1)
+        log_line("UEMRegisterNotify @118: answered locally (no-op; "
+                 "host browseui no longer exports it)");
+}
+
+/* BROWSEUI @135 GetInfoTip(IUnknown *, long, LPWSTR, long):
+ * HRESULT, retired the same way. E_NOTIMPL is the honest answer
+ * (no tip), and the out buffer is left untouched: its exact form
+ * (buffer vs pointer-to-pointer) is not documented well enough
+ * to write through, and a caller that checks the HRESULT -- as
+ * the shell does -- never reads it on failure. */
+__declspec(dllexport) HRESULT WINAPI wrp64_GetInfoTip(IUnknown *punk,
+                                                      long flags,
+                                                      void *out,
+                                                      long cch_max)
+{
+    static LONG logged;
+    (void)punk; (void)flags; (void)out; (void)cch_max;
+    if (InterlockedIncrement(&logged) == 1)
+        log_line("GetInfoTip @135: answered E_NOTIMPL locally "
+                 "(host browseui no longer exports it)");
+    return E_NOTIMPL;
+}
+
+/* SHLWAPI @171 SHIsSameObject(IUnknown *, IUnknown *): BOOL --
+ * TRUE when both interfaces belong to the same COM object
+ * (identical IID_IUnknown). Retired in 6.1, absent on build
+ * 26300. The old unresolved stub answered E_NOTIMPL, which as a
+ * BOOL is non-zero: "same object" for any pair, poison if called.
+ * Implemented properly here; neither pointer is consumed. */
+__declspec(dllexport) BOOL WINAPI wrp64_SHIsSameObject(IUnknown *a,
+                                                       IUnknown *b)
+{
+    static const GUID iid_unknown = {
+        0x00000000, 0x0000, 0x0000,
+        { 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46 }
+    };
+    IUnknown *ua = NULL, *ub = NULL;
+    BOOL same;
+    if (!a || !b)
+        return FALSE;
+    if (a == b)
+        return TRUE;
+    if (FAILED(a->lpVtbl->QueryInterface(a, &iid_unknown,
+                                         (void **)&ua)) || !ua)
+        return FALSE;
+    if (FAILED(b->lpVtbl->QueryInterface(b, &iid_unknown,
+                                         (void **)&ub)) || !ub) {
+        ua->lpVtbl->Release(ua);
+        return FALSE;
+    }
+    same = ua == ub;
+    ua->lpVtbl->Release(ua);
+    ub->lpVtbl->Release(ub);
+    return same;
 }
 
 /* DUI70 InitProcessPriv: Vista/7 call it with four arguments, the
@@ -2857,6 +3097,9 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
          * win7 Explorer dying before its first CoCreateInstance.
          * ensure_hooks (InitProcessPriv/WinListInit/CoCreateInstance,
          * outside the lock) loads it. Each attach step is logged. */
+        ensure_obsolete_atom("DllMain attach");
+        log_mapped_modules();
+        install_dll_notification();
         log_line("frontier: attach step resolve_ordinals begin");
         wrp64_resolve_ordinals();
         log_line("frontier: attach step patch_shunimpl begin");

@@ -211,6 +211,10 @@ pub fn open(
         }
         None => std::ffi::OsString::from(&dir_text),
     };
+    // Same shunimpl atom as the real Explorer, before the spawn:
+    // the tray copies rename SHLWAPI/OLE32 to wrp64.dll too, so
+    // shunimpl can be pulled into them the same way.
+    crate::real_explorer::ensure_obsolete_shell_atom();
     let (wrapper_log, log_offset) = crate::real_explorer::begin_wrapper_log(
         era,
         &format!("real tray {} {}", era.dir(), component.name()),

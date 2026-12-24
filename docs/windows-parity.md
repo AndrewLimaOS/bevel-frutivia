@@ -1420,3 +1420,39 @@ Explorer replacing the unhandled filter no longer silences the
 fall. Updated probable cause: wrapper loaded, died nonzero before
 first CoCreateInstance; the next fall's last frontier line plus
 the fatal-exception line name the exact step.
+
+DLL init failed (Athrio's DIAGNOSTICO, 2026-12-24): host build
+26300, package log-achavel (91358ec). The findable log worked:
+wrp64 attached, exception filter installed, shunimpl pattern patch
+landed, version hook installed -- then exit 0xC0000142
+(STATUS_DLL_INIT_FAILED) after 250 ms, before the first
+CoCreateInstance, no FATAL EXCEPTION. A DllMain returned FALSE
+after ours, during static initialisation. The known refuser is
+shunimpl.dll: it refuses to load unless the global atom
+"FailObsoleteShellAPIs" exists (the atom XP compatibility mode
+adds; with it, the retired functions merely return errors). The
+pattern patch only helps if it lands before shunimpl's DllMain
+runs and the pattern still matches that function on the host
+build -- on 26300 at least one of those failed. Fix: the bar adds
+the atom before every real Explorer/tray spawn and keeps it for
+the session (it must stand before any static DllMain in the child
+runs, which no code inside the child can guarantee); the wrapper
+adds it again at attach and in ensure_hooks. The patch stays as
+the second line, and its log line now says whether the atom was
+present. Diagnosis deepened for a repeat: attach logs every
+module already mapped (PEB loader list, no LoadLibrary under the
+loader lock -- nothing is LoadLibrary'd in DllMain any more) and
+registers LdrRegisterDllNotification, naming each later DLL
+load/unload; the watcher's verdict for 0xC0000142 names
+STATUS_DLL_INIT_FAILED, the shunimpl/atom mechanism and the last
+dll-load line (or the mapped-at-attach suspect set). The three
+ordinals unresolved on his host are implemented with their real
+signatures instead of the E_NOTIMPL stub: BROWSEUI @118
+UEMRegisterNotify (void no-op; Vista's explorer imports it, the
+7's does not), @135 GetInfoTip (HRESULT E_NOTIMPL, out buffer
+untouched), SHLWAPI @171 SHIsSameObject (BOOL, implemented via
+IID_IUnknown identity -- E_NOTIMPL there read as TRUE). Export
+names/ordinals unchanged (78 explicit ordinals, 87 named, 82
+forwarders; @118/@135/@171 now our code). Named limit: only his
+PC confirms the atom is the whole story on build 26300; if it
+falls again, the mapped list plus dll-load lines name the DLL.

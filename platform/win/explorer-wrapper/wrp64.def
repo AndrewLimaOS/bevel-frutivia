@@ -10,8 +10,12 @@
 ; WinListInit/Uninit, 176 IUnknown_QueryService, 559 SHGetSignature,
 ; 571 SHInvokeCommandWithFlagsAndSite. Second pass 2026-12-23:
 ; CoRegisterClassObject/CoRevokeClassObject and SHOpenRegStream2W
-; are also ours (log + forward; see wrp64.c). Export names and
-; ordinals are unchanged.
+; are also ours (log + forward; see wrp64.c). 2026-12-24:
+; BROWSEUI @118 UEMRegisterNotify (void no-op), @135 GetInfoTip
+; (E_NOTIMPL) and SHLWAPI @171 SHIsSameObject (BOOL, implemented)
+; are ours too -- the host no longer exports them (build 26300,
+; the owner's DIAGNOSTICO) and E_NOTIMPL as a BOOL reads as TRUE.
+; Export names and ordinals are unchanged.
 LIBRARY wrp64
 EXPORTS
     AssocCreate = SHLWAPI.AssocCreate
@@ -104,9 +108,9 @@ EXPORTS
     SHLWAPI_10 @10 NONAME
     wrp64_WinListInit @110 NONAME
     wrp64_WinListUninit @111 NONAME
-    BROWSEUI_118 @118 NONAME
+    wrp64_UEMRegisterNotify @118 NONAME
     SHLWAPI_12 @12 NONAME
-    BROWSEUI_135 @135 NONAME
+    wrp64_GetInfoTip @135 NONAME
     SHLWAPI_154 @154 NONAME
     SHLWAPI_156 @156 NONAME
     SHLWAPI_157 @157 NONAME
@@ -116,7 +120,7 @@ EXPORTS
     SHLWAPI_164 @164 NONAME
     SHLWAPI_165 @165 NONAME
     SHLWAPI_168 @168 NONAME
-    SHLWAPI_171 @171 NONAME
+    wrp64_SHIsSameObject @171 NONAME
     SHLWAPI_172 @172 NONAME
     SHLWAPI_174 @174 NONAME
     SHLWAPI_175 @175 NONAME
